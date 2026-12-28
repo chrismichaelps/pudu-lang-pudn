@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>PUDN</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body data-view="library">
+  <div class="ambient" id="ambient" aria-hidden="true"></div>
+
+  <header class="bar" data-pudu-drag-region>
+    <nav class="cluster" data-pudu-no-drag aria-label="History">
+      <button class="icon" id="go-back" aria-label="Back to library" title="Back" disabled></button>
+      <button class="icon" id="go-forward" aria-label="Return to player" title="Forward" disabled></button>
+    </nav>
+    <h1 id="title">PUDN</h1>
+    <div class="cluster end" data-pudu-no-drag>
+      <button class="icon" id="open-settings" aria-label="Settings" title="Settings" aria-haspopup="dialog"></button>
+      <button class="icon" id="open-add" aria-label="Add or share" title="Add or share" aria-haspopup="dialog"></button>
+    </div>
+  </header>
+
+  <main id="library" aria-label="Library">
+    <p class="trouble" id="trouble" role="alert" hidden></p>
+    <ul class="rows" id="rows"></ul>
+    <button class="drop" id="drop">
+      <strong id="drop-title">Drop a video here, or paste a PUDN link</strong>
+      <span id="drop-note">Anything you drop gets a link you can send. It plays while it downloads.</span>
+    </button>
+  </main>
+
+  <section id="player" aria-label="Player" hidden>
+    <video id="video" playsinline></video>
+    <div class="cover" id="cover" hidden></div>
+    <img class="photo" id="photo" alt="" hidden>
+    <div class="wait" id="wait" role="status" hidden><i></i><span id="wait-text"></span></div>
+    <div class="stop" id="stop" role="alert" hidden>
+      <h2 id="stop-title"></h2>
+      <p id="stop-text"></p>
+      <button class="pill" id="stop-action"></button>
+    </div>
+    <div class="deck" id="deck">
+      <div class="track" id="track" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+        <div class="rail"><i id="loaded"></i><b id="played"></b></div>
+        <output id="hover-time" hidden></output>
+      </div>
+      <div class="controls">
+        <button class="icon" id="previous" aria-label="Previous" title="Previous"></button>
+        <button class="icon big" id="toggle" aria-label="Play" title="Play (Space)"></button>
+        <button class="icon" id="next" aria-label="Next" title="Next"></button>
+        <button class="icon" id="mute" aria-label="Mute" title="Mute (M)"></button>
+        <input type="range" id="volume" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+        <span class="time" id="time">0:00 / 0:00</span>
+        <span class="flow" id="flow"></span>
+        <button class="icon word" id="speed" aria-label="Playback speed" title="Speed" aria-haspopup="menu">1×</button>
+        <button class="icon" id="captions" aria-label="Subtitles" title="Subtitles (C)" aria-haspopup="menu"></button>
+        <button class="icon" id="pip" aria-label="Picture in picture" title="Picture in picture" hidden></button>
+        <button class="icon" id="fullscreen" aria-label="Full screen" title="Full screen (F)"></button>
+      </div>
+    </div>
+  </section>
+
+  <dialog class="panel" id="add-panel" aria-labelledby="add-title">
+    <form method="dialog" id="add-form">
+      <h2 id="add-title">Open a link</h2>
+      <input type="text" id="add-link" placeholder="pudn://" aria-label="PUDN link" spellcheck="false" autocomplete="off">
+      <p class="fault" id="add-fault" role="alert"></p>
+      <button class="pill strong" type="submit">Open</button>
+    </form>
+    <div class="or">
+      <h2>Share something</h2>
+      <div class="pair">
+        <button class="pill" id="share-files">Choose files</button>
+        <button class="pill" id="share-folder">Choose a folder</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog class="panel" id="settings-panel" aria-labelledby="settings-title">
+    <form method="dialog" id="settings-form">
+      <h2 id="settings-title">Settings</h2>
+      <div class="field"><label for="set-folder">Save downloads in</label>
+        <span class="pair"><input type="text" id="set-folder" readonly><button type="button" class="pill" id="pick-folder">Change</button></span></div>
+      <div class="pair">
+        <label class="field"><span>Download limit, MB/s</span><input type="number" id="set-down" min="0" step="0.1" placeholder="No limit"></label>
+        <label class="field"><span>Upload limit, MB/s</span><input type="number" id="set-up" min="0" step="0.1" placeholder="No limit"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="set-announce"><span>Let people find what I share</span></label>
+      <p class="hint">Others can then see your address for what you share, and PUDN asks your router to let them in.</p>
+      <label class="field"><span>Relay or entry point, to meet people outside this network</span><input type="text" id="set-relay" placeholder="relay.example.com:9000" spellcheck="false"></label>
+      <p class="hint" id="network-state"></p>
+      <p class="hint">Changes to finding people and to the relay apply the next time PUDN opens.</p>
+      <p class="fault" id="settings-fault" role="alert"></p>
+      <div class="pair finish"><button type="button" class="pill" id="settings-cancel">Cancel</button><button class="pill strong" type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="panel" id="keys-panel" aria-labelledby="keys-title">
+    <h2 id="keys-title">Keyboard shortcuts</h2>
+    <dl class="keys" id="keys"></dl>
+  </dialog>
+
+  <dialog class="panel ask" id="ask-panel" aria-labelledby="ask-title">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text"></p>
+    <div class="pair finish" id="ask-actions"></div>
+  </dialog>
+
+  <div class="menu" id="menu" role="menu" hidden></div>
+  <div class="landing" id="landing" hidden><strong>Drop to share</strong></div>
+  <div class="toasts" id="toasts" role="status"></div>
+</body>
+</html>

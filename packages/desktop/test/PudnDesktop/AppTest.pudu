@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.AppTest — the program behind the window, run without one; needs the engine library */
+module PudnDesktop.AppTest
+
+import Std.Bytes as Bytes
+import Std.Env as Env
+import Std.Fs as Fs
+import Std.Io as Io
+import Std.List as List
+import Std.Path as Path
+import Std.Test as Test
+import PudnDesktop.Desk as Desk
+import PudnDesktop.Intake as Intake
+import PudnDesktop.Places as Places
+import PudnDesktop.Shell as Shell
+import PudnDesktop.Wire as Wire
+
+const OBJECT: Str = "pudn:obj:v1:sha256-v1:0a1b2c"
+const LINK: Str = "pudn://v1/pudn:obj:v1:sha256-v1:0a1b2c"
+const JPEG: Array[UInt8] = [255u8, 216u8, 255u8, 224u8]
+const NOT_JPEG: Array[UInt8] = [60u8, 115u8, 118u8, 103u8]
+
+/** @PudnDesktop.AppTest.Facts — named outcomes, in the order they were seen */
+type Facts = Array[(Str, Bool)]
+
+fn intakeFacts(folder: Str) -> Facts {
+  let film = Path.join(folder, "film.mp4")
+  let described = Path.join(folder, "film.pudn")
+  let _ = Io.write(film, "film")
+  let _ = Io.write(described, "\{\}")
+
+  [
+    ("a link is known by its scheme, with space around it", Intake.kindOf("  {LINK}\n") == Intake.Link),
+    ("a descriptor is known by its extension", Intake.kindOf(described) == Intake.Descriptor),
+    ("files and folders on this computer can be shared", Intake.kindOf(film) == Intake.LocalPath && Intake.kindOf(folder) == Intake.LocalPath),
+    ("a missing or relative path is refused", Intake.kindOf(film + ".gone") == Intake.Unsupported && Intake.kindOf("film.mp4") == Intake.Unsupported),
+    ("the system may open links, never plain files, through the app", Shell.isOpenable(LINK) && !Shell.isOpenable(film) && !Shell.isOpenable("--help"))
+  ]
+}
+
+fn refusedPreferences(places: &Places.Places, wanted: &Wire.Preferences) -> Bool { Places.savePreferences(places, wanted) != Ok(()) }
+
+fn placesFacts(places: &Places.Places) -> Facts {
+  let first = Places.preferences(places)
+  let wanted = Wire.Preferences{..first, uploadLimit: 5000, announce: false}
+  let saved = Places.savePreferences(places, &wanted)
+  let picture = Bytes.encodeBase64(&Bytes.fromArray(&JPEG))
+  let kept = Places.keepPoster(places, OBJECT, picture)
+  let shown = Places.poster(places, OBJECT)
+  let wrong = Places.keepPoster(places, OBJECT, Bytes.encodeBase64(&Bytes.fromArray(&NOT_JPEG)))
+  let escaping = Places.keepPoster(places, "pudn:obj:v1:../../escape", picture)
+
+  Places.dropPoster(places, OBJECT)
+  let handed = Places.handOver(places, LINK)
+
+  [
+    ("preferences start as installed", first == Places.defaults(places)),
+    ("preferences are read back as saved", saved == Ok(()) && Places.preferences(places) == wanted),
+    ("a relative folder and a negative limit are refused", refusedPreferences(places, &Wire.Preferences{..wanted, downloadDir: "here"}) && refusedPreferences(places, &Wire.Preferences{..wanted, uploadLimit: -1})),
+    ("a picture is kept and shown", kept && shown.endsWith(picture)),
+    ("only pictures are kept, and only inside the folder", !wrong && !escaping),
+    ("a removed picture is gone", Places.poster(places, OBJECT).isEmpty()),
+    ("a link is handed over once", handed && Places.takeHandedOver(places) == [LINK] && Places.takeHandedOver(places).isEmpty())
+  ]
+}
+
+fn safetyFacts() -> Facts {
+  [
+    ("media and documents open", Desk.isSafeToOpen("a/Film.MP4") && Desk.isSafeToOpen("notes.txt")),
+    ("programs and scripts never open", !Desk.isSafeToOpen("film.mp4.app") && !Desk.isSafeToOpen("run.command") && !Desk.isSafeToOpen("setup.exe") && !Desk.isSafeToOpen("page.html") && !Desk.isSafeToOpen("film"))
+  ]
+}
+
+fn deskFacts(places: &Places.Places, film: Str) -> Facts {
+  let desk = Desk.open(places)
+  let second = Desk.open(places)
+  let added = Desk.add(&desk, film)
+  let refused = Desk.addAll(&desk, &["nonsense"])
+  let library = Desk.library(&desk)
+  let planned = match Shell.planned(&desk) {
+    case Ok(_) => true
+    case Err(_) => false
+  }
+  let removed = match added {
+    case Ok(item) => Desk.remove(&desk, item.id, true) == Ok(()) && Desk.library(&desk).items.isEmpty()
+    case Err(_) => false
+  }
+
+  Desk.close(&second)
+  Desk.close(&desk)
+
+  [
+    ("a file is added to the library", library.problem.isEmpty() && library.items.length() == 1),
+    ("text that is nothing gets a sentence back", refused.ids.isEmpty() && refused.problems.length() == 1),
+    ("a second copy sees the library is held", Desk.isHeldElsewhere(&second) && !Desk.isHeldElsewhere(&desk)),
+    ("the window's plan is valid", planned),
+    ("removing a shared file never deletes it", removed && Io.exists(film))
+  ]
+}
+
+fn facts() -> Facts {
+  let Ok(folder) = Fs.temporaryDirectoryIn(Env.temporaryDirectory(), "pudn-desktop-") else { return [("a folder for the tests can be made", false)] }
+  let places = Places.Places{home: Path.join(folder, "home"), downloads: Path.join(folder, "downloads")}
+
+  List.flatten(&[intakeFacts(folder), placesFacts(&places), safetyFacts(), deskFacts(&places, Path.join(folder, "film.mp4"))])
+}
+
+fn main() -> Int {
+  let checks = Test.suite("PudnDesktop.App", &facts().map(|fact: (Str, Bool)| Test.that(fact[0], fact[1])))
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

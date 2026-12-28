@@ -1,0 +1,108 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* Copyright (C) 2026 Chris M. Perez Santiago */
+
+/* Words and numbers for peers. No page, no calls: every function here is pure. */
+
+const UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
+const MEDIA_ORDER = ['video', 'audio', 'image'];
+const DONE_STATES = new Set(['seeding', 'partial']);
+
+export function bytes(count) {
+  let value = Math.max(0, count);
+  let unit = 0;
+  while (value >= 1000 && unit < UNITS.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return `${unit === 0 || value >= 100 ? Math.round(value) : value.toFixed(1)} ${UNITS[unit]}`;
+}
+
+export function clock(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
+  const whole = Math.floor(seconds);
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor(whole / 60) % 60;
+  const rest = String(whole % 60).padStart(2, '0');
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, '0')}:${rest}` : `${minutes}:${rest}`;
+}
+
+export function remaining(bytesLeft, rate) {
+  if (rate <= 0 || bytesLeft <= 0) return '';
+  const minutes = bytesLeft / rate / 60;
+  if (minutes < 1) return 'less than a minute left';
+  if (minutes < 90) return `${Math.round(minutes)} min left`;
+  return `${Math.round(minutes / 60)} hours left`;
+}
+
+/* One line on how the app stands towards people outside this network */
+export function networkText({ directory, nodes, routerOpen, address }) {
+  if (!directory) return 'Only people you give a link to can reach you.';
+  const found = nodes > 0 ? 'People outside this network can find what you share' : 'No entry point has answered yet, so only this network and direct links work';
+  const way = routerOpen ? `, and reach you at ${address || 'the port your router opened'}` : '';
+  return `${found}${nodes > 0 ? way : ''}.`;
+}
+
+export const peers = (count) => (count === 1 ? '1 peer' : `${count} peers`);
+export const isDone = (item) => DONE_STATES.has(item.state);
+export const share = (item) => (item.totalBytes > 0 ? Math.min(1, item.doneBytes / item.totalBytes) : 0);
+export const baseName = (path) => path.slice(path.lastIndexOf('/') + 1);
+
+const percent = (part) => `${Math.floor(part * 100)}%`;
+const speeds = (item) => [
+  item.downloadRate > 0 ? `↓ ${bytes(item.downloadRate)}/s` : '',
+  item.uploadRate > 0 ? `↑ ${bytes(item.uploadRate)}/s` : '',
+];
+
+/* What a row says under its name, by state: a word, how much is done when that is worth a bar, and details */
+const FACTS = {
+  queued: () => ['Waiting to start', null, []],
+  hashing: (item) => ['Preparing', item.blockCount > 0 ? item.doneBlocks / item.blockCount : null, [item.totalBytes > 0 ? bytes(item.totalBytes) : '']],
+  resolving: (item) => [item.peers > 0 ? 'Getting details' : 'Looking for peers', null, []],
+  downloading: (item) => [
+    item.peers > 0 ? 'Downloading' : 'Waiting for peers',
+    share(item),
+    [`${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`, item.peers > 0 ? peers(item.peers) : '', ...speeds(item), remaining(item.totalBytes - item.doneBytes, item.downloadRate)],
+  ],
+  verifying: (item) => ['Checking', item.blockCount > 0 ? item.doneBlocks / item.blockCount : null, [bytes(item.totalBytes)]],
+  seeding: (item) => ['Sharing', null, [bytes(item.totalBytes), item.peers > 0 ? peers(item.peers) : '', ...speeds(item)]],
+  partial: (item) => ['Sharing', null, ['Chosen files only', `${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`, item.peers > 0 ? peers(item.peers) : '', ...speeds(item)]],
+  paused: (item) => (item.downloaded && share(item) < 1
+    ? ['Paused', share(item), [`${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`]]
+    : ['Not sharing', null, [bytes(item.totalBytes)]]),
+};
+
+export function facts(item) {
+  const [word, part, details] = (FACTS[item.state] ?? (() => ['', null, []]))(item);
+  return { word, part, percent: part === null ? '' : percent(part), details: details.filter(Boolean) };
+}
+
+export function mediaOf(files) {
+  return files.filter((file) => MEDIA_ORDER.includes(file.kind));
+}
+
+/* Videos before tracks before pictures, so a cover never opens ahead of its album */
+export function playlist(files) {
+  const media = mediaOf(files);
+  const kind = MEDIA_ORDER.find((name) => media.some((file) => file.kind === name));
+  return media.filter((file) => file.kind === kind);
+}
+
+/* What can be played first, then the rest, each in its own order */
+export function inViewingOrder(files) {
+  const media = mediaOf(files);
+  return [...media, ...files.filter((file) => !media.includes(file))];
+}
+
+/* The picture most likely to be the artwork */
+export function artworkFile(files) {
+  const pictures = files.filter((file) => file.kind === 'image' && file.doneBytes >= file.length);
+  return pictures.find((file) => /cover|poster|folder|front/i.test(baseName(file.path))) ?? pictures[0] ?? null;
+}
+
+/* A steady colour for things with no picture, from pairs that hold white text */
+const TONES = [['#1f3b5c', '#4f8fc0'], ['#4a1f3d', '#b4557f'], ['#173f3f', '#3b9a8c'], ['#3b2a5e', '#8468c4'], ['#5a2a1c', '#cc6f48'], ['#26324a', '#6d80a8']];
+
+export function tone(id) {
+  const [from, to] = TONES[(parseInt(id.slice(-6), 16) || 0) % TONES.length];
+  return `linear-gradient(105deg, ${from}, ${to})`;
+}

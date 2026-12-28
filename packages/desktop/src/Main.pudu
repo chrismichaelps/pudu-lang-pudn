@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Main — starts the PUDN desktop app */
+module Main
+
+import PudnDesktop.Places as Places
+import PudnDesktop.Shell as Shell
+
+fn main() -> Result[(), Str] { Shell.run(&Places.standard()) }

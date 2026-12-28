@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Intake — tells apart the things a person can hand to the app */
+@since("0.1.0")
+module PudnDesktop.Intake
+
+import Std.Io as Io
+import Std.List as List
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Path as Path
+import Std.Show {Show}
+
+/** Scheme that every PUDN link starts with. */
+@since("0.1.0")
+export const LINK_PREFIX: Str = "pudn://"
+
+/** Extension of a file that describes an object. */
+@since("0.1.0")
+export const DESCRIPTOR_EXTENSION: Str = "pudn"
+
+/** @PudnDesktop.Intake.Kind — what a piece of text turned out to be */
+@since("0.1.0")
+export type Kind =
+  | Link
+  | Descriptor
+  | LocalPath
+  | Unsupported
+derives Show, Ord
+
+/** Factory table from what the text looks like to its `Kind`, most specific first. */
+const RULES: Array[(fn(Str) -> Bool, Kind)] = [
+  (isLink, Link),
+  (isDescriptor, Descriptor),
+  (isLocal, LocalPath)
+]
+
+/** What `text` is, ignoring space around it. */
+@since("0.1.0")
+export fn kindOf(text: Str) -> Kind {
+  let plain = text.trim()
+  let matching = RULES.filter(|rule: (fn(Str) -> Bool, Kind)| rule[0](plain))
+
+  Option.unwrapOr(List.first(&matching.map(|rule: (fn(Str) -> Bool, Kind)| rule[1])), Unsupported)
+}
+
+fn isLink(text: Str) -> Bool { text.startsWith(LINK_PREFIX) }
+
+fn isDescriptor(text: Str) -> Bool { Path.hasExtension(text, DESCRIPTOR_EXTENSION) && Path.isAbsolute(text) && Io.exists(text) }
+
+fn isLocal(text: Str) -> Bool { Path.isAbsolute(text) && (Io.exists(text) || directoryExists(text)) }

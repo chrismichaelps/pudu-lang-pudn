@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Shell — the window, its menu, and what happens outside the page */
+@since("0.1.0")
+module PudnDesktop.Shell
+
+import Std.Desktop.App as App
+import Std.Desktop.Ipc as Ipc
+import Std.Desktop.Native as Native
+import Std.Desktop.Protocol as Protocol
+import Std.Desktop.Webview as Webview
+import Std.Desktop.Window as Window
+import Std.Env as Env
+import PudnDesktop.Commands as Commands
+import PudnDesktop.Desk as Desk
+import PudnDesktop.Intake as Intake
+import PudnDesktop.Places as Places
+import PudnDesktop.Wire as Wire
+
+/** Window size when first opened, in logical pixels. */
+@since("0.1.0")
+export const WINDOW_WIDTH: Int = 960
+
+/** Window height when first opened, in logical pixels. */
+@since("0.1.0")
+export const WINDOW_HEIGHT: Int = 720
+
+/** Least width that still fits every control. */
+@since("0.1.0")
+export const MIN_WIDTH: Int = 480
+
+/** Least height that still fits the player. */
+@since("0.1.0")
+export const MIN_HEIGHT: Int = 360
+
+/** Window number the framework gives the first window. */
+const MAIN_WINDOW: Int = 1
+
+/** The page loads nothing from the network; media comes from this machine's own address. */
+@since("0.1.0")
+export const PAGE_POLICY: Str = "default-src 'self' pudu:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' pudu: data: blob: http://127.0.0.1:*; media-src http://127.0.0.1:* blob:; connect-src 'self' pudu: http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/** Opens the app and returns when it closes; the error is a sentence to show. */
+@since("0.1.0")
+export fn run(places: &Places.Places) -> Result[(), Str] {
+  let desk = Desk.open(places)
+  let given = Env.all().filter(|argument: Str| isOpenable(argument))
+
+  if Desk.isHeldElsewhere(&desk) && !given.isEmpty() {
+    for text in given { let _ = Places.handOver(places, text) }
+
+    return Ok(())
+  }
+
+  let _ = Desk.addAll(&desk, &given)
+  let outcome = shown(&desk)
+
+  Desk.close(&desk)
+  outcome
+}
+
+/** Whether a program argument is something to add, and not an option or the program itself. */
+@since("0.1.0")
+export fn isOpenable(argument: Str) -> Bool {
+  match Intake.kindOf(argument) {
+    case Intake.Link => true
+    case Intake.Descriptor => true
+    case _ => false
+  }
+}
+
+fn shown(desk: &Desk.Desk) -> Result[(), Str] {
+  let plan = planned(desk)?
+
+  match App.run(&plan) {
+    case Ok(_) => Ok(())
+    case Err(problem) => Err(App.explain(&problem))
+  }
+}
+
+/** The app as the framework runs it. */
+@since("0.1.0")
+export fn planned(desk: &Desk.Desk) -> Result[App.App, Str] {
+  let commands = Commands.registry(desk)?
+  let grants = Commands.grants(desk)?
+  let held = *desk
+  let view = App.ViewPlan{..App.viewPlan(Commands.MAIN_VIEW, "index.html"), fileDrop: true}
+  let window = App.WindowPlan{..App.windowPlan(Commands.MAIN_VIEW, Places.APP_NAME, WINDOW_WIDTH, WINDOW_HEIGHT), views: [view]}
+
+  Ok(App.App {
+      ..App.newApp(Places.APP_NAME, &commands, &grants),
+      policy: Protocol.Policy{..Protocol.policy(), csp: PAGE_POLICY},
+      windows: [window],
+      openDevtools: false,
+      rememberWindows: true,
+      startup: [
+        menu()?,
+        Window.setTitleBar(MAIN_WINDOW, Window.Overlay),
+        ["window", "{MAIN_WINDOW}", "min-size", "{MIN_WIDTH}", "{MIN_HEIGHT}"]
+      ],
+      onEvent: Some(fn(view: &App.Session, event: &Webview.Event) -> Array[Array[Str]] { reaction(&held, view, event) }),
+      tick: Some(fn(view: &App.Session) -> Array[Array[Str]] { collected(&held, view) })
+    })
+}
+
+/** Menus as the system shows them; the page acts on each item by its name. */
+const MENUS: Array[Native.Entry] = [
+  Native.Submenu("File", [
+      Native.Item("paste-link", "cmd+l", "Open Link…"),
+      Native.Item("share-files", "cmd+o", "Share Files…"),
+      Native.Item("share-folder", "cmd+shift+o", "Share Folder…"),
+      Native.Divider,
+      Native.Item("settings", "cmd+,", "Settings…")
+    ]),
+  Native.Submenu("View", [
+      Native.Item("back", "cmd+[", "Back"),
+      Native.Item("forward", "cmd+]", "Forward"),
+      Native.Divider,
+      Native.Item("float", "cmd+shift+t", "Keep on Top")
+    ]),
+  Native.Submenu("Playback", [
+      Native.Item("toggle", "", "Play or Pause"),
+      Native.Item("previous", "", "Previous"),
+      Native.Item("next", "", "Next"),
+      Native.Divider,
+      Native.Item("skip-back", "", "Back 10 Seconds"),
+      Native.Item("skip-forward", "", "Forward 10 Seconds"),
+      Native.Divider,
+      Native.Item("slower", "", "Slower"),
+      Native.Item("faster", "", "Faster"),
+      Native.Divider,
+      Native.Item("subtitles", "", "Subtitles"),
+      Native.Item("fullscreen", "cmd+ctrl+f", "Full Screen")
+    ]),
+  Native.Submenu("Transfers", [
+      Native.Item("resume-all", "", "Resume All"),
+      Native.Item("pause-all", "", "Pause All")
+    ]),
+  Native.Submenu("Help", [Native.Item("shortcuts", "cmd+/", "Keyboard Shortcuts")])
+]
+
+fn menu() -> Result[Array[Str], Str] {
+  match Native.menuBar(&MENUS) {
+    case Ok(record) => Ok(record)
+    case Err(problem) => Err(Native.explain(&problem))
+  }
+}
+
+fn reaction(desk: &Desk.Desk, view: &App.Session, event: &Webview.Event) -> Array[Array[Str]] {
+  match *event {
+    case Webview.DeepLinkOpened(link) => announced(view, &Desk.addAll(desk, &[link]))
+    case Webview.DialogAnswered(ticket, paths) => replied(desk, view, ticket, &paths)
+    case Webview.Chosen(name) => Ipc.emit(&view.views, Commands.MENU_EVENT, &name)
+    case _ => []
+  }
+}
+
+fn replied(desk: &Desk.Desk, view: &App.Session, ticket: Str, paths: &Array[Str]) -> Array[Array[Str]] {
+  if paths.isEmpty() { return [] }
+
+  if ticket == Commands.SHARE_TICKET { return announced(view, &Desk.addAll(desk, paths)) }
+
+  if ticket == Commands.FOLDER_TICKET { return Ipc.emit(&view.views, Commands.FOLDER_EVENT, &(*paths)[0]) }
+
+  if !ticket.startsWith(Commands.SAVE_TICKET) { return [] }
+
+  match Desk.writeDescriptor(desk, ticket.drop(Commands.SAVE_TICKET.length()), (*paths)[0]) {
+    case Ok(_) => []
+    case Err(problem) => announced(view, &Wire.Added{ids: [], problems: [problem]})
+  }
+}
+
+fn announced(view: &App.Session, added: &Wire.Added) -> Array[Array[Str]] { Ipc.emit(&view.views, Commands.ADDED_EVENT, added) }
+
+/** Adds what another copy of the app was asked to open. */
+fn collected(desk: &Desk.Desk, view: &App.Session) -> Array[Array[Str]] {
+  let texts = Places.takeHandedOver(&desk.places)
+
+  if texts.isEmpty() { return [] }
+
+  announced(view, &Desk.addAll(desk, &texts))
+}

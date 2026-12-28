@@ -5,7 +5,7 @@
 @since("0.1.0")
 module PudnDesktop.Native.Bridge.WebView
 
-foreign "native/pudn_webview/libpudn_webview.dylib" {
+foreign "native/pudn_webview/libpudn_webview" {
   fn webviewAbiVersionRaw symbol "pudn_webview_abi_version" () -> Int32
   fn webviewPlatformCodeRaw symbol "pudn_webview_platform_code" () -> Int32
 }

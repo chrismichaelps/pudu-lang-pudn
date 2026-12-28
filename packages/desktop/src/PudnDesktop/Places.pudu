@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Places — folders and files the app keeps, and its saved preferences */
+@since("0.1.0")
+module PudnDesktop.Places
+
+import Std.Bytes as Bytes
+import Std.Desktop.Device as Device
+import Std.Env as Env
+import Std.Fs as Fs
+import Std.Io as Io
+import Std.Json as Json
+import Std.List as List
+import Std.Path as Path
+import PudnDesktop.Wire {Preferences}
+
+/** Name the app is known by to the system. */
+@since("0.1.0")
+export const APP_NAME: Str = "PUDN"
+
+/** Variable that moves everything the app keeps into another folder. */
+@since("0.1.0")
+export const HOME_VARIABLE: Str = "PUDN_DESKTOP_HOME"
+
+/** Largest poster kept, in base 64 characters. */
+@since("0.1.0")
+export const MAX_POSTER_TEXT: Int = 1000000
+
+const STATE_FOLDER: Str = "state"
+const POSTER_FOLDER: Str = "posters"
+const INBOX_FOLDER: Str = "inbox"
+const PREFERENCES_FILE: Str = "preferences.json"
+const POSTER_PREFIX: Str = "data:image/jpeg;base64,"
+const JPEG_START: Array[UInt8] = [255u8, 216u8, 255u8]
+const HEX_DIGITS: Str = "0123456789abcdef"
+
+/** @PudnDesktop.Places.Places — absolute folders */
+@since("0.1.0")
+export type Places = { home: Str, downloads: Str }
+
+/** The user's own folders, or everything under `HOME_VARIABLE` when it is set. */
+@since("0.1.0")
+export fn standard() -> Places {
+  if let Some(home) = Env.variable(HOME_VARIABLE) { return Places{home: home, downloads: Path.join(home, "downloads")} }
+
+  let known = Device.directories(APP_NAME)
+
+  Places{home: known.data, downloads: Path.joinAll(&[known.home, filmFolder(), APP_NAME])}
+}
+
+fn filmFolder() -> Str {
+  match Device.platform() {
+    case Device.MacOs => "Movies"
+    case _ => "Videos"
+  }
+}
+
+/** Folder the session keeps its state in. */
+@since("0.1.0")
+export fn stateDir(places: &Places) -> Str { Path.join(places.home, STATE_FOLDER) }
+
+/** Preferences as first installed. */
+@since("0.1.0")
+export fn defaults(places: &Places) -> Preferences {
+  Preferences{downloadDir: places.downloads, downloadLimit: 0, uploadLimit: 0, announce: true, relay: ""}
+}
+
+/** Saved preferences; the defaults when there are none or they cannot be read. */
+@since("0.1.0")
+export fn preferences(places: &Places) -> Preferences {
+  let Ok(text) = Io.read(Path.join(places.home, PREFERENCES_FILE)) else { return defaults(places) }
+  let Ok(raw) = Json.decode(text) else { return defaults(places) }
+  let decoded: Result[Preferences, Json.DecodeError] = Preferences.decode(&raw)
+  let Ok(saved) = decoded else { return defaults(places) }
+
+  saved
+}
+
+/** Checks and saves preferences; the error is a sentence to show. */
+@since("0.1.0")
+export fn savePreferences(places: &Places, wanted: &Preferences) -> Result[(), Str] {
+  if !Path.isAbsolute(wanted.downloadDir) { return Err("Choose a folder for downloads.") }
+
+  if wanted.downloadLimit < 0 || wanted.uploadLimit < 0 { return Err("A speed limit cannot be negative.") }
+
+  let Ok(_) = Io.makeDirectory(places.home) else { return Err("PUDN cannot write to {places.home}.") }
+
+  match Fs.writeTextAtomically(Path.join(places.home, PREFERENCES_FILE), Json.encode(&wanted.encode())) {
+    case Ok(_) => Ok(())
+    case Err(_) => Err("PUDN cannot save its settings in {places.home}.")
+  }
+}
+
+/** Keeps a JPEG for an object; false when it is not one, is too large, or cannot be written. */
+@since("0.1.0")
+export fn keepPoster(places: &Places, objectId: Str, jpeg: Str) -> Bool {
+  if jpeg.length() > MAX_POSTER_TEXT { return false }
+
+  let Some(file) = posterFile(places, objectId) else { return false }
+  let Ok(picture) = Bytes.decodeBase64(jpeg) else { return false }
+
+  if !Bytes.startsWith(&picture, &Bytes.fromArray(&JPEG_START)) { return false }
+
+  let Ok(_) = Io.makeDirectory(Path.directoryOf(file)) else { return false }
+
+  match Fs.writeAtomically(file, &picture) {
+    case Ok(_) => true
+    case Err(_) => false
+  }
+}
+
+/** An address the page can show the kept picture from, or nothing when there is none. */
+@since("0.1.0")
+export fn poster(places: &Places, objectId: Str) -> Str {
+  let Some(file) = posterFile(places, objectId) else { return "" }
+
+  match Io.readAllBytes(file) {
+    case Ok(picture) => POSTER_PREFIX + Bytes.encodeBase64(&picture)
+    case Err(_) => ""
+  }
+}
+
+/** Forgets the picture kept for an object. */
+@since("0.1.0")
+export fn dropPoster(places: &Places, objectId: Str) -> () {
+  if let Some(file) = posterFile(places, objectId) { let _ = Io.removeIfPresent(file) }
+}
+
+/** File an object's picture is kept in; none unless its identifier ends in plain hexadecimal, which is safe in a name. */
+fn posterFile(places: &Places, objectId: Str) -> Option[Str] {
+  let parts = objectId.split(":")
+
+  match List.last(&parts) {
+    case Some(hex) if !hex.isEmpty() && hex.spanOf(HEX_DIGITS) == hex.length() => Some(Path.joinAll(&[places.home, POSTER_FOLDER, hex + ".jpg"]))
+    case _ => None
+  }
+}
+
+/** Leaves `text` for the copy of the app that is already running. */
+@since("0.1.0")
+export fn handOver(places: &Places, text: Str) -> Bool {
+  let folder = Path.join(places.home, INBOX_FOLDER)
+  let Ok(_) = Io.makeDirectory(folder) else { return false }
+  let Ok(name) = Fs.temporaryFileIn(folder, "open") else { return false }
+
+  match Fs.writeTextAtomically(name, text) {
+    case Ok(_) => true
+    case Err(_) => false
+  }
+}
+
+/** Takes everything another copy of the app has left here. */
+@since("0.1.0")
+export fn takeHandedOver(places: &Places) -> Array[Str] {
+  let folder = Path.join(places.home, INBOX_FOLDER)
+
+  if !directoryExists(folder) { return [] }
+
+  let Ok(names) = Io.list(folder) else { return [] }
+  var taken: Array[Str] = []
+
+  for name in names {
+    let file = Path.join(folder, name)
+    let Ok(text) = Io.read(file) else { continue }
+
+    if text.isEmpty() { continue }
+    let _ = Io.remove(file)
+    taken = taken.push(text)
+  }
+
+  taken
+}

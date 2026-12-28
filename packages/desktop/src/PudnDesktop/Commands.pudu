@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Commands — the calls the page may make, by name */
+@since("0.1.0")
+module PudnDesktop.Commands
+
+import Std.Desktop.Capability as Capability
+import Std.Desktop.Ipc as Ipc
+import Std.Desktop.Native as Native
+import Std.Desktop.Webview as Webview
+import PudnDesktop.Desk as Desk
+import PudnDesktop.Intake as Intake
+import PudnDesktop.Places as Places
+import PudnDesktop.Wire as Wire
+
+/** Event that tells the page what a dialog, a link, or another copy of the app added. */
+@since("0.1.0")
+export const ADDED_EVENT: Str = "added"
+
+/** Event that tells the page the download folder a person chose. */
+@since("0.1.0")
+export const FOLDER_EVENT: Str = "folder"
+
+/** Event that tells the page a menu item was chosen. */
+@since("0.1.0")
+export const MENU_EVENT: Str = "menu"
+
+/** Ticket of the dialogs that choose something to share. */
+@since("0.1.0")
+export const SHARE_TICKET: Str = "share"
+
+/** Ticket of the dialog that chooses the download folder. */
+@since("0.1.0")
+export const FOLDER_TICKET: Str = "folder"
+
+/** Start of the ticket of the dialog that saves a `.pudn` file; the item follows. */
+@since("0.1.0")
+export const SAVE_TICKET: Str = "save:"
+
+/** View the library lives in. */
+@since("0.1.0")
+export const MAIN_VIEW: Str = "main"
+
+/** Things the page may ask the system for directly. */
+const SYSTEM_GRANTS: Array[Str] = ["os:clipboard-write", "window:fullscreen", "window:size", "window:always-on-top", "window:state"]
+
+/** Factory table from a dialog's name to the record that shows it. */
+const DIALOGS: Array[(Str, Array[Str])] = [
+  ("files", Native.openFiles(SHARE_TICKET, "Choose files to share", true, false)),
+  ("folder", Native.openFiles(SHARE_TICKET, "Choose a folder to share", false, true)),
+  ("downloads", Native.openFiles(FOLDER_TICKET, "Choose where downloads go", false, true))
+]
+
+fn answered[T](outcome: Result[T, Str]) -> Result[T, Ipc.Failure] {
+  match outcome {
+    case Ok(value) => Ok(value)
+    case Err(problem) => Err(Ipc.failed(problem))
+  }
+}
+
+fn done(outcome: Result[(), Str]) -> Result[Bool, Ipc.Failure] {
+  match outcome {
+    case Ok(_) => Ok(true)
+    case Err(problem) => Err(Ipc.failed(problem))
+  }
+}
+
+fn show(record: Array[Str]) -> Result[Bool, Ipc.Failure] {
+  match Webview.send(&[record]) {
+    case Ok(_) => Ok(true)
+    case Err(problem) => Err(Ipc.failed(Webview.explain(&problem)))
+  }
+}
+
+fn choose(choice: Wire.Choice, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] {
+  let matching = DIALOGS.filter(|entry: (Str, Array[Str])| entry[0] == choice.dialog)
+
+  if matching.isEmpty() { return Err(Ipc.failed("There is no dialog called {choice.dialog}.")) }
+
+  show(matching[0][1])
+}
+
+/** Every command over `desk`. */
+fn commandsFor(desk: Desk.Desk) -> Array[Ipc.Command] {
+  [
+    Ipc.query("library", fn(call: &Ipc.Call) -> Result[Wire.Library, Ipc.Failure] { Ok(Desk.library(&desk)) }),
+    Ipc.command("files", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Array[Wire.FileItem], Ipc.Failure] { answered(Desk.files(&desk, target.id)) }),
+    Ipc.command("add", fn(given: Wire.Text, call: &Ipc.Call) -> Result[Wire.Item, Ipc.Failure] { answered(Desk.add(&desk, given.text)) }),
+    Ipc.command("choose", choose),
+    Ipc.command("pause", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Desk.pause(&desk, target.id)) }),
+    Ipc.command("resume", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Desk.resume(&desk, target.id)) }),
+    Ipc.command("select", fn(wanted: Wire.Selection, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Desk.select(&desk, wanted.id, &wanted.indexes)) }),
+    Ipc.command("remove", fn(wanted: Wire.Removal, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Desk.remove(&desk, wanted.id, wanted.deleteData)) }),
+    Ipc.command("poster", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Str, Ipc.Failure] { answered(Desk.poster(&desk, target.id)) }),
+    Ipc.command("keepPoster", fn(picture: Wire.Picture, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { answered(Desk.keepPoster(&desk, picture.id, picture.jpeg)) }),
+    Ipc.command("reveal", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Desk.reveal(&desk, target.id)) }),
+    Ipc.command("openFile", fn(target: Wire.FileTarget, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Desk.openFile(&desk, target.id, target.index)) }),
+    Ipc.command("saveDescriptor", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] {
+        let name = answered(Desk.nameOf(&desk, target.id))?
+        show(Native.saveFile(SAVE_TICKET + target.id, "Save a PUDN file", name + "." + Intake.DESCRIPTOR_EXTENSION))
+      }),
+    Ipc.query("network", fn(call: &Ipc.Call) -> Result[Wire.Network, Ipc.Failure] { answered(Desk.network(&desk)) }),
+    Ipc.query("preferences", fn(call: &Ipc.Call) -> Result[Wire.Preferences, Ipc.Failure] { Ok(Places.preferences(&desk.places)) }),
+    Ipc.command("setPreferences", fn(wanted: Wire.Preferences, call: &Ipc.Call) -> Result[Wire.Preferences, Ipc.Failure] { answered(Desk.setPreferences(&desk, &wanted)) })
+  ]
+}
+
+/** Commands and events over `desk`. */
+@since("0.1.0")
+export fn registry(desk: &Desk.Desk) -> Result[Ipc.Registry, Str] {
+  let events = [Ipc.event[Wire.Added](ADDED_EVENT), Ipc.event[Str](FOLDER_EVENT), Ipc.event[Str](MENU_EVENT)]
+
+  match Ipc.registry(&commandsFor(*desk), &events) {
+    case Ok(found) => Ok(found)
+    case Err(problem) => Err(Ipc.explain(&problem))
+  }
+}
+
+/** Lets the app's own page make every call here, and no other page any. */
+@since("0.1.0")
+export fn grants(desk: &Desk.Desk) -> Result[Capability.Grants, Str] {
+  let names = commandsFor(*desk).map(|command: Ipc.Command| command.name).concat(SYSTEM_GRANTS)
+  let granted = Capability.Capability {
+    ..Capability.capability(MAIN_VIEW),
+    views: [MAIN_VIEW],
+    allow: names.map(|name: Str| Capability.permit(name))
+  }
+
+  match Capability.combine(&[granted]) {
+    case Ok(found) => Ok(found)
+    case Err(problem) => Err(Capability.explain(&problem))
+  }
+}

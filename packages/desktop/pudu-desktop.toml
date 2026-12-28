@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Chris M. Perez Santiago
+
+[app]
+name = "PUDN"
+identifier = "dev.pudn.desktop"
+version = "0.1.0"
+publisher = "Chris M. Perez Santiago"
+description = "Share, download, and watch while it downloads"
+copyright = "Copyright (C) 2026 Chris M. Perez Santiago"
+category = "Video"
+license = "Apache-2.0"
+icon = "assets/icon.png"
+schemes = ["pudn"]
+
+[build]
+entry = "src/Main.pudu"
+frontend = "frontend"
+out = "dist"
+
+[bundle]
+targets = ["app"]

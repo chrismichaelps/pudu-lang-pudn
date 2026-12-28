@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <!-- Copyright (C) 2026 Chris M. Perez Santiago -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff5b45"/><stop offset="1" stop-color="#d11f1a"/></linearGradient>
+    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ffe3dd"/></linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="190" fill="url(#body)"/>
+  <rect x="103" y="103" width="818" height="818" rx="187" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="6"/>
+  <path d="M400 318v388c0 35 38 57 68 39l326-194c29-17 29-60 0-78L468 279c-30-18-68 4-68 39z" fill="url(#cup)"/>
+  <g fill="#fff"><rect x="236" y="372" width="96" height="60" rx="30" opacity=".95"/><rect x="196" y="482" width="136" height="60" rx="30" opacity=".75"/><rect x="236" y="592" width="96" height="60" rx="30" opacity=".5"/></g>
+</svg>

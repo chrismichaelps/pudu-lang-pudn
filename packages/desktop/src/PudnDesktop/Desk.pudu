@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Desk — the open library, and everything a person can do to it */
+@since("0.1.0")
+module PudnDesktop.Desk
+
+import Std.Desktop.Device as Device
+import Std.Io as Io
+import Std.Path as Path
+import Std.Process as Process
+import PudnDesktop.Intake as Intake
+import PudnDesktop.Places as Places
+import PudnDesktop.Wire as Wire
+import PudnSdk.Model as Model
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Reach as Reach
+import PudnSdk.Session as Session
+
+/** @PudnDesktop.Desk.Desk — a session, or the reason there is none, and the folders around it */
+@since("0.1.0")
+export type Desk = { session: Result[Session.Session, SdkError], places: Places.Places }
+
+/** @PudnDesktop.Desk.Adder — puts one kind of thing in the library; the error is a sentence to show */
+type Adder = fn(&Session.Session, Str, Str) -> Result[Model.ObjectInfo, SdkError]
+
+/** Extensions of files that a program shows or plays. */
+const SHOWN_EXTENSIONS: Set[Str] = #{
+  "mp4", "m4v", "mov", "webm", "mkv", "avi", "mpg", "mpeg", "ts", "ogv",
+  "mp3", "m4a", "m4b", "aac", "flac", "wav", "ogg", "oga", "opus",
+  "jpg", "jpeg", "png", "gif", "webp", "avif", "heic", "bmp", "tif", "tiff",
+  "pdf", "epub", "txt", "srt", "vtt"
+}
+
+/** Opens the library with the saved preferences. */
+@since("0.1.0")
+export fn open(places: &Places.Places) -> Desk {
+  let wanted = Places.preferences(places)
+  let session = Session.open(&optionsFor(places, &wanted))
+
+  if let Ok(opened) = session { let _ = Session.setLimits(&opened, wanted.downloadLimit, wanted.uploadLimit) }
+
+  Desk{session: session, places: *places}
+}
+
+fn optionsFor(places: &Places.Places, wanted: &Wire.Preferences) -> Session.SessionOptions {
+  Session.SessionOptions {
+    ..Session.optionsIn(places.home),
+    stateDir: Places.stateDir(places),
+    downloadDir: wanted.downloadDir,
+    reach: if wanted.announce { Reach.Announced } else { Reach.Quiet },
+    relay: if wanted.relay.isEmpty() { None } else { Some(wanted.relay) }
+  }
+}
+
+/** Saves and stops every transfer. */
+@since("0.1.0")
+export fn close(desk: &Desk) -> () {
+  if let Ok(session) = desk.session { Session.close(&session) }
+}
+
+/** Whether another copy of the app holds this library. */
+@since("0.1.0")
+export fn isHeldElsewhere(desk: &Desk) -> Bool {
+  match desk.session {
+    case Ok(_) => false
+    case Err(problem) => problem.reason == Problem.InUse
+  }
+}
+
+fn sentence(problem: &SdkError) -> Str {
+  match problem.reason {
+    case Problem.NoEngine => "PUDN is missing its engine. Install the app again."
+    case Problem.InUse => "PUDN is already open."
+    case Problem.Full => "The library is full. Remove something and try again."
+    case Problem.NotFound => "That item is no longer in the library."
+    case Problem.InvalidInput => "PUDN does not understand that."
+    case _ => problem.message
+  }
+}
+
+fn held(desk: &Desk) -> Result[Session.Session, Str] {
+  match desk.session {
+    case Ok(session) => Ok(session)
+    case Err(problem) => Err(sentence(&problem))
+  }
+}
+
+fn told[T](outcome: Result[T, SdkError]) -> Result[T, Str] {
+  match outcome {
+    case Ok(value) => Ok(value)
+    case Err(problem) => Err(sentence(&problem))
+  }
+}
+
+/** How the app stands towards people outside this network. */
+@since("0.1.0")
+export fn network(desk: &Desk) -> Result[Wire.Network, Str] {
+  let session = held(desk)?
+  let found = told(Session.network(&session))?
+
+  Ok(Wire.Network{directory: found.directory, nodes: found.nodes, routerOpen: found.routerOpen, address: found.address})
+}
+
+/** Every item, oldest first. */
+@since("0.1.0")
+export fn library(desk: &Desk) -> Wire.Library {
+  match listed(desk) {
+    case Ok(items) => Wire.Library{items: items, problem: ""}
+    case Err(problem) => Wire.Library{items: [], problem: problem}
+  }
+}
+
+fn listed(desk: &Desk) -> Result[Array[Wire.Item], Str] {
+  let session = held(desk)?
+  let objects = told(Session.list(&session))?
+
+  Ok(objects.map(|info: Model.ObjectInfo| Wire.itemOf(&info)))
+}
+
+/** Files of one item; none until they are known. */
+@since("0.1.0")
+export fn files(desk: &Desk, id: Str) -> Result[Array[Wire.FileItem], Str] {
+  let session = held(desk)?
+  let info = told(Session.get(&session, id))?
+
+  if !Model.isReady(&info) { return Ok([]) }
+
+  let found = told(Session.files(&session, id))?
+
+  Ok(found.map(|file: Model.FileInfo| Wire.fileOf(&file)))
+}
+
+/** Adds a link, a `.pudn` file, or anything on this computer. */
+@since("0.1.0")
+export fn add(desk: &Desk, text: Str) -> Result[Wire.Item, Str] {
+  let session = held(desk)?
+  let adder = adderFor(Intake.kindOf(text))?
+  let folder = Places.preferences(&desk.places).downloadDir
+  let info = told(adder(&session, text.trim(), folder))?
+
+  Ok(Wire.itemOf(&info))
+}
+
+/** Factory from the kind of thing to what adds it. */
+fn adderFor(kind: Intake.Kind) -> Result[Adder, Str] {
+  match kind {
+    case Intake.Link => Ok(addLink)
+    case Intake.Descriptor => Ok(addDescriptor)
+    case Intake.LocalPath => Ok(addPath)
+    case Intake.Unsupported => Err("That is not a PUDN link or a file on this computer.")
+  }
+}
+
+fn addLink(session: &Session.Session, link: Str, folder: Str) -> Result[Model.ObjectInfo, SdkError] {
+  Session.addLink(session, link, Some(folder))
+}
+
+fn addPath(session: &Session.Session, path: Str, folder: Str) -> Result[Model.ObjectInfo, SdkError] {
+  Session.share(session, path, &Model.defaultShare())
+}
+
+fn addDescriptor(session: &Session.Session, path: Str, folder: Str) -> Result[Model.ObjectInfo, SdkError] {
+  match Io.read(path) {
+    case Ok(text) => Session.addDescriptor(session, text, Some(folder))
+    case Err(why) => Err(Problem.problem(Problem.FileProblem, why))
+  }
+}
+
+/** Adds several things, and says what came of each. */
+@since("0.1.0")
+export fn addAll(desk: &Desk, texts: &Array[Str]) -> Wire.Added {
+  var added = Wire.Added{ids: [], problems: []}
+
+  for text in *texts {
+    match add(desk, text) {
+      case Ok(item) => { added = Wire.Added{..added, ids: added.ids.push(item.id)} }
+      case Err(problem) => { added = Wire.Added{..added, problems: added.problems.push(problem)} }
+    }
+  }
+
+  added
+}
+
+/** Stops an item from moving data. */
+@since("0.1.0")
+export fn pause(desk: &Desk, id: Str) -> Result[(), Str] {
+  let session = held(desk)?
+
+  told(Session.pause(&session, id))
+}
+
+/** Continues an item, or tries it again after an error. */
+@since("0.1.0")
+export fn resume(desk: &Desk, id: Str) -> Result[(), Str] {
+  let session = held(desk)?
+
+  told(Session.resume(&session, id))
+}
+
+/** Downloads only some files; an empty list means all of them. */
+@since("0.1.0")
+export fn select(desk: &Desk, id: Str, indexes: &Array[Int]) -> Result[(), Str] {
+  let session = held(desk)?
+
+  told(Session.select(&session, id, indexes))
+}
+
+/** Forgets an item; a file that was shared from this computer always stays. */
+@since("0.1.0")
+export fn remove(desk: &Desk, id: Str, deleteData: Bool) -> Result[(), Str] {
+  let session = held(desk)?
+  let info = told(Session.get(&session, id))?
+  told(Session.remove(&session, id, deleteData))?
+  Places.dropPoster(&desk.places, info.objectId)
+  Ok(())
+}
+
+/** Kept picture of an item, or nothing. */
+@since("0.1.0")
+export fn poster(desk: &Desk, id: Str) -> Result[Str, Str] {
+  let session = held(desk)?
+  let info = told(Session.get(&session, id))?
+
+  Ok(Places.poster(&desk.places, info.objectId))
+}
+
+/** Keeps a picture for an item. */
+@since("0.1.0")
+export fn keepPoster(desk: &Desk, id: Str, jpeg: Str) -> Result[Bool, Str] {
+  let session = held(desk)?
+  let info = told(Session.get(&session, id))?
+
+  Ok(Places.keepPoster(&desk.places, info.objectId, jpeg))
+}
+
+/** Writes the `.pudn` file of an item. */
+@since("0.1.0")
+export fn writeDescriptor(desk: &Desk, id: Str, path: Str) -> Result[(), Str] {
+  let session = held(desk)?
+  let text = told(Session.descriptor(&session, id))?
+
+  match Io.write(path, text) {
+    case Ok(_) => Ok(())
+    case Err(_) => Err("PUDN cannot write {path}.")
+  }
+}
+
+/** Name an item has, for a dialog that saves it. */
+@since("0.1.0")
+export fn nameOf(desk: &Desk, id: Str) -> Result[Str, Str] {
+  let session = held(desk)?
+  let info = told(Session.get(&session, id))?
+
+  Ok(info.name)
+}
+
+/** Shows an item in the system's file browser. */
+@since("0.1.0")
+export fn reveal(desk: &Desk, id: Str) -> Result[(), Str] {
+  let session = held(desk)?
+  let info = told(Session.get(&session, id))?
+  let path = present(info.path)?
+  let (program, arguments) = match Device.platform() {
+    case Device.MacOs => ("open", ["-R", path])
+    case Device.Windows => ("explorer", ["/select," + path])
+    case Device.Linux => ("xdg-open", [Path.directoryOf(path)])
+  }
+
+  started(program, &arguments)
+}
+
+/** Whether opening the file shows it, and cannot run it: anyone may have shared it. */
+@since("0.1.0")
+export fn isSafeToOpen(path: Str) -> Bool {
+  match Path.extensionOf(path) {
+    case Some(extension) => extension.toLower() in SHOWN_EXTENSIONS
+    case None => false
+  }
+}
+
+/** Opens one finished file in the program the system uses for it. */
+@since("0.1.0")
+export fn openFile(desk: &Desk, id: Str, index: Int) -> Result[(), Str] {
+  let session = held(desk)?
+  let info = told(Session.get(&session, id))?
+  let found = told(Session.files(&session, id))?
+  let matching = found.filter(|file: Model.FileInfo| file.index == index)
+
+  if matching.isEmpty() { return Err("That file is no longer in the library.") }
+
+  if !isSafeToOpen(matching[0].path) { return Err("PUDN only opens media and documents. Use Show in folder for this file.") }
+
+  if matching[0].doneBytes < matching[0].length { return Err("That file is still downloading.") }
+
+  let path = present(if directoryExists(info.path) { Path.join(info.path, matching[0].path) } else { info.path })?
+  let (program, arguments) = match Device.platform() {
+    case Device.MacOs => ("open", [path])
+    case Device.Windows => ("explorer", [path])
+    case Device.Linux => ("xdg-open", [path])
+  }
+
+  started(program, &arguments)
+}
+
+fn present(path: Str) -> Result[Str, Str] {
+  if Path.isAbsolute(path) && (Io.exists(path) || directoryExists(path)) { return Ok(path) }
+
+  Err("That file is not on this computer yet.")
+}
+
+fn started(program: Str, arguments: &Array[Str]) -> Result[(), Str] {
+  match Process.run(program, arguments) {
+    case Ok(_) => Ok(())
+    case Err(_) => Err("The system could not open that file.")
+  }
+}
+
+/** Saves preferences and applies the ones that can change while the app is open. */
+@since("0.1.0")
+export fn setPreferences(desk: &Desk, wanted: &Wire.Preferences) -> Result[Wire.Preferences, Str] {
+  Places.savePreferences(&desk.places, wanted)?
+
+  if let Ok(session) = desk.session { told(Session.setLimits(&session, wanted.downloadLimit, wanted.uploadLimit))? }
+
+  Ok(*wanted)
+}

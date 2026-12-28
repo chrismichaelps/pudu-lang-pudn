@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Wire — what the window and the program say to each other */
+@since("0.1.0")
+module PudnDesktop.Wire
+
+import Std.Desktop.Shape {Describe}
+import Std.Json {Decode, Encode}
+import PudnSdk.Model {FileInfo, ObjectInfo}
+
+/** @PudnDesktop.Wire.Item — one row of the library; rates are bytes per second */
+@since("0.1.0")
+export type Item = {
+  id: Str,
+  objectId: Str,
+  state: Str,
+  name: Str,
+  link: Str,
+  error: Str,
+  signed: Bool,
+  downloaded: Bool,
+  totalBytes: Int,
+  doneBytes: Int,
+  blockCount: Int,
+  doneBlocks: Int,
+  fileCount: Int,
+  peers: Int,
+  downloadRate: Int,
+  uploadRate: Int
+} derives Encode, Decode, Describe
+
+/** @PudnDesktop.Wire.FileItem — one file inside an item */
+@since("0.1.0")
+export type FileItem = {
+  index: Int,
+  path: Str,
+  mimeType: Str,
+  kind: Str,
+  length: Int,
+  doneBytes: Int,
+  selected: Bool,
+  playable: Bool,
+  streamUrl: Str
+} derives Encode, Decode, Describe
+
+/** @PudnDesktop.Wire.Library — every item, or the `problem` that keeps the library from opening */
+@since("0.1.0")
+export type Library = { items: Array[Item], problem: Str } derives Encode, Decode, Describe
+
+/** @PudnDesktop.Wire.Preferences — rates are bytes per second, 0 for no limit; an empty `relay` means none */
+@since("0.1.0")
+export type Preferences = {
+  downloadDir: Str,
+  downloadLimit: Int,
+  uploadLimit: Int,
+  announce: Bool,
+  relay: Str
+} derives Encode, Decode, Describe
+
+/** @PudnDesktop.Wire.Network — whether people outside this network can find and reach the app */
+@since("0.1.0")
+export type Network = { directory: Bool, nodes: Int, routerOpen: Bool, address: Str } derives Encode, Decode, Describe
+
+/** @PudnDesktop.Wire.Added — what came of adding things outside the page, such as from a dialog */
+@since("0.1.0")
+export type Added = { ids: Array[Str], problems: Array[Str] } derives Encode, Decode, Describe
+
+/** @PudnDesktop.Wire.Text — a link or a path */
+@since("0.1.0")
+export type Text = { text: Str } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Target — one item */
+@since("0.1.0")
+export type Target = { id: Str } derives Decode, Describe
+
+/** @PudnDesktop.Wire.FileTarget — one file of an item */
+@since("0.1.0")
+export type FileTarget = { id: Str, index: Int } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Removal — an item to forget, and whether its download goes too */
+@since("0.1.0")
+export type Removal = { id: Str, deleteData: Bool } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Selection — the files to download; none means all of them */
+@since("0.1.0")
+export type Selection = { id: Str, indexes: Array[Int] } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Picture — a JPEG for an item, in base 64 */
+@since("0.1.0")
+export type Picture = { id: Str, jpeg: Str } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Choice — which system dialog to show */
+@since("0.1.0")
+export type Choice = { dialog: Str } derives Decode, Describe
+
+/** The library row for an object. */
+@since("0.1.0")
+export fn itemOf(info: &ObjectInfo) -> Item {
+  Item {
+    id: info.id,
+    objectId: info.objectId,
+    state: info.state,
+    name: info.name,
+    link: info.link,
+    error: info.error,
+    signed: info.signed,
+    downloaded: info.downloaded,
+    totalBytes: info.totalBytes,
+    doneBytes: info.doneBytes,
+    blockCount: info.blockCount,
+    doneBlocks: info.doneBlocks,
+    fileCount: info.fileCount,
+    peers: info.peersActive,
+    downloadRate: info.downloadRate,
+    uploadRate: info.uploadRate
+  }
+}
+
+/** The page's view of a file. */
+@since("0.1.0")
+export fn fileOf(info: &FileInfo) -> FileItem {
+  FileItem {
+    index: info.index,
+    path: info.path,
+    mimeType: info.mimeType,
+    kind: info.kind,
+    length: info.length,
+    doneBytes: info.doneBytes,
+    selected: info.selected,
+    playable: info.playable,
+    streamUrl: info.streamUrl
+  }
+}
