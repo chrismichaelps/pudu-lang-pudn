@@ -584,7 +584,7 @@ int32_t pudn_stream_read_range(
     return PUDN_PLAYER_OK;
   }
   size_t clamped = length;
-  if (offset + (uint64_t)clamped > ctx->total_bytes) {
+  if ((uint64_t)clamped > ctx->total_bytes - offset) {
     clamped = (size_t)(ctx->total_bytes - offset);
   }
   if (ctx->last_end_offset > 0u && offset != ctx->last_end_offset) {
