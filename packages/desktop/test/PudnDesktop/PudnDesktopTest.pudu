@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.PudnDesktopTest — verification suite for the PUDN native desktop package */
+module PudnDesktop.PudnDesktopTest
+
+import Std.Io as Io
+import Std.Test as Test
+import PudnDesktop as Desktop
+
+fn checkDesktopMetadataAndConfig() -> Bool {
+  let cfg = Desktop.defaultLaunchConfig("/tmp/sample.webm")
+  Desktop.BUNDLE_ID == "org.pudulang.pudn.desktop" &&
+  Desktop.URL_SCHEME == "pudn" &&
+  Desktop.DESCRIPTOR_EXT == ".pudn" &&
+  Desktop.geometryLabel(&cfg) == "980x720"
+}
+
+fn main() -> Int {
+  let checks = Test.suite("PudnDesktop", &[
+      Test.that("desktop bundle metadata and default geometry config hold", checkDesktopMetadataAndConfig())
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

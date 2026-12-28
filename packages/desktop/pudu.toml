@@ -1,0 +1,10 @@
+[package]
+name = "@chrismichaelps/pudu-lang-pudn/desktop"
+version = "0.1.0"
+description = "Lightweight native desktop shell for the PUDN universal verified player"
+license = "Apache-2.0"
+root = "PudnDesktop"
+language = ">=0.1.5 <0.2.0"
+
+[dependencies]
+"@chrismichaelps/pudu-lang-pudn/player" = "^0.1.0"
