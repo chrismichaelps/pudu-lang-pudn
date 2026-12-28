@@ -53,6 +53,10 @@ run_suite "p0_memory"   "${LAB_DIR}/p0_memory_bounds.c"           "undefined"
 run_suite "p0_crypto"   "${LAB_DIR}/p0_crypto_integrity.c"        "undefined"
 run_suite "p1_dist"     "${LAB_DIR}/p1_distributed_adversarial.c" "undefined"
 run_suite "p0_security" "${PLAYER_DIR}/bench/verify_security.c"   "undefined"
+run_suite "p2_scale"    "${LAB_DIR}/p2_scale_sybil_eclipse.c"     "undefined"
+
+echo "=== PUDN SECURITY LAB: P2 CROSS-IMPLEMENTATION CONFORMANCE (Python 3 vs C11) ==="
+python3 "${LAB_DIR}/p2_conformance_py.py"
 
 # Probe host TSan runtime support (runs automatically on Linux CI & compatible macOS toolchains)
 if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=thread - -o /tmp/pudn_tsan_probe 2>/dev/null && /tmp/pudn_tsan_probe 2>/dev/null; then
