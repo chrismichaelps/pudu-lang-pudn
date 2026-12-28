@@ -138,6 +138,8 @@ typedef int32_t (*pudn_block_provider_fn)(
 );
 
 int32_t pudn_player_abi_version(void);
+void pudn_player_set_dev_mode(int32_t enabled);
+int32_t pudn_player_dev_mode(void);
 const char *pudn_media_kind_name(int32_t kind);
 
 /* ISO-BMFF container box inspector */

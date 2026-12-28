@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
   if (argc < 2) {
     fprintf(
       stderr,
-      "Usage: %s <file-or-dir> [--publish <out.pudn>] [--pudn <descriptor.pudn>] [--sub <subs.srt|vtt>] [--port <8765>] [--lan] [--announce]\n",
+      "Usage: %s <file-or-dir> [--publish <out.pudn>] [--pudn <descriptor.pudn>] [--sub <subs.srt|vtt>] [--port <8765>] [--lan] [--announce] [--dev]\n",
       argv[0]
     );
     return 1;
@@ -42,6 +42,10 @@ int main(int argc, char **argv) {
       allow_lan = 1;
     } else if (strcmp(argv[i], "--announce") == 0) {
       announce_lan = 1;
+    } else if (strcmp(argv[i], "--dev") == 0) {
+      pudn_player_set_dev_mode(1);
+      fprintf(stderr, "[DEV] Backend dev logging enabled\n");
+      fflush(stderr);
     }
   }
 

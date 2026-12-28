@@ -633,8 +633,18 @@ static int32_t fetch_block_from_peers(
         *out_len = got;
         if (is_demand) {
           atomic_fetch_add(&st->demand_fetches, 1u);
+          if (pudn_player_dev_mode()) {
+            fprintf(stderr, "[DEV][P2P] DEMAND block=%u/%u digest=%.12s bytes=%zu via %s:%u (SHA-256 OK)\n",
+                    block_index, st->block_count, digest_hex, got, ep->host, (unsigned)ep->port);
+            fflush(stderr);
+          }
         } else {
-          atomic_fetch_add(&st->prefetch_fetches, 1u);
+          uint32_t pf = atomic_fetch_add(&st->prefetch_fetches, 1u) + 1u;
+          if (pudn_player_dev_mode() && (pf <= 4u || (pf % 50u) == 0u || block_index + 1u == st->block_count)) {
+            fprintf(stderr, "[DEV][P2P] PREFETCH block=%u/%u (total_prefetched=%u) bytes=%zu via %s:%u (SHA-256 OK)\n",
+                    block_index, st->block_count, pf, got, ep->host, (unsigned)ep->port);
+            fflush(stderr);
+          }
         }
         (void)pudn_stream_mark_block_verified(st->stream, block_index);
         return PUDN_PLAYER_OK;
@@ -645,6 +655,11 @@ static int32_t fetch_block_from_peers(
       pthread_mutex_unlock(&ep->io_lock);
       atomic_fetch_add(&st->bad_blocks_rejected, 1u);
       atomic_fetch_add(&st->failovers, 1u);
+      if (pudn_player_dev_mode()) {
+        fprintf(stderr, "[DEV][P2P] POISONED block=%u from %s:%u REJECTED (failover)\n",
+                block_index, ep->host, (unsigned)ep->port);
+        fflush(stderr);
+      }
       continue;
     }
     if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got == 0u) {
@@ -672,6 +687,10 @@ static int32_t stream_demand_provider(
   p2p_stream_state *st = (p2p_stream_state *)user_ctx;
   /* Redirect background prefetcher immediately ahead of the playhead/seek */
   atomic_store(&st->priority_cursor, block_index);
+  if (pudn_player_dev_mode()) {
+    fprintf(stderr, "[DEV][STREAM] Priority cursor redirected -> block=%u\n", block_index);
+    fflush(stderr);
+  }
   return fetch_block_from_peers(st, block_index, digest_hex, out_buf, max_len, out_len, 1);
 }
 
@@ -773,7 +792,7 @@ int main(int argc, char **argv) {
       "Usage:\n"
       "  %s seed --data-dir <dir> --peer-port <port> --input <file> --out-pudn <file.pudn> [--announce]\n"
       "  %s sync --data-dir <dir> --peer-port <port> --pudn <file.pudn> --peers <h:p[,h:p]> --out <file> [--max-blocks N] [--hold-serve] [--step-ms MS]\n"
-      "  %s stream --data-dir <dir> --peer-port <port> --pudn <file.pudn> --peers <h:p[,h:p]> --http-port <8765> [--out <file>] [--sub <subs.srt|vtt>] [--lan]\n",
+      "  %s stream --data-dir <dir> --peer-port <port> --pudn <file.pudn> --peers <h:p[,h:p]> --http-port <8765> [--out <file>] [--sub <subs.srt|vtt>] [--lan] [--dev]\n",
       argv[0], argv[0], argv[0]
     );
     return 1;
@@ -784,7 +803,7 @@ int main(int argc, char **argv) {
   uint16_t peer_port = 7001u;
   uint16_t http_port = PUDN_PLAYER_DEFAULT_HTTP_PORT;
   uint32_t max_blocks = 0u;
-  int announce = 0, hold_serve = 0, step_ms = 0, allow_lan = 0;
+  int announce = 0, hold_serve = 0, step_ms = 0, allow_lan = 0, dev_mode = 0;
 
   for (int i = 2; i < argc; ++i) {
     if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) data_dir = argv[++i];
@@ -800,6 +819,12 @@ int main(int argc, char **argv) {
     else if (strcmp(argv[i], "--announce") == 0) announce = 1;
     else if (strcmp(argv[i], "--hold-serve") == 0) hold_serve = 1;
     else if (strcmp(argv[i], "--lan") == 0) allow_lan = 1;
+    else if (strcmp(argv[i], "--dev") == 0) dev_mode = 1;
+  }
+  if (dev_mode) {
+    pudn_player_set_dev_mode(1);
+    fprintf(stderr, "[DEV] Backend dev logging enabled (mode=%s)\n", mode);
+    fflush(stderr);
   }
 
   if (data_dir == NULL || pudn_path == NULL) {

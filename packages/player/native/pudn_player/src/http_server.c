@@ -36,6 +36,16 @@ typedef struct {
   http_route_handler_fn handle;
 } http_route_spec;
 
+static volatile int32_t g_http_dev_mode = 0;
+
+void pudn_player_set_dev_mode(int32_t enabled) {
+  g_http_dev_mode = (enabled != 0) ? 1 : 0;
+}
+
+int32_t pudn_player_dev_mode(void) {
+  return g_http_dev_mode;
+}
+
 static const char *PUDN_PLAYER_INDEX_HTML =
   "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
   "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -48,22 +58,26 @@ static const char *PUDN_PLAYER_INDEX_HTML =
   "code{font-size:.82rem;word-break:break-all;color:#79c0ff}"
   ".btn{background:#238636;color:#fff;border:0;border-radius:6px;padding:.45rem .85rem;text-decoration:none;font-size:.85rem;cursor:pointer}"
   ".btn.sec{background:#30363d}"
-  ".bar{display:flex;gap:3px;margin-top:.6rem;height:14px}.blk{flex:1;background:#21262d;border-radius:2px}.blk.v{background:#3fb950}</style>"
+  ".bar{display:flex;gap:1px;margin-top:.6rem;height:14px;overflow:hidden;border-radius:3px}.blk{flex:1;min-width:1px;background:#21262d}.blk.v{background:#3fb950}</style>"
   "</head><body><h1>PUDN Universal Verified Player</h1>"
   "<div class=\"stage\" id=\"stage\">Loading stream...</div>"
   "<div class=\"card\">"
   "<div><strong>File:</strong> <span id=\"fname\">...</span> · <span id=\"mime\">...</span></div>"
   "<div style=\"margin-top:.45rem\"><strong>Share link:</strong> <code id=\"link\">...</code></div>"
   "<div class=\"row\"><a class=\"btn\" id=\"dl\" href=\"/download\">Download Verified File</a>"
+  "<button class=\"btn sec\" id=\"audioBtn\" type=\"button\">Toggle Mute</button>"
   "<button class=\"btn sec\" id=\"copyUrl\">Copy Stream URL (External Player / Cast)</button>"
   "<a class=\"btn sec\" href=\"/api/descriptor.pudn\">Download .pudn</a></div>"
   "<div style=\"margin-top:.75rem\"><strong>Telemetry:</strong> <span id=\"stats\">...</span></div>"
   "<div class=\"bar\" id=\"bar\"></div></div>"
   "<script>"
+  "let mediaEl=null;"
   "const RENDERERS={"
-  "video:(st,u,s)=>{const v=document.createElement('video');v.controls=true;v.autoplay=true;v.muted=true;v.playsInline=true;v.src=u;"
-  "if(s.hasSubtitles){const t=document.createElement('track');t.kind='subtitles';t.label='Default';t.src='/subtitles.vtt';t.default=true;v.appendChild(t);}st.appendChild(v);},"
-  "audio:(st,u)=>{const a=document.createElement('audio');a.controls=true;a.src=u;st.appendChild(a);},"
+  "video:(st,u,s)=>{const v=document.createElement('video');v.controls=true;v.autoplay=true;v.muted=false;v.volume=1.0;v.playsInline=true;v.src=u;"
+  "if(s.hasSubtitles){const t=document.createElement('track');t.kind='subtitles';t.label='Default';t.src='/subtitles.vtt';t.default=true;v.appendChild(t);}"
+  "mediaEl=v;st.appendChild(v);"
+  "const p=v.play();if(p&&p.catch){p.catch(()=>{v.muted=true;v.play().catch(()=>{});});}},"
+  "audio:(st,u)=>{const a=document.createElement('audio');a.controls=true;a.autoplay=true;a.src=u;mediaEl=a;st.appendChild(a);},"
   "image:(st,u)=>{const im=document.createElement('img');im.src=u;st.appendChild(im);},"
   "document:(st,u)=>{const fr=document.createElement('iframe');fr.src=u;fr.style.height='480px';st.appendChild(fr);}};"
   "let mounted=false;async function poll(){const r=await fetch('/api/status');const s=await r.json();"
@@ -73,6 +87,7 @@ static const char *PUDN_PLAYER_INDEX_HTML =
   "document.getElementById('dl').href='/download/'+encodeURIComponent(s.filename);"
   "const streamPath='/stream/'+encodeURIComponent(s.filename);"
   "document.getElementById('copyUrl').onclick=()=>navigator.clipboard.writeText(location.origin+streamPath);"
+  "document.getElementById('audioBtn').onclick=()=>{if(mediaEl){mediaEl.muted=!mediaEl.muted;if(!mediaEl.muted){mediaEl.volume=1.0;mediaEl.play().catch(()=>{});}}};"
   "if(!mounted){mounted=true;const st=document.getElementById('stage');st.innerHTML='';"
   "const fn=s.browserPlayable?RENDERERS[s.kindName]:null;"
   "if(fn){fn(st,streamPath,s);}else{const box=document.createElement('div');box.style.padding='1.5rem';box.style.textAlign='center';box.textContent='Container '+s.container+' streams over HTTP 206: '+location.origin+streamPath;st.appendChild(box);}}"
@@ -309,6 +324,10 @@ static int32_t handle_payload(const http_request_ctx *h) {
   uint64_t end = st.total_bytes > 0u ? st.total_bytes - 1u : 0u;
   int range_rc = is_stream ? parse_range_header(h->req, st.total_bytes, &start, &end) : 0;
   if (range_rc < 0) {
+    if (g_http_dev_mode) {
+      fprintf(stderr, "[DEV][HTTP] 416 Range Not Satisfiable %s %s\n", h->method, h->path);
+      fflush(stderr);
+    }
     char r416[256];
     int rlen = snprintf(
       r416, sizeof(r416),
@@ -361,6 +380,14 @@ static int32_t handle_payload(const http_request_ctx *h) {
     );
   }
 
+  if (g_http_dev_mode) {
+    fprintf(stderr, "[DEV][HTTP] %s %s %s -> %s (bytes=%llu-%llu/%llu len=%llu)\n",
+            h->method, h->path, is_range ? "RANGE" : "FULL",
+            is_range ? "206" : "200",
+            (unsigned long long)start, (unsigned long long)end,
+            (unsigned long long)st.total_bytes, (unsigned long long)total_want);
+    fflush(stderr);
+  }
   if (is_head || total_want == 0u) {
     write_all(h->cfd, hdr, (size_t)hlen);
     return PUDN_PLAYER_OK;
@@ -603,6 +630,10 @@ int32_t pudn_http_serve_fd(int32_t client_fd, pudn_stream_ctx *ctx) {
   if (sscanf(req, "%15s %255s", method, path) != 2 ||
       !http_path_is_safe(path) ||
       http_has_smuggling_headers(req)) {
+    if (g_http_dev_mode) {
+      fprintf(stderr, "[DEV][HTTP] 400 Bad Request rejected (method=%s path=%s)\n", method, path);
+      fflush(stderr);
+    }
     const char *bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     write_all(cfd, bad, strlen(bad));
     close(cfd);
