@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Core.Validation.Rules — fluent composition of coded validation rules for manifests, configs, and facts */
+@since("0.1.0")
+module Pudn.Core.Validation.Rules
+
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Functions.Callback {Mapper}
+import Pudn.Core.Validation.Provider as Provider
+import PuduLangValidator.Result as Validation
+import PuduLangValidator.Rule as Rule
+import PuduLangValidator.Validator as Validator
+
+/// Builds a fluent validator executing every rule in `rules` in declaration order.
+@since("0.1.0")
+export fn schema[T](rules: Array[Rule.Rule[T]]) -> Validator.Validator[T] {
+  var built = Validator.create()
+
+  for rule in rules { built = Validator.add(built, rule) }
+
+  built
+}
+
+/// Composes one coded fluent rule: `select` projects the field and `predicate` tests it.
+@since("0.1.0")
+export fn check[T, V](name: Str, select: Mapper[T, V], predicate: Mapper[V, Bool], code: Str, message: Str) -> Rule.Rule[T] {
+  let selected = Rule.ruleFor(name, select)
+  let tested = Rule.must(selected, predicate)
+  let coded = Rule.withCode(tested, code)
+  let described = Rule.withMessage(coded, message)
+
+  Rule.build(described)
+}
+
+/// Reports whether `subject` satisfies every rule of `validator`.
+@since("0.1.0")
+export fn holds[T](validator: &Validator.Validator[T], subject: T) -> Bool { Provider.run(validator, subject).isValid }
+
+/// Formats every broken rule of `subject` as `code: message`.
+@since("0.1.0")
+export fn failures[T](validator: &Validator.Validator[T], subject: T) -> Array[Str] {
+  let result = Provider.run(validator, subject)
+
+  result.errors.map(|failure: Validation.Failure| failure.errorCode + ": " + failure.errorMessage)
+}
+
+/// Returns `Ok(subject)` when `validator` holds, else an `InvalidArgument` error listing all broken rules.
+@since("0.1.0")
+export fn enforce[T](validator: &Validator.Validator[T], subject: T) -> Fallible[T] {
+  let broken = failures(validator, subject)
+
+  if broken.isEmpty() { return Ok(subject) }
+
+  Error.fail(Error.InvalidArgument, broken.reduce(|text: Str, line: Str| if text.isEmpty() { line } else { text + "; " + line }, ""))
+}
+
+/// Predicate accepting `true`.
+@since("0.1.0")
+export fn isTrue(fact: Bool) -> Bool { fact }
+
+/// Predicate accepting `false`.
+@since("0.1.0")
+export fn isFalse(fact: Bool) -> Bool { !fact }

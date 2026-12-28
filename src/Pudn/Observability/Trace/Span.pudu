@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Observability.Trace.Span — correlated retrieval, verification, and exchange trace spans */
+@since("0.1.0")
+module Pudn.Observability.Trace.Span
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+
+/** @Pudn.Observability.Trace.Span.SpanKind — lifecycle stages of a PUDN data operation */
+@since("0.1.0")
+export type SpanKind =
+  | ManifestResolve
+  | ProviderSelect
+  | TransportConnect
+  | BlockExchange
+  | BlockVerify
+  | StoragePersist
+  | StreamConsume
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Observability.Trace.Span.SpanKindInfo — canonical stage name and owning architectural layer */
+@since("0.1.0")
+export type SpanKindInfo = { name: Str, layer: Str } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Observability.Trace.Span.TraceSpan — single timed diagnostic span */
+@since("0.1.0")
+export type TraceSpan = {
+  traceId: Str,
+  spanId: Str,
+  parentSpanId: Option[Str],
+  kind: SpanKind,
+  startedAtMs: Int,
+  durationMs: Int,
+  succeeded: Bool,
+  note: Str
+} derives Show, Ord, Encode, Decode
+
+const SPAN_KINDS: Map[SpanKind, SpanKindInfo] = mapOf([
+    (ManifestResolve, SpanKindInfo{name: "manifest.resolve", layer: "object"}),
+    (ProviderSelect, SpanKindInfo{name: "provider.select", layer: "exchange"}),
+    (TransportConnect, SpanKindInfo{name: "transport.connect", layer: "transport"}),
+    (BlockExchange, SpanKindInfo{name: "block.exchange", layer: "exchange"}),
+    (BlockVerify, SpanKindInfo{name: "block.verify", layer: "block"}),
+    (StoragePersist, SpanKindInfo{name: "storage.persist", layer: "storage"}),
+    (StreamConsume, SpanKindInfo{name: "stream.consume", layer: "stream"})
+  ])
+
+const DEFAULT_SPAN_INFO: SpanKindInfo = SpanKindInfo{name: "unknown", layer: "core"}
+
+/**
+ * Resolves the canonical name and layer for `kind`.
+ *
+ * @param kind span stage
+ * @returns `SpanKindInfo`
+ */
+
+@since("0.1.0")
+export fn kindInfo(kind: SpanKind) -> SpanKindInfo { Option.unwrapOr(SPAN_KINDS.get(kind), DEFAULT_SPAN_INFO) }
+
+/**
+ * Opens a new diagnostic trace span at `startedAtMs`.
+ *
+ * @param traceId correlation identifier
+ * @param spanId unique span identifier
+ * @param parentSpanId optional parent span
+ * @param kind stage being measured
+ * @param startedAtMs start timestamp in milliseconds
+ * @returns open `TraceSpan`
+ */
+
+@since("0.1.0")
+export fn start(traceId: Str, spanId: Str, parentSpanId: Option[Str], kind: SpanKind, startedAtMs: Int) -> TraceSpan {
+  TraceSpan{traceId: traceId, spanId: spanId, parentSpanId: parentSpanId, kind: kind, startedAtMs: startedAtMs, durationMs: 0, succeeded: false, note: ""}
+}
+
+/**
+ * Closes `span` at `endedAtMs`, clamping duration to non-negative milliseconds.
+ *
+ * @param span open span
+ * @param endedAtMs completion timestamp in milliseconds
+ * @param succeeded whether the stage succeeded
+ * @param note structured outcome note
+ * @returns completed `TraceSpan`
+ */
+
+@since("0.1.0")
+export fn finish(span: &TraceSpan, endedAtMs: Int, succeeded: Bool, note: Str) -> TraceSpan {
+  let elapsed = if endedAtMs > span.startedAtMs { endedAtMs - span.startedAtMs } else { 0 }
+
+  TraceSpan{..*span, durationMs: elapsed, succeeded: succeeded, note: note}
+}

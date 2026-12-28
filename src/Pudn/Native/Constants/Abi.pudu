@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Native.Constants.Abi — C11 accelerator library path, ABI version, and status codes */
+@since("0.1.0")
+module Pudn.Native.Constants.Abi
+
+/// Expected native C11 ABI version exported by `pudn_accel_abi_version()`.
+@since("0.1.0")
+export const EXPECTED_ABI_VERSION: Int = 5
+
+/// Relative path to the compiled C11 PUDN native accelerator library.
+@since("0.1.0")
+export const ACCEL_DYLIB_PATH: Str = "native/pudn_accel/libpudn_accel.dylib"
+
+/// Maximum single-call staging buffer length in bytes (16 MiB).
+@since("0.1.0")
+export const MAX_STAGE_BYTES: Int = 16777216
+
+/// Native success return code.
+@since("0.1.0")
+export const RC_OK: Int = 0
+
+/// Native invalid-argument return code.
+@since("0.1.0")
+export const RC_INVALID_ARG: Int = -1
+
+/// Native arithmetic overflow return code.
+@since("0.1.0")
+export const RC_OVERFLOW: Int = -2
+
+/// Native allocation failure return code.
+@since("0.1.0")
+export const RC_ALLOC_FAILED: Int = -3
+
+/// Native AEAD authentication failure return code.
+@since("0.1.0")
+export const RC_AUTH_FAILED: Int = -4

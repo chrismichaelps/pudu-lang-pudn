@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Observability.Metrics.Registry — low-cardinality PUDN telemetry counters, gauges, and transfer economics */
+@since("0.1.0")
+module Pudn.Observability.Metrics.Registry
+
+import Std.Json {Decode, Encode}
+import Std.Math.Float as F
+import Std.Order {Ord}
+import Std.Show {Show}
+
+const BYTES_PER_GIGABYTE: Float64 = 1073741824.0
+
+/** @Pudn.Observability.Metrics.Registry.CacheHitDenominator — explicit denominator for cache hit ratio */
+@since("0.1.0")
+export type CacheHitDenominator =
+  | RequestWeighted
+  | BlockWeighted
+  | ByteWeighted
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Observability.Metrics.Registry.MetricsSnapshot — immutable telemetry state of a PUDN node */
+@since("0.1.0")
+export type MetricsSnapshot = {
+  transferBytesTotal: Int,
+  verifiedBytesTotal: Int,
+  originBytesTotal: Int,
+  peerBytesTotal: Int,
+  cacheHitRequests: Int,
+  cacheMissRequests: Int,
+  cacheHitBytes: Int,
+  cacheMissBytes: Int,
+  activePeers: Int,
+  activeTransfers: Int,
+  connectionFailuresTotal: Int,
+  schedulerQueueDepth: Int,
+  streamBufferSeconds: Float64,
+  replicaCount: Int,
+  syncLag: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Observability.Metrics.Registry.EconomicsReport — origin savings and net cost analysis */
+@since("0.1.0")
+export type EconomicsReport = {
+  baselineOriginBytes: Int,
+  actualOriginBytes: Int,
+  peerBytes: Int,
+  originBytesSavedRatio: Float64,
+  peerContributionRatio: Float64,
+  grossAvoidedCost: Float64,
+  operatingCost: Float64,
+  netSavings: Float64
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Creates a zeroed `MetricsSnapshot`.
+ *
+ * @returns fresh empty telemetry snapshot
+ */
+
+@since("0.1.0")
+export fn create() -> MetricsSnapshot {
+  MetricsSnapshot {
+    transferBytesTotal: 0,
+    verifiedBytesTotal: 0,
+    originBytesTotal: 0,
+    peerBytesTotal: 0,
+    cacheHitRequests: 0,
+    cacheMissRequests: 0,
+    cacheHitBytes: 0,
+    cacheMissBytes: 0,
+    activePeers: 0,
+    activeTransfers: 0,
+    connectionFailuresTotal: 0,
+    schedulerQueueDepth: 0,
+    streamBufferSeconds: 0.0,
+    replicaCount: 0,
+    syncLag: 0
+  }
+}
+
+/**
+ * Records verified and raw transfer bytes from peer and origin sources.
+ *
+ * @param m current metrics snapshot
+ * @param peerBytes verified bytes served by peers
+ * @param originBytes bytes fetched from origin gateways
+ * @param verifiedBytes total verified bytes delivered
+ * @returns updated metrics snapshot
+ */
+
+@since("0.1.0")
+export fn recordTransfer(m: &MetricsSnapshot, peerBytes: Int, originBytes: Int, verifiedBytes: Int) -> MetricsSnapshot {
+  let safePeer = if peerBytes > 0 { peerBytes } else { 0 }
+  let safeOrigin = if originBytes > 0 { originBytes } else { 0 }
+  let safeVerified = if verifiedBytes > 0 { verifiedBytes } else { 0 }
+
+  MetricsSnapshot {
+    ..*m,
+    transferBytesTotal: m.transferBytesTotal + safePeer + safeOrigin,
+    verifiedBytesTotal: m.verifiedBytesTotal + safeVerified,
+    originBytesTotal: m.originBytesTotal + safeOrigin,
+    peerBytesTotal: m.peerBytesTotal + safePeer
+  }
+}
+
+/**
+ * Records one cache lookup outcome with its byte weight.
+ *
+ * @param m current metrics snapshot
+ * @param hit whether the block was served from local cache
+ * @param byteCount size of the block in bytes
+ * @returns updated metrics snapshot
+ */
+
+@since("0.1.0")
+export fn recordCacheAccess(m: &MetricsSnapshot, hit: Bool, byteCount: Int) -> MetricsSnapshot {
+  let safeBytes = if byteCount > 0 { byteCount } else { 0 }
+
+  if hit {
+    return MetricsSnapshot{..*m, cacheHitRequests: m.cacheHitRequests + 1, cacheHitBytes: m.cacheHitBytes + safeBytes}
+  }
+
+  MetricsSnapshot{..*m, cacheMissRequests: m.cacheMissRequests + 1, cacheMissBytes: m.cacheMissBytes + safeBytes}
+}
+
+/**
+ * Increments the transport connection failure counter.
+ *
+ * @param m current metrics snapshot
+ * @returns updated metrics snapshot
+ */
+
+@since("0.1.0")
+export fn recordConnectionFailure(m: &MetricsSnapshot) -> MetricsSnapshot {
+  MetricsSnapshot{..*m, connectionFailuresTotal: m.connectionFailuresTotal + 1}
+}
+
+/**
+ * Updates instantaneous operational gauges on `m`.
+ *
+ * @param m current metrics snapshot
+ * @param activePeers active peer count
+ * @param activeTransfers active transfer count
+ * @param queueDepth pending exchange scheduler requests
+ * @param bufferSeconds buffered stream duration
+ * @param replicaCount current verified replica count
+ * @param syncLag feed synchronization lag
+ * @returns updated metrics snapshot
+ */
+
+@since("0.1.0")
+export fn setOperationalGauges(
+  m: &MetricsSnapshot,
+  activePeers: Int,
+  activeTransfers: Int,
+  queueDepth: Int,
+  bufferSeconds: Float64,
+  replicaCount: Int,
+  syncLag: Int
+) -> MetricsSnapshot {
+  MetricsSnapshot {
+    ..*m,
+    activePeers: activePeers,
+    activeTransfers: activeTransfers,
+    schedulerQueueDepth: queueDepth,
+    streamBufferSeconds: bufferSeconds,
+    replicaCount: replicaCount,
+    syncLag: syncLag
+  }
+}
+
+/**
+ * Computes `1 - (actualOriginBytes / baselineOriginBytes)` clamped to `[0.0, 1.0]`.
+ *
+ * @param baselineOriginBytes bytes origin would have served without PUDN
+ * @param actualOriginBytes bytes actually fetched from origin
+ * @returns fraction of origin bytes avoided
+ */
+
+@since("0.1.0")
+export fn originBytesSavedRatio(baselineOriginBytes: Int, actualOriginBytes: Int) -> Float64 {
+  if baselineOriginBytes <= 0 { return 0.0 }
+
+  let ratio = 1.0 - (F.fromInt(actualOriginBytes) / F.fromInt(baselineOriginBytes))
+
+  if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+}
+
+/**
+ * Computes `peerBytesTotal / verifiedBytesTotal` clamped to `[0.0, 1.0]`.
+ *
+ * @param m metrics snapshot
+ * @returns peer contribution ratio
+ */
+
+@since("0.1.0")
+export fn peerContributionRatio(m: &MetricsSnapshot) -> Float64 {
+  if m.verifiedBytesTotal <= 0 { return 0.0 }
+
+  let ratio = F.fromInt(m.peerBytesTotal) / F.fromInt(m.verifiedBytesTotal)
+
+  if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+}
+
+/**
+ * Computes cache hit ratio under the explicit `mode` denominator.
+ *
+ * @param m metrics snapshot
+ * @param mode request-, block-, or byte-weighted denominator
+ * @returns hit ratio in `[0.0, 1.0]`
+ */
+
+@since("0.1.0")
+export fn cacheHitRatio(m: &MetricsSnapshot, mode: CacheHitDenominator) -> Float64 {
+  let (hits, total) = match mode {
+    case ByteWeighted => (m.cacheHitBytes, m.cacheHitBytes + m.cacheMissBytes)
+    case RequestWeighted => (m.cacheHitRequests, m.cacheHitRequests + m.cacheMissRequests)
+    case BlockWeighted => (m.cacheHitRequests, m.cacheHitRequests + m.cacheMissRequests)
+  }
+
+  if total <= 0 { return 0.0 }
+
+  F.fromInt(hits) / F.fromInt(total)
+}
+
+/**
+ * Produces a transparent economic savings report separating gross avoided origin cost from operating cost.
+ *
+ * @param m metrics snapshot
+ * @param baselineOriginBytes baseline origin bytes without peer assistance
+ * @param costPerGigabyte baseline origin delivery cost per GiB
+ * @param operatingCost total PUDN operating cost for the same window
+ * @returns `EconomicsReport`
+ */
+
+@since("0.1.0")
+export fn economics(m: &MetricsSnapshot, baselineOriginBytes: Int, costPerGigabyte: Float64, operatingCost: Float64) -> EconomicsReport {
+  let savedRatio = originBytesSavedRatio(baselineOriginBytes, m.originBytesTotal)
+  let avoidedBytes = if baselineOriginBytes > m.originBytesTotal { baselineOriginBytes - m.originBytesTotal } else { 0 }
+  let grossAvoided = (F.fromInt(avoidedBytes) / BYTES_PER_GIGABYTE) * costPerGigabyte
+
+  EconomicsReport {
+    baselineOriginBytes: baselineOriginBytes,
+    actualOriginBytes: m.originBytesTotal,
+    peerBytes: m.peerBytesTotal,
+    originBytesSavedRatio: savedRatio,
+    peerContributionRatio: peerContributionRatio(m),
+    grossAvoidedCost: grossAvoided,
+    operatingCost: operatingCost,
+    netSavings: grossAvoided - operatingCost
+  }
+}

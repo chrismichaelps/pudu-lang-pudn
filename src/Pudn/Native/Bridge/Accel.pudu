@@ -1,0 +1,1232 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Native.Bridge.Accel — C11 FFI bridge for FastCDC, SHA-256, and XOR parity with pure-Pudu fallback */
+@since("0.1.0")
+module Pudn.Native.Bridge.Accel
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Std.Sys.Native as Sys
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Constants.Abi as Abi
+
+foreign "native/pudn_accel/libpudn_accel.dylib" {
+  fn accelAbiVersionRaw symbol "pudn_accel_abi_version" () -> Int32
+  fn accelStageARaw symbol "pudn_accel_stage_a" (byteLen: Int32) -> UInt64
+  fn accelStageBRaw symbol "pudn_accel_stage_b" (byteLen: Int32) -> UInt64
+  fn accelOutputLenRaw symbol "pudn_accel_output_len" () -> Int32
+  fn accelOutputByteRaw symbol "pudn_accel_output_byte" (index: Int32) -> Int32
+  fn accelFastCdcCutRaw symbol "pudn_accel_fastcdc_cut" (totalLen: Int32, startOffset: Int32, minSize: Int32, avgSize: Int32, maxSize: Int32) -> Int32
+  fn accelXorParityRaw symbol "pudn_accel_xor_parity" (byteLen: Int32) -> Int32
+  fn accelSha256Raw symbol "pudn_accel_sha256_stage_a" (byteLen: Int32) -> Int32
+  fn accelMerkleBatchRaw symbol "pudn_accel_merkle_root_batch" (leafCount: Int32) -> Int32
+  fn accelCtEqualRaw symbol "pudn_accel_ct_equal" (byteLen: Int32) -> Int32
+  fn accelGf256MulAddRaw symbol "pudn_accel_gf256_mul_add" (byteLen: Int32, coeff: Int32) -> Int32
+  fn accelGf256InvRaw symbol "pudn_accel_gf256_inv" (value: Int32) -> Int32
+  fn accelBloomInitRaw symbol "pudn_accel_bloom_init" (bitCount: Int32) -> Int32
+  fn accelBloomInsertRaw symbol "pudn_accel_bloom_insert_stage_a" (byteLen: Int32) -> Int32
+  fn accelBloomContainsRaw symbol "pudn_accel_bloom_contains_stage_a" (byteLen: Int32) -> Int32
+  fn accelHwCoresRaw symbol "pudn_accel_hw_cpu_cores" () -> Int32
+  fn accelHwRamRaw symbol "pudn_accel_hw_ram_bytes" () -> UInt64
+  fn accelHwFlagsRaw symbol "pudn_accel_hw_flags" () -> Int32
+  fn accelHwTierRaw symbol "pudn_accel_hw_recommended_tier" () -> Int32
+  fn accelCustodyInitRaw symbol "pudn_accel_custody_init" (blockCount: Int32) -> Int32
+  fn accelCustodyAckRangeRaw symbol "pudn_accel_custody_ack_range" (startIdx: Int32, count: Int32) -> Int32
+  fn accelCustodyIsAckedRaw symbol "pudn_accel_custody_is_acked" (index: Int32) -> Int32
+  fn accelCustodyAckedCountRaw symbol "pudn_accel_custody_acked_count" () -> Int32
+  fn accelHmacSha256Raw symbol "pudn_accel_hmac_sha256" (keyLen: Int32, msgLen: Int32) -> Int32
+  fn accelHkdfSha256Raw symbol "pudn_accel_hkdf_sha256" (ikmLen: Int32, saltLen: Int32, infoLen: Int32, outLen: Int32) -> Int32
+  fn accelAeadSealRaw symbol "pudn_accel_aead_seal" (ptLen: Int32, aadLen: Int32) -> Int32
+  fn accelAeadOpenRaw symbol "pudn_accel_aead_open" (ctLen: Int32, aadLen: Int32) -> Int32
+  fn accelRsEncodeRaw symbol "pudn_accel_rs_encode" (dataShards: Int32, parityShards: Int32, shardLen: Int32) -> Int32
+  fn accelRsReconstructRaw symbol "pudn_accel_rs_reconstruct" (dataShards: Int32, parityShards: Int32, shardLen: Int32) -> Int32
+  fn accelCompressibilityScoreRaw symbol "pudn_accel_compressibility_score" (byteLen: Int32) -> Int32
+  fn accelLzCompressRaw symbol "pudn_accel_lz_compress" (byteLen: Int32) -> Int32
+  fn accelLzDecompressRaw symbol "pudn_accel_lz_decompress" (compLen: Int32, maxOutputBytes: Int32) -> Int32
+  fn accelGeoDistanceMRaw symbol "pudn_accel_geo_distance_m" (lat1E6: Int32, lon1E6: Int32, lat2E6: Int32, lon2E6: Int32) -> Int32
+  fn accelGeoQuantizeE6Raw symbol "pudn_accel_geo_quantize_e6" (coordE6: Int32, gridE6: Int32) -> Int32
+}
+
+/** @Pudn.Native.Bridge.Accel.HardwareTier — adaptive compute/memory tier from constrained edge to high-throughput hosts */
+@since("0.1.0")
+export type HardwareTier =
+  | ConstrainedEdge
+  | StandardNode
+  | HighThroughput
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Native.Bridge.Accel.HardwareTierSpec — bounded block, concurrency, lookahead, and RAM buffer tuning per tier */
+@since("0.1.0")
+export type HardwareTierSpec = {
+  name: Str,
+  blockBytes: Int,
+  maxConcurrentRequests: Int,
+  lookaheadBlocks: Int,
+  maxBufferBytes: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Native.Bridge.Accel.HostHardware — live host CPU, RAM, SIMD/Crypto capabilities, and adaptive tuning */
+@since("0.1.0")
+export type HostHardware = {
+  cpuCores: Int,
+  ramBytes: Int,
+  hasNeon: Bool,
+  hasArmCrypto: Bool,
+  hasUnifiedMemory: Bool,
+  tier: HardwareTier,
+  tuning: HardwareTierSpec
+} derives Show, Ord, Encode, Decode
+
+const TIER_SPECS: Map[HardwareTier, HardwareTierSpec] = mapOf([
+    (ConstrainedEdge, HardwareTierSpec{name: "constrained-edge", blockBytes: 16384, maxConcurrentRequests: 2, lookaheadBlocks: 1, maxBufferBytes: 262144}),
+    (StandardNode, HardwareTierSpec{name: "standard-node", blockBytes: 262144, maxConcurrentRequests: 16, lookaheadBlocks: 4, maxBufferBytes: 8388608}),
+    (HighThroughput, HardwareTierSpec{name: "high-throughput", blockBytes: 1048576, maxConcurrentRequests: 64, lookaheadBlocks: 16, maxBufferBytes: 33554432})
+  ])
+
+const DEFAULT_TIER_SPEC: HardwareTierSpec = HardwareTierSpec{name: "standard-node", blockBytes: 262144, maxConcurrentRequests: 16, lookaheadBlocks: 4, maxBufferBytes: 8388608}
+
+const HW_FLAG_NEON: Int = 1
+const HW_FLAG_ARM_CRYPTO: Int = 2
+const HW_FLAG_UNIFIED_MEM: Int = 8
+
+/** @Pudn.Native.Bridge.Accel.AccelInfo — runtime availability and ABI metadata of the C11 accelerator */
+@since("0.1.0")
+export type AccelInfo = { available: Bool, abiVersion: Int, engineName: Str } derives Show, Ord, Encode, Decode
+
+const FALLBACK_ENGINE_NAME: Str = "pudu-reference"
+const NATIVE_ENGINE_NAME: Str = "c11-pudn-accel"
+const GEAR_SEED_A: Int = 1315423911
+const GEAR_SEED_B: Int = 2654435761
+
+/**
+ * Reports whether `libpudn_accel.dylib` is present and matches `EXPECTED_ABI_VERSION`.
+ *
+ * @returns `true` when C11 acceleration is active
+ */
+
+@since("0.1.0")
+export fn isAvailable() -> Bool {
+  if !Io.exists(Abi.ACCEL_DYLIB_PATH) { return false }
+
+  var v: Int32 = 0i32
+
+  unsafe(foreign) { v = accelAbiVersionRaw() }
+
+  Sys.i32ToInt(v) == Abi.EXPECTED_ABI_VERSION
+}
+
+/**
+ * Returns live accelerator availability and ABI metadata.
+ *
+ * @returns `AccelInfo` describing the active execution engine
+ */
+
+@since("0.1.0")
+export fn info() -> AccelInfo {
+  if isAvailable() {
+    return AccelInfo{available: true, abiVersion: Abi.EXPECTED_ABI_VERSION, engineName: NATIVE_ENGINE_NAME}
+  }
+
+  AccelInfo{available: false, abiVersion: 0, engineName: FALLBACK_ENGINE_NAME}
+}
+
+/**
+ * Computes the next FastCDC chunk length starting at `startOffset` in `data`.
+ * Uses the C11 Gear-hash scanner when available, falling back to pure Pudu otherwise.
+ *
+ * @param data full payload bytes
+ * @param startOffset byte offset where the current chunk begins
+ * @param minSize minimum chunk length in bytes
+ * @param avgSize target average chunk length in bytes
+ * @param maxSize maximum chunk length in bytes
+ * @returns chosen chunk length in bytes
+ */
+
+@since("0.1.0")
+export fn fastCdcCut(data: &Bytes, startOffset: Int, minSize: Int, avgSize: Int, maxSize: Int) -> Int {
+  let total = Bytes.length(data)
+
+  if startOffset < 0 || startOffset >= total { return 0 }
+
+  let remaining = total - startOffset
+
+  if remaining <= minSize { return remaining }
+
+  if isAvailable() && total <= Abi.MAX_STAGE_BYTES {
+    let nativeLen = fastCdcCutNative(data, total, startOffset, minSize, avgSize, maxSize)
+
+    if nativeLen > 0 { return nativeLen }
+  }
+
+  fastCdcCutFallback(data, startOffset, remaining, minSize, avgSize, maxSize)
+}
+
+/**
+ * Computes byte-wise XOR parity over two equal-length buffers using C11 64-bit word XOR when available.
+ *
+ * @param left first byte buffer
+ * @param right second byte buffer of equal length
+ * @returns XOR parity buffer or `InvalidArgument` if lengths disagree
+ */
+
+@since("0.1.0")
+export fn xorParity(left: &Bytes, right: &Bytes) -> Fallible[Bytes] {
+  let n = Bytes.length(left)
+
+  if n != Bytes.length(right) {
+    return Error.fail(Error.InvalidArgument, "XOR parity requires equal-length blocks")
+  }
+
+  if n == 0 { return Ok(Bytes.fromArray(&[])) }
+
+  if isAvailable() && n <= Abi.MAX_STAGE_BYTES {
+    if let Ok(nativeOut) = xorParityNative(left, right, n) { return Ok(nativeOut) }
+  }
+
+  xorParityFallback(left, right, n)
+}
+
+/**
+ * Computes the 32-byte SHA-256 digest of `data`, using native C11 FIPS 180-4 SHA-256 when available.
+ *
+ * @param data input bytes
+ * @returns 32-byte digest
+ */
+
+@since("0.1.0")
+export fn sha256Bytes(data: &Bytes) -> Bytes {
+  let n = Bytes.length(data)
+
+  if isAvailable() && n > 0 && n <= Abi.MAX_STAGE_BYTES {
+    if let Ok(nativeDigest) = sha256Native(data, n) { return nativeDigest }
+  }
+
+  sha256Of(*data)
+}
+
+/**
+ * Computes GF(2^8) linear-combination multiply-accumulate `accum[i] ^ GF_MUL(input[i], coeff)`
+ * using the precomputed C11 256x256 Galois lookup table when available.
+ *
+ * @param accum accumulator buffer
+ * @param input source block bytes of equal length
+ * @param coeff Galois field multiplier in `[0, 255]`
+ * @returns updated coded block bytes
+ */
+
+@since("0.1.0")
+export fn gf256MulAdd(accum: &Bytes, input: &Bytes, coeff: Int) -> Fallible[Bytes] {
+  let n = Bytes.length(accum)
+
+  if n != Bytes.length(input) || coeff < 0 || coeff > 255 {
+    return Error.fail(Error.InvalidArgument, "gf256MulAdd requires equal-length buffers and coeff in [0, 255]")
+  }
+
+  if n == 0 { return Ok(Bytes.fromArray(&[])) }
+
+  if isAvailable() && n <= Abi.MAX_STAGE_BYTES {
+    if let Ok(nativeOut) = gf256Native(accum, input, n, coeff) { return Ok(nativeOut) }
+  }
+
+  gf256Fallback(accum, input, n, coeff)
+}
+
+/**
+ * Computes the domain-separated odd-node-promoting Merkle root over `hexDigests` in one C11 call.
+ *
+ * @param hexDigests ordered 64-character lowercase hex block digests
+ * @returns 64-character lowercase hex Merkle root
+ */
+
+@since("0.1.0")
+export fn merkleRootBatch(hexDigests: &Array[Str]) -> Fallible[Str] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native C11 accelerator unavailable for batch Merkle root") }
+
+  let count = hexDigests.length()
+
+  if count == 0 {
+    var rc: Int32 = -1i32
+
+    unsafe(foreign) { rc = accelMerkleBatchRaw(0i32) }
+
+    if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.Unsupported, "native empty Merkle root failed") }
+
+    let out = readOutputBytes(32)?
+
+    return Ok(Bytes.encodeHex(&out))
+  }
+
+  var packed = ""
+
+  for d in *hexDigests { packed = packed + d }
+
+  let packedBytes = Bytes.fromText(packed)
+  let totalBytes = Bytes.length(&packedBytes)
+
+  if totalBytes != count * 64 || totalBytes > Abi.MAX_STAGE_BYTES {
+    return Error.fail(Error.InvalidArgument, "merkleRootBatch requires 64-char hex digests within stage limit")
+  }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptr = accelStageARaw(Sys.intToI32(totalBytes))
+
+    if ptr != 0u64 {
+      let copied = Sys.ptrCopyFromBytes(ptr, packedBytes, Sys.intToI64(totalBytes))
+
+      if Sys.i64ToInt(copied) == totalBytes { rc = accelMerkleBatchRaw(Sys.intToI32(count)) }
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.Unsupported, "native batch Merkle root failed") }
+
+  let rootBytes = readOutputBytes(32)?
+
+  Ok(Bytes.encodeHex(&rootBytes))
+}
+
+/**
+ * Compares `left` and `right` in constant time via C11 `pudn_accel_ct_equal` (with pure-Pudu fallback).
+ *
+ * @param left first byte buffer
+ * @param right second byte buffer
+ * @returns `true` only if lengths and all bytes match
+ */
+
+@since("0.1.0")
+export fn constantTimeEqual(left: &Bytes, right: &Bytes) -> Bool {
+  let n = Bytes.length(left)
+
+  if n != Bytes.length(right) { return false }
+
+  if n == 0 { return true }
+
+  if isAvailable() && n <= Abi.MAX_STAGE_BYTES {
+    var eq: Int32 = -1i32
+
+    unsafe(foreign) {
+      let ptrA = accelStageARaw(Sys.intToI32(n))
+      let ptrB = accelStageBRaw(Sys.intToI32(n))
+
+      if ptrA != 0u64 && ptrB != 0u64 {
+        let cA = Sys.ptrCopyFromBytes(ptrA, *left, Sys.intToI64(n))
+        let cB = Sys.ptrCopyFromBytes(ptrB, *right, Sys.intToI64(n))
+
+        if Sys.i64ToInt(cA) == n && Sys.i64ToInt(cB) == n { eq = accelCtEqualRaw(Sys.intToI32(n)) }
+      }
+    }
+
+    if Sys.i32ToInt(eq) >= 0 { return Sys.i32ToInt(eq) == 1 }
+  }
+
+  Bytes.encodeHex(left) == Bytes.encodeHex(right)
+}
+
+/**
+ * Returns the multiplicative inverse of `value` in `GF(2^8)` (over `0x11D`), or `0` if invalid.
+ *
+ * @param value non-zero field element in `[1, 255]`
+ * @returns inverse in `[1, 255]`, or `0` if invalid
+ */
+
+@since("0.1.0")
+export fn gf256Inv(value: Int) -> Int {
+  if value <= 0 || value > 255 { return 0 }
+
+  if isAvailable() {
+    var inv: Int32 = -1i32
+
+    unsafe(foreign) { inv = accelGf256InvRaw(Sys.intToI32(value)) }
+
+    let out = Sys.i32ToInt(inv)
+
+    if out > 0 { return out }
+  }
+
+  for cand in 1..256 {
+    if gfMulByte(value, cand) == 1 { return cand }
+  }
+
+  0
+}
+
+/**
+ * Initializes the native C11 64-bit double-hashed Bloom set-reconciliation filter with `bitCount` bits.
+ *
+ * @param bitCount bitset size in `[64, 8388608]`
+ * @returns `Ok(())` on success
+ */
+
+@since("0.1.0")
+export fn bloomInit(bitCount: Int) -> Fallible[()] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native Bloom filter requires C11 accelerator") }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) { rc = accelBloomInitRaw(Sys.intToI32(bitCount)) }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK {
+    return Error.fail(Error.InvalidArgument, "bloomInit bitCount out of bounds")
+  }
+
+  Ok(())
+}
+
+/**
+ * Inserts `item` into the active native C11 Bloom filter.
+ *
+ * @param item non-empty key bytes
+ * @returns `Ok(())` on success
+ */
+
+@since("0.1.0")
+export fn bloomInsert(item: &Bytes) -> Fallible[()] {
+  let n = Bytes.length(item)
+
+  if !isAvailable() || n <= 0 || n > Abi.MAX_STAGE_BYTES {
+    return Error.fail(Error.InvalidArgument, "bloomInsert requires non-empty item and active accelerator")
+  }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptr = accelStageARaw(Sys.intToI32(n))
+
+    if ptr != 0u64 {
+      let copied = Sys.ptrCopyFromBytes(ptr, *item, Sys.intToI64(n))
+
+      if Sys.i64ToInt(copied) == n { rc = accelBloomInsertRaw(Sys.intToI32(n)) }
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.InvalidArgument, "native bloomInsert failed") }
+
+  Ok(())
+}
+
+/**
+ * Tests probable membership of `item` in the active native C11 Bloom filter.
+ *
+ * @param item key bytes
+ * @returns `true` if probably present, `false` if definitely absent
+ */
+
+@since("0.1.0")
+export fn bloomContains(item: &Bytes) -> Bool {
+  let n = Bytes.length(item)
+
+  if !isAvailable() || n <= 0 || n > Abi.MAX_STAGE_BYTES { return false }
+
+  var res: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptr = accelStageARaw(Sys.intToI32(n))
+
+    if ptr != 0u64 {
+      let copied = Sys.ptrCopyFromBytes(ptr, *item, Sys.intToI64(n))
+
+      if Sys.i64ToInt(copied) == n { res = accelBloomContainsRaw(Sys.intToI32(n)) }
+    }
+  }
+
+  Sys.i32ToInt(res) == 1
+}
+
+/**
+ * Resolves the factory tuning specification for `tier`.
+ *
+ * @param tier hardware operating tier
+ * @returns `HardwareTierSpec`
+ */
+
+@since("0.1.0")
+export fn hardwareTierSpec(tier: HardwareTier) -> HardwareTierSpec {
+  Option.unwrapOr(TIER_SPECS.get(tier), DEFAULT_TIER_SPEC)
+}
+
+/**
+ * Probes live CPU cores, RAM, and SIMD/Crypto capabilities via C11 `hw_probe`, classifying
+ * the host into `ConstrainedEdge`, `StandardNode`, or `HighThroughput` with matching bounded budgets.
+ *
+ * @returns `HostHardware`
+ */
+
+@since("0.1.0")
+export fn hostHardware() -> HostHardware {
+  if !isAvailable() {
+    return HostHardware {
+      cpuCores: 1,
+      ramBytes: 536870912,
+      hasNeon: false,
+      hasArmCrypto: false,
+      hasUnifiedMemory: false,
+      tier: ConstrainedEdge,
+      tuning: hardwareTierSpec(ConstrainedEdge)
+    }
+  }
+
+  var cores: Int32 = 1i32
+  var ramRaw: UInt64 = 0u64
+  var flags: Int32 = 0i32
+  var tierCode: Int32 = 1i32
+
+  unsafe(foreign) {
+    cores = accelHwCoresRaw()
+    ramRaw = accelHwRamRaw()
+    flags = accelHwFlagsRaw()
+    tierCode = accelHwTierRaw()
+  }
+
+  let f = Sys.i32ToInt(flags)
+  let tCode = Sys.i32ToInt(tierCode)
+  let tier = if tCode == 0 { ConstrainedEdge } else if tCode == 2 { HighThroughput } else { StandardNode }
+  let ramInt = Option.unwrapOr(convertInteger[Int](ramRaw), 536870912)
+
+  HostHardware {
+    cpuCores: Sys.i32ToInt(cores),
+    ramBytes: ramInt,
+    hasNeon: (f & HW_FLAG_NEON) != 0,
+    hasArmCrypto: (f & HW_FLAG_ARM_CRYPTO) != 0,
+    hasUnifiedMemory: (f & HW_FLAG_UNIFIED_MEM) != 0,
+    tier: tier,
+    tuning: hardwareTierSpec(tier)
+  }
+}
+
+/**
+ * Initializes the native C11 64-bit compressed custody bitmap for `blockCount` blocks.
+ *
+ * @param blockCount total blocks tracked in `[1, 1048576]`
+ * @returns `Ok(())` on success
+ */
+
+@since("0.1.0")
+export fn custodyInit(blockCount: Int) -> Fallible[()] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native custody bitmap requires C11 accelerator") }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) { rc = accelCustodyInitRaw(Sys.intToI32(blockCount)) }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.InvalidArgument, "custodyInit blockCount out of bounds") }
+
+  Ok(())
+}
+
+/**
+ * Marks `[startIdx, startIdx + count)` acknowledged in the native compressed custody bitmap.
+ *
+ * @param startIdx first block index
+ * @param count number of contiguous blocks acknowledged
+ * @returns `Ok(())` on success
+ */
+
+@since("0.1.0")
+export fn custodyAckRange(startIdx: Int, count: Int) -> Fallible[()] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native custody bitmap requires C11 accelerator") }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) { rc = accelCustodyAckRangeRaw(Sys.intToI32(startIdx), Sys.intToI32(count)) }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.OutOfBounds, "custodyAckRange out of bounds") }
+
+  Ok(())
+}
+
+/**
+ * Tests whether block `index` is acknowledged in the native compressed custody bitmap.
+ *
+ * @param index block index
+ * @returns `true` if acknowledged
+ */
+
+@since("0.1.0")
+export fn custodyIsAcked(index: Int) -> Bool {
+  if !isAvailable() { return false }
+
+  var res: Int32 = -1i32
+
+  unsafe(foreign) { res = accelCustodyIsAckedRaw(Sys.intToI32(index)) }
+
+  Sys.i32ToInt(res) == 1
+}
+
+/**
+ * Returns total acknowledged blocks via hardware 64-bit `popcount`.
+ *
+ * @returns count of acknowledged blocks
+ */
+
+@since("0.1.0")
+export fn custodyAckedCount() -> Int {
+  if !isAvailable() { return 0 }
+
+  var res: Int32 = 0i32
+
+  unsafe(foreign) { res = accelCustodyAckedCountRaw() }
+
+  Sys.i32ToInt(res)
+}
+
+/**
+ * Computes RFC 2104 HMAC-SHA256 over `message` under `key` via native C11 acceleration.
+ *
+ * @param key secret MAC key bytes
+ * @param message message bytes to authenticate
+ * @returns 32-byte HMAC-SHA256 tag
+ */
+
+@since("0.1.0")
+export fn hmacSha256(key: &Bytes, message: &Bytes) -> Fallible[Bytes] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native HMAC-SHA256 requires C11 accelerator") }
+
+  let kLen = Bytes.length(key)
+  let mLen = Bytes.length(message)
+
+  if kLen > Abi.MAX_STAGE_BYTES || mLen > Abi.MAX_STAGE_BYTES {
+    return Error.fail(Error.InvalidArgument, "HMAC input exceeds native staging capacity")
+  }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let okA = if kLen == 0 {
+      true
+    } else {
+      let ptrA = accelStageARaw(Sys.intToI32(kLen))
+      ptrA != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrA, *key, Sys.intToI64(kLen))) == kLen
+    }
+    let okB = if mLen == 0 {
+      true
+    } else {
+      let ptrB = accelStageBRaw(Sys.intToI32(mLen))
+      ptrB != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrB, *message, Sys.intToI64(mLen))) == mLen
+    }
+
+    if okA && okB { rc = accelHmacSha256Raw(Sys.intToI32(kLen), Sys.intToI32(mLen)) }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.Unsupported, "native HMAC-SHA256 failed") }
+
+  readOutputBytes(32)
+}
+
+/**
+ * Derives `outLen` key bytes using RFC 5869 HKDF-SHA256 via native C11 acceleration.
+ *
+ * @param ikm input keying material
+ * @param salt optional salt bytes (empty uses 32 zero bytes)
+ * @param contextInfo context and domain separation bytes
+ * @param outLen desired key length in `[1, 4096]`
+ * @returns derived key bytes
+ */
+
+@since("0.1.0")
+export fn hkdfSha256(ikm: &Bytes, salt: &Bytes, contextInfo: &Bytes, outLen: Int) -> Fallible[Bytes] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native HKDF-SHA256 requires C11 accelerator") }
+
+  let ikmLen = Bytes.length(ikm)
+  let saltLen = Bytes.length(salt)
+  let infoLen = Bytes.length(contextInfo)
+  let packed = Bytes.concat(&Bytes.concat(ikm, salt), contextInfo)
+  let total = Bytes.length(&packed)
+
+  if ikmLen <= 0 || outLen <= 0 || outLen > 4096 || total > Abi.MAX_STAGE_BYTES {
+    return Error.fail(Error.InvalidArgument, "invalid HKDF-SHA256 input or output length")
+  }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(total))
+
+    if ptrA != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrA, packed, Sys.intToI64(total))) == total {
+      rc = accelHkdfSha256Raw(Sys.intToI32(ikmLen), Sys.intToI32(saltLen), Sys.intToI32(infoLen), Sys.intToI32(outLen))
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.InvalidArgument, "native HKDF-SHA256 failed") }
+
+  readOutputBytes(outLen)
+}
+
+/**
+ * Encrypts and authenticates `plaintext` with `aad` using RFC 8439 ChaCha20-Poly1305 AEAD.
+ *
+ * @param key 32-byte symmetric key
+ * @param nonce 12-byte unique nonce
+ * @param aad associated authenticated data
+ * @param plaintext bytes to encrypt
+ * @returns `ciphertext || tag(16)` bytes
+ */
+
+@since("0.1.0")
+export fn aeadSeal(key: &Bytes, nonce: &Bytes, aad: &Bytes, plaintext: &Bytes) -> Fallible[Bytes] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native ChaCha20-Poly1305 requires C11 accelerator") }
+
+  if Bytes.length(key) != 32 || Bytes.length(nonce) != 12 {
+    return Error.fail(Error.InvalidArgument, "ChaCha20-Poly1305 requires 32-byte key and 12-byte nonce")
+  }
+
+  let header = Bytes.concat(&Bytes.concat(key, nonce), aad)
+  let hLen = Bytes.length(&header)
+  let pLen = Bytes.length(plaintext)
+  let aLen = Bytes.length(aad)
+
+  if hLen > Abi.MAX_STAGE_BYTES || pLen > Abi.MAX_STAGE_BYTES - 16 {
+    return Error.fail(Error.InvalidArgument, "AEAD input exceeds native staging capacity")
+  }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(hLen))
+    let okA = ptrA != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrA, header, Sys.intToI64(hLen))) == hLen
+    let okB = if pLen == 0 {
+      true
+    } else {
+      let ptrB = accelStageBRaw(Sys.intToI32(pLen))
+      ptrB != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrB, *plaintext, Sys.intToI64(pLen))) == pLen
+    }
+
+    if okA && okB { rc = accelAeadSealRaw(Sys.intToI32(pLen), Sys.intToI32(aLen)) }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.Unsupported, "native AEAD seal failed") }
+
+  readOutputBytes(pLen + 16)
+}
+
+/**
+ * Verifies the 16-byte Poly1305 tag in constant time and decrypts `ciphertextAndTag` using RFC 8439 ChaCha20-Poly1305.
+ *
+ * @param key 32-byte symmetric key
+ * @param nonce 12-byte unique nonce
+ * @param aad associated authenticated data
+ * @param ciphertextAndTag `ciphertext || tag(16)` bytes
+ * @returns verified plaintext bytes, or `IntegrityFailure` on authentication failure
+ */
+
+@since("0.1.0")
+export fn aeadOpen(key: &Bytes, nonce: &Bytes, aad: &Bytes, ciphertextAndTag: &Bytes) -> Fallible[Bytes] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native ChaCha20-Poly1305 requires C11 accelerator") }
+
+  let totalB = Bytes.length(ciphertextAndTag)
+
+  if Bytes.length(key) != 32 || Bytes.length(nonce) != 12 || totalB < 16 {
+    return Error.fail(Error.InvalidArgument, "ChaCha20-Poly1305 open requires 32-byte key, 12-byte nonce, and >= 16-byte payload")
+  }
+
+  let ctLen = totalB - 16
+  let header = Bytes.concat(&Bytes.concat(key, nonce), aad)
+  let hLen = Bytes.length(&header)
+  let aLen = Bytes.length(aad)
+
+  if hLen > Abi.MAX_STAGE_BYTES || totalB > Abi.MAX_STAGE_BYTES {
+    return Error.fail(Error.InvalidArgument, "AEAD open input exceeds native staging capacity")
+  }
+
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(hLen))
+    let ptrB = accelStageBRaw(Sys.intToI32(totalB))
+
+    if ptrA != 0u64 && ptrB != 0u64 {
+      let cA = Sys.ptrCopyFromBytes(ptrA, header, Sys.intToI64(hLen))
+      let cB = Sys.ptrCopyFromBytes(ptrB, *ciphertextAndTag, Sys.intToI64(totalB))
+
+      if Sys.i64ToInt(cA) == hLen && Sys.i64ToInt(cB) == totalB {
+        rc = accelAeadOpenRaw(Sys.intToI32(ctLen), Sys.intToI32(aLen))
+      }
+    }
+  }
+
+  let status = Sys.i32ToInt(rc)
+
+  if status == Abi.RC_AUTH_FAILED {
+    return Error.fail(Error.IntegrityFailure, "ChaCha20-Poly1305 authentication tag mismatch")
+  }
+
+  if status != Abi.RC_OK { return Error.fail(Error.InvalidArgument, "native AEAD open failed") }
+
+  if ctLen == 0 { return Ok(Bytes.fromArray(&[])) }
+
+  readOutputBytes(ctLen)
+}
+
+/**
+ * Generates `parityCount` systematic Cauchy Reed-Solomon parity shards over equal-length `dataShards`.
+ *
+ * @param dataShards ordered equal-length data shards (count in `[1, 64]`)
+ * @param parityCount number of parity shards to produce in `[1, 32]`
+ * @returns array of `parityCount` parity shards
+ */
+
+@since("0.1.0")
+export fn rsEncodeParity(dataShards: &Array[Bytes], parityCount: Int) -> Fallible[Array[Bytes]] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native Reed-Solomon requires C11 accelerator") }
+
+  let k = dataShards.length()
+
+  if k < 1 || k > 64 || parityCount < 1 || parityCount > 32 {
+    return Error.fail(Error.InvalidArgument, "Reed-Solomon requires dataShards in [1, 64] and parityCount in [1, 32]")
+  }
+
+  let shardLen = Bytes.length(&dataShards[0])
+
+  if shardLen <= 0 || k * shardLen > Abi.MAX_STAGE_BYTES || parityCount * shardLen > Abi.MAX_STAGE_BYTES {
+    return Error.fail(Error.InvalidArgument, "Reed-Solomon shardLen must be positive and fit within native staging buffer")
+  }
+
+  var packed = Bytes.fromArray(&[])
+
+  for s in *dataShards {
+    if Bytes.length(&s) != shardLen {
+      return Error.fail(Error.InvalidArgument, "all Reed-Solomon data shards must share identical byte length")
+    }
+
+    packed = Bytes.concat(&packed, &s)
+  }
+
+  let inTotal = k * shardLen
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(inTotal))
+
+    if ptrA != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrA, packed, Sys.intToI64(inTotal))) == inTotal {
+      rc = accelRsEncodeRaw(Sys.intToI32(k), Sys.intToI32(parityCount), Sys.intToI32(shardLen))
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.InvalidArgument, "native Reed-Solomon encode failed") }
+
+  let allParity = readOutputBytes(parityCount * shardLen)?
+  var out: Array[Bytes] = []
+
+  for r in 0..parityCount { out = out.push(allParity.slice(r * shardLen, (r + 1) * shardLen)) }
+
+  Ok(out)
+}
+
+/**
+ * Reconstructs all `dataCount` original data shards from any `dataCount` surviving data or parity shards.
+ *
+ * @param survivingShards `dataCount` equal-length surviving shards
+ * @param survivingIndices shard indices in `[0, dataCount + parityCount)` corresponding to `survivingShards`
+ * @param dataCount number of original data shards
+ * @param parityCount number of parity shards in the stripe
+ * @returns reconstructed `dataCount` original data shards in canonical order
+ */
+
+@since("0.1.0")
+export fn rsReconstruct(
+  survivingShards: &Array[Bytes],
+  survivingIndices: &Array[Int],
+  dataCount: Int,
+  parityCount: Int
+) -> Fallible[Array[Bytes]] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native Reed-Solomon requires C11 accelerator") }
+
+  if survivingShards.length() != dataCount || survivingIndices.length() != dataCount || dataCount < 1 || dataCount > 64 || parityCount < 1 || parityCount > 32 {
+    return Error.fail(Error.InvalidArgument, "Reed-Solomon reconstruct requires exactly dataCount surviving shards and indices")
+  }
+
+  let shardLen = Bytes.length(&survivingShards[0])
+
+  if shardLen <= 0 || dataCount * shardLen > Abi.MAX_STAGE_BYTES {
+    return Error.fail(Error.InvalidArgument, "invalid Reed-Solomon shard length")
+  }
+
+  var packed = Bytes.fromArray(&[])
+
+  for s in *survivingShards {
+    if Bytes.length(&s) != shardLen {
+      return Error.fail(Error.InvalidArgument, "all surviving Reed-Solomon shards must have equal length")
+    }
+
+    packed = Bytes.concat(&packed, &s)
+  }
+
+  var idxArr: Array[UInt8] = []
+
+  for idx in *survivingIndices {
+    if idx < 0 || idx >= dataCount + parityCount {
+      return Error.fail(Error.OutOfBounds, "surviving shard index out of stripe range")
+    }
+
+    let Some(u) = convertInteger[UInt8](idx) else {
+      return Error.fail(Error.InvalidArgument, "shard index conversion failed")
+    }
+
+    idxArr = idxArr.push(u)
+  }
+
+  let idxBytes = Bytes.fromArray(&idxArr)
+  let bufBytes = dataCount * shardLen
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(bufBytes))
+    let ptrB = accelStageBRaw(Sys.intToI32(dataCount))
+
+    if ptrA != 0u64 && ptrB != 0u64 {
+      let cA = Sys.ptrCopyFromBytes(ptrA, packed, Sys.intToI64(bufBytes))
+      let cB = Sys.ptrCopyFromBytes(ptrB, idxBytes, Sys.intToI64(dataCount))
+
+      if Sys.i64ToInt(cA) == bufBytes && Sys.i64ToInt(cB) == dataCount {
+        rc = accelRsReconstructRaw(Sys.intToI32(dataCount), Sys.intToI32(parityCount), Sys.intToI32(shardLen))
+      }
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK { return Error.fail(Error.IntegrityFailure, "native Reed-Solomon reconstruction failed") }
+
+  let allData = readOutputBytes(bufBytes)?
+  var out: Array[Bytes] = []
+
+  for r in 0..dataCount { out = out.push(allData.slice(r * shardLen, (r + 1) * shardLen)) }
+
+  Ok(out)
+}
+
+/**
+ * Estimates normalized Shannon entropy in `[0, 1000]` permille (`0` = highly compressible, `1000` = incompressible).
+ *
+ * @param data block bytes to probe
+ * @returns entropy score in `[0, 1000]`
+ */
+
+@since("0.1.0")
+export fn compressibilityScore(data: &Bytes) -> Int {
+  let n = Bytes.length(data)
+
+  if !isAvailable() || n <= 0 || n > Abi.MAX_STAGE_BYTES { return 1000 }
+
+  var score: Int32 = 1000i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(n))
+
+    if ptrA != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrA, *data, Sys.intToI64(n))) == n {
+      score = accelCompressibilityScoreRaw(Sys.intToI32(n))
+    }
+  }
+
+  let s = Sys.i32ToInt(score)
+
+  if s < 0 { 1000 } else { s }
+}
+
+/**
+ * Compresses `data` using native C11 bounded LZ77 block encoding.
+ *
+ * @param data uncompressed payload bytes
+ * @returns compressed stream bytes with 4-byte uncompressed length header
+ */
+
+@since("0.1.0")
+export fn lzCompress(data: &Bytes) -> Fallible[Bytes] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native LZ compression requires C11 accelerator") }
+
+  let n = Bytes.length(data)
+
+  if n > Abi.MAX_STAGE_BYTES { return Error.fail(Error.InvalidArgument, "LZ input exceeds native staging limit") }
+
+  var compLen: Int32 = -1i32
+
+  unsafe(foreign) {
+    let okA = if n == 0 {
+      true
+    } else {
+      let ptrA = accelStageARaw(Sys.intToI32(n))
+      ptrA != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrA, *data, Sys.intToI64(n))) == n
+    }
+
+    if okA { compLen = accelLzCompressRaw(Sys.intToI32(n)) }
+  }
+
+  let outLen = Sys.i32ToInt(compLen)
+
+  if outLen < 0 { return Error.fail(Error.ResourceExhausted, "native LZ compression failed or overflowed") }
+
+  readOutputBytes(outLen)
+}
+
+/**
+ * Decompresses an LZ77 block stream while enforcing `maxOutputBytes` to prevent decompression bombs.
+ *
+ * @param compressed compressed block bytes
+ * @param maxOutputBytes strict upper bound on expanded output bytes
+ * @returns decompressed bytes, or `ResourceExhausted` / `InvalidArgument` on cap violation or corruption
+ */
+
+@since("0.1.0")
+export fn lzDecompress(compressed: &Bytes, maxOutputBytes: Int) -> Fallible[Bytes] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native LZ decompression requires C11 accelerator") }
+
+  let n = Bytes.length(compressed)
+
+  if n < 4 || n > Abi.MAX_STAGE_BYTES || maxOutputBytes < 0 {
+    return Error.fail(Error.InvalidArgument, "invalid LZ compressed stream or maxOutputBytes")
+  }
+
+  var decLen: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(n))
+
+    if ptrA != 0u64 && Sys.i64ToInt(Sys.ptrCopyFromBytes(ptrA, *compressed, Sys.intToI64(n))) == n {
+      decLen = accelLzDecompressRaw(Sys.intToI32(n), Sys.intToI32(maxOutputBytes))
+    }
+  }
+
+  let outLen = Sys.i32ToInt(decLen)
+
+  if outLen == Abi.RC_OVERFLOW {
+    return Error.fail(Error.ResourceExhausted, "decompressed block exceeds maxOutputBytes bomb limit")
+  }
+
+  if outLen < 0 { return Error.fail(Error.IntegrityFailure, "corrupt LZ compressed stream") }
+
+  if outLen == 0 { return Ok(Bytes.fromArray(&[])) }
+
+  readOutputBytes(outLen)
+}
+
+/**
+ * Computes WGS-84 great-circle distance in meters between two micro-degree coordinates (`deg * 1_000_000`).
+ *
+ * @param lat1E6 latitude 1 in micro-degrees
+ * @param lon1E6 longitude 1 in micro-degrees
+ * @param lat2E6 latitude 2 in micro-degrees
+ * @param lon2E6 longitude 2 in micro-degrees
+ * @returns great-circle distance in meters
+ */
+
+@since("0.1.0")
+export fn geoDistanceMeters(lat1E6: Int, lon1E6: Int, lat2E6: Int, lon2E6: Int) -> Fallible[Int] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native geo distance requires C11 accelerator") }
+
+  var meters: Int32 = -1i32
+
+  unsafe(foreign) {
+    meters = accelGeoDistanceMRaw(Sys.intToI32(lat1E6), Sys.intToI32(lon1E6), Sys.intToI32(lat2E6), Sys.intToI32(lon2E6))
+  }
+
+  let d = Sys.i32ToInt(meters)
+
+  if d < 0 { return Error.fail(Error.InvalidArgument, "geographic coordinates out of WGS-84 bounds") }
+
+  Ok(d)
+}
+
+/**
+ * Quantizes a micro-degree coordinate onto a coarse regional grid cell center for location privacy.
+ *
+ * @param coordE6 latitude or longitude in micro-degrees
+ * @param gridE6 grid cell width in micro-degrees (e.g. `1000000` for ~111 km)
+ * @returns quantized coordinate in micro-degrees
+ */
+
+@since("0.1.0")
+export fn geoQuantizeE6(coordE6: Int, gridE6: Int) -> Fallible[Int] {
+  if !isAvailable() { return Error.fail(Error.Unsupported, "native geo quantization requires C11 accelerator") }
+
+  if gridE6 <= 0 || coordE6 < -180000000 || coordE6 > 180000000 {
+    return Error.fail(Error.InvalidArgument, "coordinate or grid size out of WGS-84 bounds")
+  }
+
+  var q: Int32 = 0i32
+
+  unsafe(foreign) { q = accelGeoQuantizeE6Raw(Sys.intToI32(coordE6), Sys.intToI32(gridE6)) }
+
+  Ok(Sys.i32ToInt(q))
+}
+
+fn fastCdcCutNative(data: &Bytes, total: Int, startOffset: Int, minSize: Int, avgSize: Int, maxSize: Int) -> Int {
+  var cut: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptr = accelStageARaw(Sys.intToI32(total))
+
+    if ptr != 0u64 {
+      let copied = Sys.ptrCopyFromBytes(ptr, *data, Sys.intToI64(total))
+
+      if Sys.i64ToInt(copied) == total {
+        cut = accelFastCdcCutRaw(Sys.intToI32(total), Sys.intToI32(startOffset), Sys.intToI32(minSize), Sys.intToI32(avgSize), Sys.intToI32(maxSize))
+      }
+    }
+  }
+
+  Sys.i32ToInt(cut)
+}
+
+fn fastCdcCutFallback(data: &Bytes, startOffset: Int, remaining: Int, minSize: Int, avgSize: Int, maxSize: Int) -> Int {
+  let limit = if remaining < maxSize { remaining } else { maxSize }
+  let mask = avgSize - 1
+  let sliceBytes = Bytes.toArray(&data.slice(startOffset, startOffset + limit))
+  var fp = GEAR_SEED_A
+
+  for idx in minSize..limit {
+    let b = Option.unwrapOr(convertInteger[Int](sliceBytes[idx]), 0)
+    fp = (fp * 33 + b * GEAR_SEED_B) % 2147483647
+    if (fp & mask) == 0 { return idx }
+  }
+
+  limit
+}
+
+fn xorParityNative(left: &Bytes, right: &Bytes, n: Int) -> Fallible[Bytes] {
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(n))
+    let ptrB = accelStageBRaw(Sys.intToI32(n))
+
+    if ptrA != 0u64 && ptrB != 0u64 {
+      let cA = Sys.ptrCopyFromBytes(ptrA, *left, Sys.intToI64(n))
+      let cB = Sys.ptrCopyFromBytes(ptrB, *right, Sys.intToI64(n))
+
+      if Sys.i64ToInt(cA) == n && Sys.i64ToInt(cB) == n {
+        rc = accelXorParityRaw(Sys.intToI32(n))
+      }
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK {
+    return Error.fail(Error.Unsupported, "native XOR parity returned non-zero status")
+  }
+
+  var out: Array[UInt8] = []
+
+  unsafe(foreign) {
+    for i in 0..n {
+      let b = Sys.i32ToInt(accelOutputByteRaw(Sys.intToI32(i)))
+
+      if let Some(u) = convertInteger[UInt8](b) { out = out.push(u) }
+    }
+  }
+
+  Ok(Bytes.fromArray(&out))
+}
+
+fn xorParityFallback(left: &Bytes, right: &Bytes, n: Int) -> Fallible[Bytes] {
+  let a = Bytes.toArray(left)
+  let b = Bytes.toArray(right)
+  var out: Array[UInt8] = []
+
+  for i in 0..n { out = out.push(a[i] ^ b[i]) }
+
+  Ok(Bytes.fromArray(&out))
+}
+
+fn sha256Native(data: &Bytes, n: Int) -> Fallible[Bytes] {
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptr = accelStageARaw(Sys.intToI32(n))
+
+    if ptr != 0u64 {
+      let copied = Sys.ptrCopyFromBytes(ptr, *data, Sys.intToI64(n))
+
+      if Sys.i64ToInt(copied) == n { rc = accelSha256Raw(Sys.intToI32(n)) }
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK {
+    return Error.fail(Error.Unsupported, "native SHA-256 failed")
+  }
+
+  readOutputBytes(32)
+}
+
+fn gf256Native(accum: &Bytes, input: &Bytes, n: Int, coeff: Int) -> Fallible[Bytes] {
+  var rc: Int32 = -1i32
+
+  unsafe(foreign) {
+    let ptrA = accelStageARaw(Sys.intToI32(n))
+    let ptrB = accelStageBRaw(Sys.intToI32(n))
+
+    if ptrA != 0u64 && ptrB != 0u64 {
+      let cA = Sys.ptrCopyFromBytes(ptrA, *accum, Sys.intToI64(n))
+      let cB = Sys.ptrCopyFromBytes(ptrB, *input, Sys.intToI64(n))
+
+      if Sys.i64ToInt(cA) == n && Sys.i64ToInt(cB) == n {
+        rc = accelGf256MulAddRaw(Sys.intToI32(n), Sys.intToI32(coeff))
+      }
+    }
+  }
+
+  if Sys.i32ToInt(rc) != Abi.RC_OK {
+    return Error.fail(Error.Unsupported, "native GF(2^8) mul-add failed")
+  }
+
+  readOutputBytes(n)
+}
+
+fn readOutputBytes(n: Int) -> Fallible[Bytes] {
+  var actualLen: Int32 = 0i32
+
+  unsafe(foreign) { actualLen = accelOutputLenRaw() }
+
+  if Sys.i32ToInt(actualLen) < n {
+    return Error.fail(Error.OutOfBounds, "native output buffer shorter than requested slice")
+  }
+
+  var out: Array[UInt8] = []
+
+  unsafe(foreign) {
+    for i in 0..n {
+      let b = Sys.i32ToInt(accelOutputByteRaw(Sys.intToI32(i)))
+
+      if let Some(u) = convertInteger[UInt8](b) { out = out.push(u) }
+    }
+  }
+
+  Ok(Bytes.fromArray(&out))
+}
+
+fn gf256Fallback(accum: &Bytes, input: &Bytes, n: Int, coeff: Int) -> Fallible[Bytes] {
+  let a = Bytes.toArray(accum)
+  let b = Bytes.toArray(input)
+  var out: Array[UInt8] = []
+
+  for i in 0..n {
+    let bv = Option.unwrapOr(convertInteger[Int](b[i]), 0)
+    let prod = gfMulByte(bv, coeff)
+    let prodU8 = Option.unwrapOr(convertInteger[UInt8](prod), 0u8)
+
+    out = out.push(a[i] ^ prodU8)
+  }
+
+  Ok(Bytes.fromArray(&out))
+}
+
+fn gfMulByte(a0: Int, b0: Int) -> Int {
+  var a = a0
+  var b = b0
+  var p = 0
+
+  for _ in 0..8 {
+    if (b & 1) != 0 { p = p ^ a }
+
+    let hi = a & 128
+
+    a = (a << 1) & 255
+    if hi != 0 { a = a ^ 29 }
+
+    b = b >> 1
+  }
+
+  p
+}

@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Core.Errors.Error — single categorized error value and fallible templates */
+@since("0.1.0")
+module Pudn.Core.Errors.Error
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Codes as Codes
+import Pudn.Core.Functions.Callback {TryBiMapper, TryMapper, TryProjection}
+
+/** @Pudn.Core.Errors.Error.ErrorKind — closed set of PUDN failure categories */
+@since("0.1.0")
+export type ErrorKind =
+  | InvalidArgument
+  | OutOfBounds
+  | NotFound
+  | AlreadyExists
+  | IntegrityFailure
+  | SignatureInvalid
+  | Unauthorized
+  | PolicyDenied
+  | Expired
+  | Revoked
+  | RollbackDetected
+  | ProtocolViolation
+  | TransportFailure
+  | PeerQuarantined
+  | ResourceExhausted
+  | StorageFailure
+  | Unsupported
+  | Cancelled
+  | TenantIsolation
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Errors.Error.KindInfo — stable diagnostic code, title, and retryability of an error kind */
+@since("0.1.0")
+export type KindInfo = { code: Str, title: Str, retryable: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Errors.Error.PudnError — categorized failure carrying a diagnostic message
+ *
+ * @field kind    the category callers dispatch on
+ * @field message human-readable description naming the failing invariant
+ */
+
+@since("0.1.0")
+export type PudnError = { kind: ErrorKind, message: Str } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Errors.Error.Fallible — a value or the PUDN error that prevented it */
+@since("0.1.0")
+export type Fallible[T] = Result[T, PudnError]
+
+/** @Pudn.Core.Errors.Error.Threaded — state-carrying fallible transition returning `(nextState, value)` */
+@since("0.1.0")
+export template Threaded[S, T, E = PudnError] {
+  Result[(S, T), E]
+}
+
+/** @Pudn.Core.Errors.Error.Attempt — fallible mapping answering its input type unless told otherwise */
+@since("0.1.0")
+export template Attempt[I, O = I] {
+  TryMapper[I, O, PudnError]
+}
+
+/** @Pudn.Core.Errors.Error.AttemptOn — fallible read over a borrowed source */
+@since("0.1.0")
+export template AttemptOn[S, R = S] {
+  TryProjection[S, R, PudnError]
+}
+
+/** @Pudn.Core.Errors.Error.AttemptWith — fallible two-argument mapping */
+@since("0.1.0")
+export template AttemptWith[A, B, O = B] {
+  TryBiMapper[A, B, O, PudnError]
+}
+
+/// Const factory table mapping every `ErrorKind` to its stable diagnostic descriptor.
+const KINDS: Map[ErrorKind, KindInfo] = mapOf([
+    (InvalidArgument, KindInfo{code: Codes.ERR_INVALID_ARGUMENT, title: "invalid argument", retryable: false}),
+    (OutOfBounds, KindInfo{code: Codes.ERR_OUT_OF_BOUNDS, title: "out of bounds", retryable: false}),
+    (NotFound, KindInfo{code: Codes.ERR_NOT_FOUND, title: "not found", retryable: false}),
+    (AlreadyExists, KindInfo{code: Codes.ERR_ALREADY_EXISTS, title: "already exists", retryable: false}),
+    (IntegrityFailure, KindInfo{code: Codes.ERR_INTEGRITY_FAILURE, title: "integrity failure", retryable: false}),
+    (SignatureInvalid, KindInfo{code: Codes.ERR_SIGNATURE_INVALID, title: "signature invalid", retryable: false}),
+    (Unauthorized, KindInfo{code: Codes.ERR_UNAUTHORIZED, title: "unauthorized", retryable: false}),
+    (PolicyDenied, KindInfo{code: Codes.ERR_POLICY_DENIED, title: "policy denied", retryable: false}),
+    (Expired, KindInfo{code: Codes.ERR_EXPIRED, title: "expired", retryable: false}),
+    (Revoked, KindInfo{code: Codes.ERR_REVOKED, title: "revoked", retryable: false}),
+    (RollbackDetected, KindInfo{code: Codes.ERR_ROLLBACK_DETECTED, title: "rollback detected", retryable: false}),
+    (ProtocolViolation, KindInfo{code: Codes.ERR_PROTOCOL_VIOLATION, title: "protocol violation", retryable: false}),
+    (TransportFailure, KindInfo{code: Codes.ERR_TRANSPORT_FAILURE, title: "transport failure", retryable: true}),
+    (PeerQuarantined, KindInfo{code: Codes.ERR_PEER_QUARANTINED, title: "peer quarantined", retryable: false}),
+    (ResourceExhausted, KindInfo{code: Codes.ERR_RESOURCE_EXHAUSTED, title: "resource exhausted", retryable: true}),
+    (StorageFailure, KindInfo{code: Codes.ERR_STORAGE_FAILURE, title: "storage failure", retryable: true}),
+    (Unsupported, KindInfo{code: Codes.ERR_UNSUPPORTED, title: "unsupported", retryable: false}),
+    (Cancelled, KindInfo{code: Codes.ERR_CANCELLED, title: "cancelled", retryable: false}),
+    (TenantIsolation, KindInfo{code: Codes.ERR_TENANT_ISOLATION, title: "tenant isolation", retryable: false})
+  ])
+
+const UNKNOWN: KindInfo = KindInfo{code: Codes.ERR_UNKNOWN, title: "unknown", retryable: false}
+
+/**
+ * Resolves the stable `KindInfo` metadata for `kind`.
+ *
+ * @param kind error category
+ * @returns descriptor carrying diagnostic code, title, and retryability
+ */
+
+@since("0.1.0")
+export fn info(kind: ErrorKind) -> KindInfo { Option.unwrapOr(KINDS.get(kind), UNKNOWN) }
+
+/**
+ * Constructs a `PudnError` of `kind` with `message`.
+ *
+ * @param kind error category
+ * @param message diagnostic description
+ * @returns categorized `PudnError`
+ */
+
+@since("0.1.0")
+export fn raise(kind: ErrorKind, message: Str) -> PudnError { PudnError{kind: kind, message: message} }
+
+/**
+ * Returns an `Err` result carrying a `PudnError` of `kind` with `message`.
+ *
+ * @param kind error category
+ * @param message diagnostic description
+ * @returns failed `Fallible[T]`
+ */
+
+@since("0.1.0")
+export fn fail[T](kind: ErrorKind, message: Str) -> Fallible[T] { Err(raise(kind, message)) }
+
+/**
+ * Returns the stable diagnostic code of `error`.
+ *
+ * @param error categorized error
+ * @returns stable code such as `PUDN0201`
+ */
+
+@since("0.1.0")
+export fn code(error: &PudnError) -> Str { info(error.kind).code }
+
+/**
+ * Reports whether `error` represents a transient condition eligible for retry.
+ *
+ * @param error categorized error
+ * @returns `true` if retryable, else `false`
+ */
+
+@since("0.1.0")
+export fn isRetryable(error: &PudnError) -> Bool { info(error.kind).retryable }
+
+/**
+ * Renders `error` in canonical `error[PUDNxxxx] title: message` format.
+ *
+ * @param error categorized error
+ * @returns formatted diagnostic string
+ */
+
+@since("0.1.0")
+export fn render(error: &PudnError) -> Str {
+  let found = info(error.kind)
+
+  "error[" + found.code + "] " + found.title + ": " + error.message
+}

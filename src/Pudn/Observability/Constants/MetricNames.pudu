@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Observability.Constants.MetricNames — canonical low-cardinality PUDN telemetry metric names */
+@since("0.1.0")
+module Pudn.Observability.Constants.MetricNames
+
+/// Total bytes transferred across all sources and directions.
+@since("0.1.0")
+export const TRANSFER_BYTES_TOTAL: Str = "pudn_transfer_bytes_total"
+
+/// Total bytes cryptographically verified before delivery.
+@since("0.1.0")
+export const VERIFIED_BYTES_TOTAL: Str = "pudn_verified_bytes_total"
+
+/// Total bytes fetched from origin gateways or upstream stores.
+@since("0.1.0")
+export const ORIGIN_BYTES_TOTAL: Str = "pudn_origin_bytes_total"
+
+/// Total verified bytes served by peer nodes.
+@since("0.1.0")
+export const PEER_BYTES_TOTAL: Str = "pudn_peer_bytes_total"
+
+/// Cache hit ratio labeled by explicit denominator mode.
+@since("0.1.0")
+export const CACHE_HIT_RATIO: Str = "pudn_cache_hit_ratio"
+
+/// Count of currently active connected peers.
+@since("0.1.0")
+export const ACTIVE_PEERS: Str = "pudn_active_peers"
+
+/// Count of currently active retrieval and serving transfers.
+@since("0.1.0")
+export const ACTIVE_TRANSFERS: Str = "pudn_active_transfers"
+
+/// End-to-end transfer duration in milliseconds.
+@since("0.1.0")
+export const TRANSFER_DURATION_MS: Str = "pudn_transfer_duration"
+
+/// Time to first verified readable byte in milliseconds.
+@since("0.1.0")
+export const FIRST_BYTE_DURATION_MS: Str = "pudn_first_byte_duration"
+
+/// Block and manifest cryptographic verification duration in milliseconds.
+@since("0.1.0")
+export const VERIFICATION_DURATION_MS: Str = "pudn_verification_duration"
+
+/// Total transport connection failures by reason.
+@since("0.1.0")
+export const CONNECTION_FAILURES_TOTAL: Str = "pudn_connection_failures_total"
+
+/// Pending block requests in the exchange scheduler queue.
+@since("0.1.0")
+export const SCHEDULER_QUEUE_DEPTH: Str = "pudn_scheduler_queue_depth"
+
+/// Buffered verified media/stream duration in seconds.
+@since("0.1.0")
+export const STREAM_BUFFER_SECONDS: Str = "pudn_stream_buffer_seconds"
+
+/// Current verified replica count for managed objects.
+@since("0.1.0")
+export const REPLICA_COUNT: Str = "pudn_replica_count"
+
+/// Feed or revision synchronization lag count.
+@since("0.1.0")
+export const SYNC_LAG: Str = "pudn_sync_lag"

@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Core.Validation.Predicates — reusable atomic predicates for unit validation schemas */
+@since("0.1.0")
+module Pudn.Core.Validation.Predicates
+
+import Pudn.Core.Constants.Limits as Limits
+
+const HEX_DIGITS: Str = "0123456789abcdefABCDEF"
+
+/// Whether `text` holds non-whitespace characters.
+@since("0.1.0")
+export fn isNonEmptyText(text: Str) -> Bool { !text.trim().isEmpty() }
+
+/// Whether `value` lies in the closed interval `[low, high]`.
+@since("0.1.0")
+export fn isWithin(value: Int, low: Int, high: Int) -> Bool { value >= low && value <= high }
+
+/// Whether `value` is strictly greater than zero.
+@since("0.1.0")
+export fn isPositive(value: Int) -> Bool { value > 0 }
+
+/// Whether `value` is greater than or equal to zero.
+@since("0.1.0")
+export fn isNonNegative(value: Int) -> Bool { value >= 0 }
+
+/// Whether `text` is a hexadecimal string of exact length `expectedLength`.
+@since("0.1.0")
+export fn isHexOfLength(text: Str, expectedLength: Int) -> Bool {
+  text.length() == expectedLength && text.chars().filter(|ch: Char| !HEX_DIGITS.contains(ch.toText())).isEmpty()
+}
+
+/// Whether `path` names a valid `.pudn` descriptor file with a non-empty stem.
+@since("0.1.0")
+export fn hasPudnExtension(path: Str) -> Bool {
+  let trimmed = path.trim()
+
+  trimmed.length() > Limits.PUDN_FILE_EXTENSION.length() && trimmed.endsWith(Limits.PUDN_FILE_EXTENSION)
+}

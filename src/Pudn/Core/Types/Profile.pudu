@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Core.Types.Profile — operating profiles, node roles, hash algorithms, and data classifications via Factory tables */
+@since("0.1.0")
+module Pudn.Core.Types.Profile
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+
+/** @Pudn.Core.Types.Profile.OperatingProfile — deployment governance mode */
+@since("0.1.0")
+export type OperatingProfile =
+  | Open
+  | ManagedHybrid
+  | PrivateEnterprise
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.ProfileSpec — behavioral invariants of an operating profile */
+@since("0.1.0")
+export type ProfileSpec = {
+  name: Str,
+  requiresTenantAuth: Bool,
+  allowsPublicDiscovery: Bool,
+  allowsOriginFallback: Bool,
+  failClosedOnOutage: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.NodeRole — policy-assigned runtime capability of a peer */
+@since("0.1.0")
+export type NodeRole =
+  | Consumer
+  | Producer
+  | PeerCache
+  | PersistentReplica
+  | Relay
+  | Gateway
+  | DiscoveryService
+  | ManagementNode
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.RoleSpec — operational permissions of a node role */
+@since("0.1.0")
+export type RoleSpec = {
+  name: Str,
+  servesBlocks: Bool,
+  storesBlocks: Bool,
+  forwardsTraffic: Bool,
+  administersPolicy: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.HashAlgorithm — versioned cryptographic digest profile */
+@since("0.1.0")
+export type HashAlgorithm =
+  | Sha256
+  | Blake3
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.HashSpec — digest dimensions and runtime availability of a hash algorithm */
+@since("0.1.0")
+export type HashSpec = { id: Str, digestBytes: Int, hexLength: Int, available: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.DataClassification — enterprise sensitivity tier */
+@since("0.1.0")
+export type DataClassification =
+  | Public
+  | Internal
+  | Confidential
+  | Restricted
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.ClassificationSpec — security controls required by a classification tier */
+@since("0.1.0")
+export type ClassificationSpec = {
+  name: Str,
+  level: Int,
+  failClosed: Bool,
+  requiresEncryption: Bool,
+  allowsCrossTenantDedup: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.DelayProfile — propagation delay regime from local terrestrial to deep-space links */
+@since("0.1.0")
+export type DelayProfile =
+  | Terrestrial
+  | Orbital
+  | DeepSpace
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.DelaySpec — clock-skew window, lease lifetime, and store-carry-forward policy */
+@since("0.1.0")
+export type DelaySpec = {
+  name: Str,
+  maxHandshakeSkewMs: Int,
+  defaultLeaseTtlMs: Int,
+  storeCarryForward: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.EnergyMode — power availability regime adapting background serving and prefetch */
+@since("0.1.0")
+export type EnergyMode =
+  | GridPowered
+  | BatteryNormal
+  | BatteryLow
+  | SolarHarvest
+  | Survival
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.EnergySpec — duty-cycle and background activity limits for an energy regime */
+@since("0.1.0")
+export type EnergySpec = {
+  name: Str,
+  allowBackgroundServing: Bool,
+  allowPrefetch: Bool,
+  maxDutyCyclePercent: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Core.Types.Profile.ConsentPolicy — explicit human-consent controls preventing accidental exposure or resource abuse */
+@since("0.1.0")
+export type ConsentPolicy = {
+  shareOptIn: Bool,
+  allowBackgroundServing: Bool,
+  allowMeteredTransfer: Bool,
+  maxUplinkBps: Int,
+  trustedCircleIds: Array[Str]
+} derives Show, Ord, Encode, Decode
+
+const PROFILES: Map[OperatingProfile, ProfileSpec] = mapOf([
+    (Open, ProfileSpec{name: "open", requiresTenantAuth: false, allowsPublicDiscovery: true, allowsOriginFallback: true, failClosedOnOutage: false}),
+    (ManagedHybrid, ProfileSpec{name: "managed-hybrid", requiresTenantAuth: true, allowsPublicDiscovery: false, allowsOriginFallback: true, failClosedOnOutage: false}),
+    (PrivateEnterprise, ProfileSpec{name: "private-enterprise", requiresTenantAuth: true, allowsPublicDiscovery: false, allowsOriginFallback: true, failClosedOnOutage: true})
+  ])
+
+const ROLES: Map[NodeRole, RoleSpec] = mapOf([
+    (Consumer, RoleSpec{name: "consumer", servesBlocks: false, storesBlocks: false, forwardsTraffic: false, administersPolicy: false}),
+    (Producer, RoleSpec{name: "producer", servesBlocks: true, storesBlocks: true, forwardsTraffic: false, administersPolicy: false}),
+    (PeerCache, RoleSpec{name: "peer-cache", servesBlocks: true, storesBlocks: true, forwardsTraffic: false, administersPolicy: false}),
+    (PersistentReplica, RoleSpec{name: "persistent-replica", servesBlocks: true, storesBlocks: true, forwardsTraffic: false, administersPolicy: false}),
+    (Relay, RoleSpec{name: "relay", servesBlocks: false, storesBlocks: false, forwardsTraffic: true, administersPolicy: false}),
+    (Gateway, RoleSpec{name: "gateway", servesBlocks: true, storesBlocks: false, forwardsTraffic: true, administersPolicy: false}),
+    (DiscoveryService, RoleSpec{name: "discovery-service", servesBlocks: false, storesBlocks: false, forwardsTraffic: false, administersPolicy: false}),
+    (ManagementNode, RoleSpec{name: "management-node", servesBlocks: false, storesBlocks: false, forwardsTraffic: false, administersPolicy: true})
+  ])
+
+const HASHES: Map[HashAlgorithm, HashSpec] = mapOf([
+    (Sha256, HashSpec{id: "sha256-v1", digestBytes: Limits.ED25519_KEY_BYTES, hexLength: Limits.SHA256_HEX_LENGTH, available: true}),
+    (Blake3, HashSpec{id: "blake3-v1", digestBytes: Limits.ED25519_KEY_BYTES, hexLength: Limits.SHA256_HEX_LENGTH, available: false})
+  ])
+
+const CLASSIFICATIONS: Map[DataClassification, ClassificationSpec] = mapOf([
+    (Public, ClassificationSpec{name: "public", level: 0, failClosed: false, requiresEncryption: false, allowsCrossTenantDedup: true}),
+    (Internal, ClassificationSpec{name: "internal", level: 1, failClosed: false, requiresEncryption: false, allowsCrossTenantDedup: false}),
+    (Confidential, ClassificationSpec{name: "confidential", level: 2, failClosed: true, requiresEncryption: true, allowsCrossTenantDedup: false}),
+    (Restricted, ClassificationSpec{name: "restricted", level: 3, failClosed: true, requiresEncryption: true, allowsCrossTenantDedup: false})
+  ])
+
+const DELAYS: Map[DelayProfile, DelaySpec] = mapOf([
+    (Terrestrial, DelaySpec{name: "terrestrial", maxHandshakeSkewMs: 60000, defaultLeaseTtlMs: 600000, storeCarryForward: false}),
+    (Orbital, DelaySpec{name: "orbital", maxHandshakeSkewMs: 600000, defaultLeaseTtlMs: 3600000, storeCarryForward: true}),
+    (DeepSpace, DelaySpec{name: "deep-space", maxHandshakeSkewMs: 3600000, defaultLeaseTtlMs: 86400000, storeCarryForward: true})
+  ])
+
+const ENERGIES: Map[EnergyMode, EnergySpec] = mapOf([
+    (GridPowered, EnergySpec{name: "grid-powered", allowBackgroundServing: true, allowPrefetch: true, maxDutyCyclePercent: 100}),
+    (BatteryNormal, EnergySpec{name: "battery-normal", allowBackgroundServing: true, allowPrefetch: true, maxDutyCyclePercent: 50}),
+    (BatteryLow, EnergySpec{name: "battery-low", allowBackgroundServing: false, allowPrefetch: false, maxDutyCyclePercent: 15}),
+    (SolarHarvest, EnergySpec{name: "solar-harvest", allowBackgroundServing: false, allowPrefetch: false, maxDutyCyclePercent: 25}),
+    (Survival, EnergySpec{name: "survival", allowBackgroundServing: false, allowPrefetch: false, maxDutyCyclePercent: 5})
+  ])
+
+const DEFAULT_PROFILE: ProfileSpec = ProfileSpec{name: "managed-hybrid", requiresTenantAuth: true, allowsPublicDiscovery: false, allowsOriginFallback: true, failClosedOnOutage: false}
+const DEFAULT_ROLE: RoleSpec = RoleSpec{name: "consumer", servesBlocks: false, storesBlocks: false, forwardsTraffic: false, administersPolicy: false}
+const DEFAULT_HASH: HashSpec = HashSpec{id: "sha256-v1", digestBytes: Limits.ED25519_KEY_BYTES, hexLength: Limits.SHA256_HEX_LENGTH, available: true}
+const DEFAULT_CLASSIFICATION: ClassificationSpec = ClassificationSpec{name: "internal", level: 1, failClosed: false, requiresEncryption: false, allowsCrossTenantDedup: false}
+const DEFAULT_DELAY: DelaySpec = DelaySpec{name: "terrestrial", maxHandshakeSkewMs: 60000, defaultLeaseTtlMs: 600000, storeCarryForward: false}
+const DEFAULT_ENERGY: EnergySpec = EnergySpec{name: "grid-powered", allowBackgroundServing: true, allowPrefetch: true, maxDutyCyclePercent: 100}
+const DEFAULT_CONSENT_UPLINK_BPS: Int = 10000000
+
+/**
+ * Returns the factory specification for `profile`.
+ *
+ * @param profile operating profile kind
+ * @returns prebuilt `ProfileSpec`
+ */
+
+@since("0.1.0")
+export fn profileSpec(profile: OperatingProfile) -> ProfileSpec { Option.unwrapOr(PROFILES.get(profile), DEFAULT_PROFILE) }
+
+/**
+ * Returns the factory specification for `role`.
+ *
+ * @param role node role kind
+ * @returns prebuilt `RoleSpec`
+ */
+
+@since("0.1.0")
+export fn roleSpec(role: NodeRole) -> RoleSpec { Option.unwrapOr(ROLES.get(role), DEFAULT_ROLE) }
+
+/**
+ * Returns the factory specification for `algo`.
+ *
+ * @param algo hash algorithm kind
+ * @returns prebuilt `HashSpec`
+ */
+
+@since("0.1.0")
+export fn hashSpec(algo: HashAlgorithm) -> HashSpec { Option.unwrapOr(HASHES.get(algo), DEFAULT_HASH) }
+
+/**
+ * Returns the factory specification for `level`.
+ *
+ * @param level data classification tier
+ * @returns prebuilt `ClassificationSpec`
+ */
+
+@since("0.1.0")
+export fn classificationSpec(level: DataClassification) -> ClassificationSpec {
+  Option.unwrapOr(CLASSIFICATIONS.get(level), DEFAULT_CLASSIFICATION)
+}
+
+/**
+ * Returns the factory specification for propagation delay profile `profile`.
+ *
+ * @param profile terrestrial, orbital, or deep-space delay profile
+ * @returns `DelaySpec`
+ */
+
+@since("0.1.0")
+export fn delaySpec(profile: DelayProfile) -> DelaySpec { Option.unwrapOr(DELAYS.get(profile), DEFAULT_DELAY) }
+
+/**
+ * Returns the factory specification for power regime `mode`.
+ *
+ * @param mode device energy availability mode
+ * @returns `EnergySpec`
+ */
+
+@since("0.1.0")
+export fn energySpec(mode: EnergyMode) -> EnergySpec { Option.unwrapOr(ENERGIES.get(mode), DEFAULT_ENERGY) }
+
+/**
+ * Returns a conservative human-consent default disabling unsolicited public sharing and metered transfers.
+ *
+ * @returns default `ConsentPolicy`
+ */
+
+@since("0.1.0")
+export fn defaultConsent() -> ConsentPolicy {
+  ConsentPolicy {
+    shareOptIn: false,
+    allowBackgroundServing: false,
+    allowMeteredTransfer: false,
+    maxUplinkBps: DEFAULT_CONSENT_UPLINK_BPS,
+    trustedCircleIds: []
+  }
+}

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Core.Constants.Limits — protocol bounds, sizes, domain tags, and default thresholds */
+@since("0.1.0")
+module Pudn.Core.Constants.Limits
+
+/// Active PUDN wire and descriptor protocol major version.
+@since("0.1.0")
+export const PROTOCOL_VERSION: Int = 1
+
+/// Canonical filename extension for portable PUDN descriptor files.
+@since("0.1.0")
+export const PUDN_FILE_EXTENSION: Str = ".pudn"
+
+/// Canonical format revision of `.pudn` descriptor envelopes.
+@since("0.1.0")
+export const PUDN_FILE_FORMAT_VERSION: Int = 1
+
+/// Minimum permitted block payload size in bytes (1 KiB).
+@since("0.1.0")
+export const MIN_BLOCK_BYTES: Int = 1024
+
+/// Default fixed and FastCDC target block payload size in bytes (256 KiB).
+@since("0.1.0")
+export const DEFAULT_BLOCK_BYTES: Int = 262144
+
+/// Maximum permitted block payload size in bytes (4 MiB).
+@since("0.1.0")
+export const MAX_BLOCK_BYTES: Int = 4194304
+
+/// Maximum permitted serialized manifest size in bytes (2 MiB).
+@since("0.1.0")
+export const MAX_MANIFEST_BYTES: Int = 2097152
+
+/// Maximum permitted wire frame payload size in bytes (8 MiB).
+@since("0.1.0")
+export const MAX_FRAME_BYTES: Int = 8388608
+
+/// Maximum concurrent in-flight block requests per exchange session.
+@since("0.1.0")
+export const MAX_CONCURRENT_REQUESTS: Int = 64
+
+/// Default sequential lookahead window in blocks for progressive streams.
+@since("0.1.0")
+export const DEFAULT_LOOKAHEAD_BLOCKS: Int = 4
+
+/// Hexadecimal string length of a 256-bit digest.
+@since("0.1.0")
+export const SHA256_HEX_LENGTH: Int = 64
+
+/// Raw byte length of an Ed25519 public key or private seed.
+@since("0.1.0")
+export const ED25519_KEY_BYTES: Int = 32
+
+/// Hexadecimal string length of a 32-byte Ed25519 key.
+@since("0.1.0")
+export const ED25519_KEY_HEX_LENGTH: Int = 64
+
+/// Raw byte length of an Ed25519 signature.
+@since("0.1.0")
+export const ED25519_SIGNATURE_BYTES: Int = 64
+
+/// Hexadecimal string length of a 64-byte Ed25519 signature.
+@since("0.1.0")
+export const ED25519_SIGNATURE_HEX_LENGTH: Int = 128
+
+/// Number of corrupt-block strikes before a provider is quarantined.
+@since("0.1.0")
+export const MAX_CORRUPT_STRIKES: Int = 3
+
+/// Default expiration lifetime of signed discovery records in milliseconds (5 minutes).
+@since("0.1.0")
+export const DEFAULT_RECORD_TTL_MS: Int = 300000
+
+/// Default validity window of a cached control-plane policy lease in milliseconds (10 minutes).
+@since("0.1.0")
+export const DEFAULT_LEASE_TTL_MS: Int = 600000
+
+/// Grace period for continuing existing low-sensitivity transfers during control-plane outage (2 minutes).
+@since("0.1.0")
+export const DEFAULT_LEASE_GRACE_MS: Int = 120000
+
+/// Domain separation prefix for logical object identifiers.
+@since("0.1.0")
+export const DOMAIN_OBJECT: Str = "PUDN-OBJ-V1"
+
+/// Domain separation prefix for canonical manifest identifiers.
+@since("0.1.0")
+export const DOMAIN_MANIFEST: Str = "PUDN-MAN-V1"
+
+/// Domain separation prefix for content-addressed block identifiers.
+@since("0.1.0")
+export const DOMAIN_BLOCK: Str = "PUDN-BLK-V1"
+
+/// Domain separation prefix for immutable revision identifiers.
+@since("0.1.0")
+export const DOMAIN_REVISION: Str = "PUDN-REV-V1"
+
+/// Domain separation prefix for Merkle tree leaf commitments.
+@since("0.1.0")
+export const DOMAIN_MERKLE_LEAF: Str = "PUDN-LEAF-V1"
+
+/// Domain separation prefix for Merkle tree internal node commitments.
+@since("0.1.0")
+export const DOMAIN_MERKLE_NODE: Str = "PUDN-NODE-V1"
+
+/// Domain separation sentinel for empty-object Merkle roots.
+@since("0.1.0")
+export const DOMAIN_MERKLE_EMPTY: Str = "PUDN-EMPTY-V1"
+
+/// Domain separation prefix for publisher manifest signatures.
+@since("0.1.0")
+export const DOMAIN_SIGNATURE: Str = "PUDN-SIG-V1"
+
+/// Domain separation prefix for delegated object capability tokens.
+@since("0.1.0")
+export const DOMAIN_CAPABILITY: Str = "PUDN-CAP-V1"
+
+/// Domain separation prefix for signed peer and provider discovery records.
+@since("0.1.0")
+export const DOMAIN_RECORD: Str = "PUDN-REC-V1"
+
+/// Domain separation prefix for authenticated transport handshake transcripts.
+@since("0.1.0")
+export const DOMAIN_HANDSHAKE: Str = "PUDN-HSK-V1"
+
+/// Domain separation prefix for signed causal feed events.
+@since("0.1.0")
+export const DOMAIN_FEED_EVENT: Str = "PUDN-EVT-V1"
+
+/// Domain separation prefix for non-blockchain cryptographic transfer receipts.
+@since("0.1.0")
+export const DOMAIN_RECEIPT: Str = "PUDN-RCPT-V1"

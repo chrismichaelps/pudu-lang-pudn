@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Core.Constants.Codes — stable diagnostic and validation error codes */
+@since("0.1.0")
+module Pudn.Core.Constants.Codes
+
+/// Fallback diagnostic code for an unregistered error kind.
+@since("0.1.0")
+export const ERR_UNKNOWN: Str = "PUDN0000"
+
+/// Caller passed an invalid argument or violated a validation schema.
+@since("0.1.0")
+export const ERR_INVALID_ARGUMENT: Str = "PUDN0101"
+
+/// Index, range, or offset exceeded valid bounds.
+@since("0.1.0")
+export const ERR_OUT_OF_BOUNDS: Str = "PUDN0102"
+
+/// Requested object, block, peer, or revision does not exist in scope.
+@since("0.1.0")
+export const ERR_NOT_FOUND: Str = "PUDN0103"
+
+/// Resource already exists and cannot be overwritten silently.
+@since("0.1.0")
+export const ERR_ALREADY_EXISTS: Str = "PUDN0104"
+
+/// Digest or Merkle commitment failed cryptographic verification.
+@since("0.1.0")
+export const ERR_INTEGRITY_FAILURE: Str = "PUDN0201"
+
+/// Publisher, peer, record, or event signature failed verification.
+@since("0.1.0")
+export const ERR_SIGNATURE_INVALID: Str = "PUDN0202"
+
+/// Caller lacks valid authentication or object capability.
+@since("0.1.0")
+export const ERR_UNAUTHORIZED: Str = "PUDN0203"
+
+/// Enterprise RBAC/ABAC or data-classification policy refused the operation.
+@since("0.1.0")
+export const ERR_POLICY_DENIED: Str = "PUDN0204"
+
+/// Credential, capability, discovery record, or policy lease expired.
+@since("0.1.0")
+export const ERR_EXPIRED: Str = "PUDN0205"
+
+/// Signing key or capability has been explicitly revoked.
+@since("0.1.0")
+export const ERR_REVOKED: Str = "PUDN0206"
+
+/// Version, timestamp, or author sequence regression detected.
+@since("0.1.0")
+export const ERR_ROLLBACK_DETECTED: Str = "PUDN0207"
+
+/// Malformed frame, unsupported version, or state-machine violation.
+@since("0.1.0")
+export const ERR_PROTOCOL_VIOLATION: Str = "PUDN0301"
+
+/// Underlying transport stream, relay, or origin gateway failed.
+@since("0.1.0")
+export const ERR_TRANSPORT_FAILURE: Str = "PUDN0302"
+
+/// Provider was quarantined after repeated corrupt or malicious responses.
+@since("0.1.0")
+export const ERR_PEER_QUARANTINED: Str = "PUDN0303"
+
+/// Configured memory, queue, disk, or bandwidth budget was exceeded.
+@since("0.1.0")
+export const ERR_RESOURCE_EXHAUSTED: Str = "PUDN0401"
+
+/// Local block store or filesystem persistence operation failed.
+@since("0.1.0")
+export const ERR_STORAGE_FAILURE: Str = "PUDN0402"
+
+/// Requested algorithm, transport profile, or feature is not supported.
+@since("0.1.0")
+export const ERR_UNSUPPORTED: Str = "PUDN0501"
+
+/// Operation was cancelled by caller or seek reprioritization.
+@since("0.1.0")
+export const ERR_CANCELLED: Str = "PUDN0502"
+
+/// Cross-tenant access, discovery, or cache boundary violation.
+@since("0.1.0")
+export const ERR_TENANT_ISOLATION: Str = "PUDN0601"
