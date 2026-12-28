@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 #include "pudn_net.h"
 #include "pudn_player.h"
@@ -203,11 +204,26 @@ int32_t pudn_net_listen_any(uint16_t port, uint16_t *bound_port) {
   return fd;
 }
 
+/* The part after % only names an interface on this machine */
+static int read_ip(const char *host, uint8_t ip[16]) {
+  char text[PUDN_NET_HOST_BYTES];
+  size_t len = host != NULL ? strcspn(host, "%") : 0u;
+  if (len == 0u || len >= sizeof(text)) {
+    return 0;
+  }
+  memcpy(text, host, len);
+  text[len] = '\0';
+  memset(ip, 0, 10u);
+  memset(ip + 10, 0xFF, 2u);
+  return inet_pton(AF_INET, text, ip + 12) == 1 || inet_pton(AF_INET6, text, ip) == 1;
+}
+
 /* Visit interface addresses; with host NULL the first LAN IPv4 address wins */
 static int32_t find_interface(const char *host, char out[PUDN_NET_HOST_BYTES]) {
   struct ifaddrs *list = NULL;
   int32_t found = 0;
-  if (getifaddrs(&list) != 0) {
+  uint8_t want[16], have[16];
+  if ((host != NULL && !read_ip(host, want)) || getifaddrs(&list) != 0) {
     return 0;
   }
   for (const struct ifaddrs *a = list; a != NULL && !found; a = a->ifa_next) {
@@ -219,7 +235,7 @@ static int32_t find_interface(const char *host, char out[PUDN_NET_HOST_BYTES]) {
       continue;
     }
     if (host != NULL) {
-      found = strcmp(host, text) == 0;
+      found = read_ip(text, have) && memcmp(want, have, sizeof(want)) == 0;
     } else if (family == AF_INET && (a->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) == 0u) {
       memcpy(out, text, sizeof(text));
       found = 1;
@@ -229,7 +245,7 @@ static int32_t find_interface(const char *host, char out[PUDN_NET_HOST_BYTES]) {
   return found;
 }
 
-/* Whether host is a numeric address of this machine */
+/* Whether host is a numeric address of this machine, in any spelling */
 int32_t pudn_net_is_local(const char *host) {
   return host != NULL && find_interface(host, NULL);
 }
@@ -277,20 +293,6 @@ pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]) {
   return (ip[0] & 0xFEu) == 0xFCu || (ip[0] == 0xFEu && (ip[1] & 0xC0u) == 0x80u) ? PUDN_SCOPE_PRIVATE : PUDN_SCOPE_PUBLIC;
 }
 
-/* The part after % only names an interface on this machine */
-static int read_ip(const char *host, uint8_t ip[16]) {
-  char text[PUDN_NET_HOST_BYTES];
-  size_t len = host != NULL ? strcspn(host, "%") : 0u;
-  if (len == 0u || len >= sizeof(text)) {
-    return 0;
-  }
-  memcpy(text, host, len);
-  text[len] = '\0';
-  memset(ip, 0, 10u);
-  memset(ip + 10, 0xFF, 2u);
-  return inet_pton(AF_INET, text, ip + 12) == 1 || inet_pton(AF_INET6, text, ip) == 1;
-}
-
 /*
  * NAME
  *      pudn_net_may_share - whether one peer may tell another about an address
@@ -307,6 +309,11 @@ int32_t pudn_net_may_share(const char *with, const char *what) {
   }
   pudn_net_scope scope = pudn_net_scope_of(ip);
   return scope != PUDN_SCOPE_NONE && scope <= pudn_net_scope_of(to);
+}
+
+/* Whether to connect where a peer sends us; only this machine may name its own addresses */
+int32_t pudn_net_may_dial(const char *told_by, const char *what) {
+  return pudn_net_may_share(told_by, what) && (pudn_net_is_local(told_by) || !pudn_net_is_local(what));
 }
 
 /* Numeric address of either end of a connected socket */
@@ -334,6 +341,35 @@ static _Thread_local void *t_pacer_user = NULL;
 void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user) {
   t_pacer = pacer;
   t_pacer_user = user;
+}
+
+static _Thread_local uint64_t t_until_ms = 0u;
+static _Thread_local pudn_net_stop_fn t_stop = NULL;
+static _Thread_local void *t_stop_user = NULL;
+
+static uint64_t now_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/*
+ * NAME
+ *      pudn_net_set_deadline - bound all receiving on this thread
+ *
+ * DESCRIPTION
+ *      Checked before every read, so a peer that sends one byte at a time
+ *      cannot outlast it. A single read is still bounded only by the socket's
+ *      own timeout. A wait_ms of 0 removes the deadline.
+ */
+void pudn_net_set_deadline(uint32_t wait_ms, pudn_net_stop_fn stop, void *user) {
+  t_until_ms = wait_ms > 0u ? now_ms() + wait_ms : 0u;
+  t_stop = stop;
+  t_stop_user = user;
+}
+
+static int is_expired(void) {
+  return t_until_ms != 0u && (now_ms() > t_until_ms || (t_stop != NULL && t_stop(t_stop_user)));
 }
 
 static size_t paced(int32_t sending, size_t len) {
@@ -364,6 +400,9 @@ int32_t pudn_net_send_all(int32_t fd, const void *buf, size_t len) {
 int32_t pudn_net_recv_all(int32_t fd, void *buf, size_t len) {
   uint8_t *p = (uint8_t *)buf;
   while (len > 0u) {
+    if (is_expired()) {
+      return PUDN_PLAYER_ERR_NET;
+    }
     ssize_t n = recv(fd, p, paced(0, len), 0);
     if (n < 0 && errno == EINTR) {
       continue;

@@ -690,15 +690,19 @@ static void hear_reply(sdk_directory *d, const node_address *from, const uint8_t
       memcpy(n->token, packet + HEAD_BYTES + ADDRESS_BYTES, TOKEN_BYTES);
     }
   }
+  char teller[PUDN_NET_ENDPOINT_BYTES];
+  pudn_endpoint by, ep;
+  address_text(from, teller);
   for (size_t i = 0u; l != NULL && l->report && i < providers && l->found < LOOKUP_FOUND; ++i) {
     const uint8_t *entry = packet + at + 1u + i * (1u + ADDRESS_BYTES);
     node_address provider = read_address(entry + 1);
     if (is_empty(provider.ip)) {
       memcpy(provider.ip, from->ip, 16u);
     }
-    if (entry[0] <= PROVIDER_RELAY && may_share(from, &provider)) {
-      char text[PUDN_NET_ENDPOINT_BYTES];
-      address_text(&provider, text);
+    char text[PUDN_NET_ENDPOINT_BYTES];
+    address_text(&provider, text);
+    if (entry[0] <= PROVIDER_RELAY && pudn_endpoint_parse(teller, &by) == PUDN_PLAYER_OK &&
+        pudn_endpoint_parse(text, &ep) == PUDN_PLAYER_OK && pudn_net_may_dial(by.host, ep.host)) {
       l->found++;
       d->host.found(d->host.user, l->task.key, (provider_kind)entry[0], text);
     }

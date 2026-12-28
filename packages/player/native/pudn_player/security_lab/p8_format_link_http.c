@@ -297,7 +297,52 @@ static void test_address_sharing(void) {
   for (size_t i = 0u; i < sizeof(CASES) / sizeof(CASES[0]); ++i) {
     assert(pudn_net_may_share(CASES[i].with, CASES[i].what) == CASES[i].ok);
   }
-  printf("  [OK] P8-NET-01: peers never pass on names, or addresses narrower than their own\n");
+  char own[PUDN_NET_HOST_BYTES], mapped[PUDN_NET_HOST_BYTES + 8u];
+  assert(pudn_net_may_dial("127.0.0.1", "127.0.0.1") && !pudn_net_may_dial("203.0.113.9", "192.168.1.1"));
+  assert(pudn_net_may_dial("203.0.113.9", "198.51.100.7") && pudn_net_is_local("::ffff:127.0.0.1"));
+  assert(pudn_net_is_local("0:0:0:0:0:0:0:1") == pudn_net_is_local("::1"));
+  if (pudn_net_lan_address(own) == PUDN_PLAYER_OK) {
+    snprintf(mapped, sizeof(mapped), "::ffff:%s", own);
+    assert(!pudn_net_may_dial("10.255.255.254", own) && !pudn_net_may_dial("10.255.255.254", mapped));
+    assert(pudn_net_may_dial(own, own));
+  }
+  printf("  [OK] P8-NET-01: peers never pass on names, or addresses narrower than their own, or ours\n");
+}
+
+static void *drip_main(void *arg) {
+  int fd = *(int *)arg;
+  while (pudn_net_send_all(fd, "x", 1u) == PUDN_PLAYER_OK) {
+    usleep(10000);
+  }
+  return NULL;
+}
+
+static int32_t stop_at_once(void *user) {
+  ++*(int *)user;
+  return 1;
+}
+
+static void test_slow_sender(void) {
+  int fds[2], asked = 0;
+  char buf[4096];
+  pthread_t thread;
+  struct timespec from, to;
+  assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+  pudn_net_no_sigpipe(fds[1]);
+  assert(pthread_create(&thread, NULL, drip_main, &fds[1]) == 0);
+  clock_gettime(CLOCK_MONOTONIC, &from);
+  pudn_net_set_deadline(200u, NULL, NULL);
+  assert(pudn_net_recv_all(fds[0], buf, sizeof(buf)) == PUDN_PLAYER_ERR_NET);
+  clock_gettime(CLOCK_MONOTONIC, &to);
+  assert(to.tv_sec - from.tv_sec < 5);
+  pudn_net_set_deadline(60000u, stop_at_once, &asked);
+  assert(pudn_net_recv_all(fds[0], buf, sizeof(buf)) == PUDN_PLAYER_ERR_NET && asked == 1);
+  pudn_net_set_deadline(0u, NULL, NULL);
+  assert(pudn_net_recv_all(fds[0], buf, 3u) == PUDN_PLAYER_OK);
+  close(fds[0]);
+  pthread_join(thread, NULL);
+  close(fds[1]);
+  printf("  [OK] P8-NET-02: sending one byte at a time does not outlast a deadline\n");
 }
 
 int main(void) {
@@ -310,6 +355,7 @@ int main(void) {
   test_http();
   test_hostile_types();
   test_address_sharing();
+  test_slow_sender();
   assert(system("rm -rf " ROOT) == 0);
   printf("P8 DESCRIPTOR, LINK & HTTP CONFORMANCE SUITE PASSED.\n");
   return 0;

@@ -107,6 +107,10 @@ static int32_t send_object(sdk_object *o, pudn_secure_conn *conn, uint8_t kind) 
   return pudn_secure_send_frame(conn, kind, (const uint8_t *)key, (size_t)len);
 }
 
+static int32_t is_stopped(void *object) {
+  return sdk_object_stopped((sdk_object *)object);
+}
+
 /*
  * NAME
  *      sdk_peer_descriptor - fetch and verify an object's descriptor
@@ -119,9 +123,9 @@ static int32_t send_object(sdk_object *o, pudn_secure_conn *conn, uint8_t kind) 
 int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, size_t *len) {
   uint8_t chunk[PUDN_DESC_CHUNK_BYTES + 1u];
   pudn_buf text = { NULL, 0u, 0u, 0 };
-  uint64_t until = sdk_now_ms() + PUDN_DESC_WAIT_SEC * 1000u;
   int more = 1;
   int32_t rc = send_object(o, conn, PUDN_WIRE_DESC) == PUDN_PLAYER_OK ? PUDN_SDK_OK : PUDN_SDK_ERR_NET;
+  pudn_net_set_deadline(PUDN_DESC_WAIT_SEC * 1000u, is_stopped, o);
   while (rc == PUDN_SDK_OK && more) {
     uint8_t kind = 0u;
     size_t got = 0u;
@@ -129,8 +133,6 @@ int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, 
       rc = PUDN_SDK_ERR_NET;
     } else if (got == 0u) {
       rc = PUDN_SDK_ERR_NOT_FOUND;
-    } else if (sdk_now_ms() > until || sdk_object_stopped(o)) {
-      rc = PUDN_SDK_ERR_NET;
     } else if (text.len + got > PUDN_MAX_DESC_BYTES || (chunk[0] == 1u && got == 1u)) { /* An empty piece never ends */
       rc = PUDN_SDK_ERR_INTEGRITY;
     } else {
@@ -139,6 +141,7 @@ int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, 
       rc = text.failed ? PUDN_SDK_ERR_OOM : PUDN_SDK_OK;
     }
   }
+  pudn_net_set_deadline(0u, NULL, NULL);
   if (rc == PUDN_SDK_OK && pudn_verify_descriptor(text.data, text.len, o->link.root_hex, o->link.meta_hex) != PUDN_PLAYER_OK) {
     rc = PUDN_SDK_ERR_INTEGRITY;
   }
@@ -178,7 +181,7 @@ static void learn_peers(sdk_object *o, char *csv, const char *told_by) {
     if (comma != NULL) {
       *comma = '\0';
     }
-    if (pudn_endpoint_parse(p, &ep) == PUDN_PLAYER_OK && pudn_net_may_share(told_by, ep.host)) {
+    if (pudn_endpoint_parse(p, &ep) == PUDN_PLAYER_OK && pudn_net_may_dial(told_by, ep.host)) {
       sdk_object_add_peer(o, p, PEER_DIRECT);
     }
     p = comma != NULL ? comma + 1 : NULL;

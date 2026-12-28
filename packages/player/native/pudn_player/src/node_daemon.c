@@ -19,7 +19,6 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 #include "pudn_format.h"
 #include "pudn_http.h"
@@ -522,7 +521,7 @@ static void add_peer_list(
     if (len < sizeof(text)) {
       memcpy(text, csv, len);
       text[len] = '\0';
-      if (pudn_endpoint_parse(text, &ep) == PUDN_PLAYER_OK && (told_by == NULL || pudn_net_may_share(told_by, ep.host))) {
+      if (pudn_endpoint_parse(text, &ep) == PUDN_PLAYER_OK && (told_by == NULL || pudn_net_may_dial(told_by, ep.host))) {
         add_unique_peer(peers, peer_count, ep.host, ep.port, self_port);
       }
     }
@@ -905,6 +904,11 @@ static void *stream_prefetch_worker(void *arg) {
   return NULL;
 }
 
+static int32_t is_stopping(void *user) {
+  (void)user;
+  return g_stop != 0;
+}
+
 static int32_t fetch_and_verify_descriptor(
   peer_endpoint *peers,
   uint32_t peer_count,
@@ -946,8 +950,8 @@ static int32_t fetch_and_verify_descriptor(
     size_t acc_len = 0u;
     size_t acc_cap = 0u;
     int complete = 0;
-    time_t until = time(NULL) + PUDN_DESC_WAIT_SEC;
-    while (time(NULL) <= until && !g_stop) {
+    pudn_net_set_deadline(PUDN_DESC_WAIT_SEC * 1000u, is_stopping, NULL);
+    for (;;) {
       uint8_t mtype = 0u;
       size_t got = 0u;
       if (pudn_secure_recv_frame(&ep->conn, &mtype, chunk, PUDN_DESC_CHUNK_BYTES + 1u, &got) != PUDN_PLAYER_OK ||
@@ -979,6 +983,7 @@ static int32_t fetch_and_verify_descriptor(
         break;
       }
     }
+    pudn_net_set_deadline(0u, NULL, NULL);
     if (complete && acc != NULL) {
       if (store_verified_descriptor(descs_dir, expected_root, link->meta_hex, acc, acc_len) == PUDN_PLAYER_OK) {
         if (pudn_player_dev_mode()) {

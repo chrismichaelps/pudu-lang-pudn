@@ -35,12 +35,16 @@ typedef enum { PUDN_SCOPE_NONE = 0, PUDN_SCOPE_PUBLIC, PUDN_SCOPE_PRIVATE, PUDN_
 
 pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]);
 int32_t pudn_net_may_share(const char *with, const char *what);
+int32_t pudn_net_may_dial(const char *told_by, const char *what);
 int32_t pudn_net_lan_address(char out[PUDN_NET_HOST_BYTES]);
 int32_t pudn_net_address(int32_t fd, int32_t remote, pudn_endpoint *out);
 void pudn_net_no_sigpipe(int32_t fd);
 /* Called on this thread before each small chunk is moved; may sleep to hold a rate */
 typedef void (*pudn_net_pacer_fn)(void *user, int32_t sending, size_t bytes);
 void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user);
+/* Returns nonzero to end a receive early */
+typedef int32_t (*pudn_net_stop_fn)(void *user);
+void pudn_net_set_deadline(uint32_t wait_ms, pudn_net_stop_fn stop, void *user);
 int32_t pudn_net_send_all(int32_t fd, const void *buf, size_t len);
 int32_t pudn_net_recv_all(int32_t fd, void *buf, size_t len);
 
