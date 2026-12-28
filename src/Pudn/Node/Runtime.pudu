@@ -1,0 +1,464 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Node.Runtime — high-level Pudu-native node lifecycle, publish, file.pudn, pudn:// links, retrieve, stream, and pin */
+@since("0.1.0")
+module Pudn.Node.Runtime
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Std.Text as Text
+import Pudn.Block.Chunking.Chunker {ChunkOptions}
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Control.Plane.ControlPlane {ControlPlaneState}
+import Pudn.Control.Plane.ControlPlane as ControlPlanes
+import Pudn.Control.Tenant.Quota as Quotas
+import Pudn.Control.Tenant.Quota {ResourceBudget}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible, Threaded}
+import Pudn.Core.Types.Profile {DataClassification, NodeRole, OperatingProfile}
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Discovery.Pipeline.Resolver as Discovery
+import Pudn.Discovery.Pipeline.Resolver {DiscoveryDirectory}
+import Pudn.Discovery.Topology.Hierarchy {TopologyTier}
+import Pudn.Exchange.Engine.Session {ExchangeResult, ProviderSource}
+import Pudn.Exchange.Engine.Session as Exchanges
+import Pudn.Exchange.Scheduler.Workload {ExchangeOptions}
+import Pudn.Exchange.Scoring.ProviderScore {ProviderMetrics}
+import Pudn.Object.Manifest.Document as Manifests
+import Pudn.Object.Manifest.Document {ObjectCategory}
+import Pudn.Object.PudnFile.Descriptor as Descriptors
+import Pudn.Object.PudnFile.Descriptor {PudnDescriptor}
+import Pudn.Observability.Metrics.Registry as Metrics
+import Pudn.Observability.Metrics.Registry {MetricsSnapshot}
+import Pudn.Security.Crypto.Signer {KeyPair}
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+import Pudn.Security.Policy.Engine {TenantPolicy}
+import Pudn.Storage.Cache.TenantCache as Caches
+import Pudn.Storage.Cache.TenantCache {TenantCache}
+import Pudn.Storage.Constants.StorageLimits as StorageLimits
+import Pudn.Storage.Policy.CachePolicy as CachePolicies
+import Pudn.Storage.Policy.CachePolicy {EvictionKind}
+import Pudn.Storage.Store.BlockStore as Stores
+import Pudn.Stream.Range.SpanMap {AvailabilityReport}
+import Pudn.Stream.Range.SpanMap as SpanMap
+import Pudn.Stream.Reader.ProgressiveReader {ProgressiveReader, StreamOptions}
+import Pudn.Stream.Reader.ProgressiveReader as Readers
+
+const SHARE_LINK_PREFIX: Str = "pudn://v1/"
+const SHARE_ROOT_PARAM: Str = "root="
+const SHARE_ORIGIN_PARAM: Str = "origin="
+const SHARE_RENDEZVOUS_PARAM: Str = "rendezvous="
+
+/** @Pudn.Node.Runtime.NodeConfig — typed bounded configuration for starting a PUDN node */
+@since("0.1.0")
+export type NodeConfig = {
+  peerId: Str,
+  tenantId: Str,
+  siteId: Str,
+  region: Str,
+  profile: OperatingProfile,
+  roles: Array[NodeRole],
+  seedHex: Str,
+  cacheMaxBytes: Int,
+  eviction: EvictionKind,
+  budget: ResourceBudget
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Node.Runtime.ShareLink — parsed cryptographically-bound `pudn://` share link */
+@since("0.1.0")
+export type ShareLink = {
+  objectId: Str,
+  merkleRoot: Str,
+  originHint: Option[Str],
+  rendezvousHint: Option[Str]
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Node.Runtime.PublishedObject — handle returned after publishing and signing a PUDN object */
+@since("0.1.0")
+export type PublishedObject = {
+  objectId: Str,
+  manifestId: Str,
+  descriptor: PudnDescriptor,
+  shareLink: Str,
+  blockCount: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Node.Runtime.PudnNode — active PUDN node holding identity, trust root, verifying cache, directory, and telemetry */
+@since("0.1.0")
+export type PudnNode = {
+  config: NodeConfig,
+  keyPair: KeyPair,
+  trustRoot: TrustRoot,
+  cache: TenantCache,
+  directory: DiscoveryDirectory,
+  controlPlane: ControlPlaneState,
+  metrics: MetricsSnapshot,
+  descriptors: Map[Str, PudnDescriptor]
+}
+
+/**
+ * Builds a sensible default `NodeConfig` under the recommended `ManagedHybrid` operating profile.
+ *
+ * @param peerId logical peer identifier
+ * @param tenantId owning tenant identifier
+ * @param seedHex 32-byte Ed25519 identity seed in lowercase hex
+ * @returns default `NodeConfig`
+ */
+
+@since("0.1.0")
+export fn defaultConfig(peerId: Str, tenantId: Str, seedHex: Str) -> NodeConfig {
+  NodeConfig {
+    peerId: peerId,
+    tenantId: tenantId,
+    siteId: "site-default",
+    region: "global",
+    profile: Profiles.ManagedHybrid,
+    roles: [Profiles.Consumer, Profiles.Producer, Profiles.PeerCache],
+    seedHex: seedHex,
+    cacheMaxBytes: StorageLimits.DEFAULT_CACHE_MAX_BYTES,
+    eviction: CachePolicies.Lru,
+    budget: Quotas.defaultBudget()
+  }
+}
+
+/**
+ * Starts a `PudnNode`, deriving its Ed25519 keypair, trusting its own key plus `trustedKeys`,
+ * initializing its bounded verifying cache, and registering its tenant in the local control plane.
+ *
+ * @param config node configuration
+ * @param trustedKeys additional trusted publisher/peer public keys in hex
+ * @param nowMs startup timestamp in milliseconds
+ * @returns initialized `PudnNode`
+ */
+
+@since("0.1.0")
+export fn start(config: NodeConfig, trustedKeys: Array[Str], nowMs: Int) -> Fallible[PudnNode] {
+  if config.peerId.isEmpty() || config.tenantId.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "NodeConfig requires non-empty peerId and tenantId")
+  }
+
+  let kp = Signer.deriveKeyPair(config.seedHex)?
+  let allTrusted = trustedKeys.push(kp.publicKeyHex)
+  let root = Identities.createTrustRoot(allTrusted)
+  let cache = Caches.create(config.cacheMaxBytes, config.eviction)?
+  let policy = TenantPolicy {
+    tenantId: config.tenantId,
+    allowedRegions: [],
+    requireManagedDeviceForSensitive: true,
+    maxBandwidthBps: config.budget.maxBandwidthBps,
+    retentionTtlMs: Limits.DEFAULT_LEASE_TTL_MS
+  }
+  let plane = ControlPlanes.registerTenant(&ControlPlanes.create(config.profile), policy, config.budget, nowMs)
+
+  Ok(PudnNode {
+      config: config,
+      keyPair: kp,
+      trustRoot: root,
+      cache: cache,
+      directory: Discovery.createDirectory(),
+      controlPlane: plane,
+      metrics: Metrics.create(),
+      descriptors: mapOf([])
+    })
+}
+
+/**
+ * Chunks, hashes, Merkle-commits, Ed25519-signs, stores verified blocks, and publishes `payload`
+ * as a canonical `PudnDescriptor` (`file.pudn`) plus `pudn://` share link.
+ *
+ * @param node active PUDN node
+ * @param category object category
+ * @param name logical object name
+ * @param classification data sensitivity tier
+ * @param payload raw payload bytes
+ * @param chunkOptions chunking strategy and bounds
+ * @param originHints optional origin fallback URLs
+ * @param rendezvousHints optional rendezvous endpoints
+ * @param nowMs publication timestamp in milliseconds
+ * @returns `(updatedNode, PublishedObject)`
+ */
+
+@since("0.1.0")
+export fn publish(
+  node: &PudnNode,
+  category: ObjectCategory,
+  name: Str,
+  classification: DataClassification,
+  payload: &Bytes,
+  chunkOptions: &ChunkOptions,
+  originHints: Array[Str],
+  rendezvousHints: Array[Str],
+  nowMs: Int
+) -> Threaded[PudnNode, PublishedObject] {
+  let slices = Chunker.chunkBytes(payload, chunkOptions)?
+  let unsignedManifest = Manifests.buildFromSlices(
+    category,
+    name,
+    node.config.tenantId,
+    classification,
+    chunkOptions.kind,
+      &slices,
+    [],
+    [],
+    1,
+    None,
+    nowMs,
+    None
+  )?
+  let signedManifest = Manifests.sign(node.keyPair.seedHex, node.keyPair.publicKeyHex, &unsignedManifest)?
+  let descriptor = Descriptors.create(&signedManifest, originHints, rendezvousHints, nowMs)?
+  var cache = node.cache
+
+  for s in slices {
+    cache = Caches.put(&cache, node.config.tenantId, s.digestHex, &s.payload, nowMs, None, false)?
+  }
+
+  let nextDescriptors = node.descriptors.insert(descriptor.objectId, descriptor)
+  let nextNode = PudnNode{..*node, cache: cache, descriptors: nextDescriptors}
+  let published = PublishedObject {
+    objectId: descriptor.objectId,
+    manifestId: descriptor.manifestId,
+    descriptor: descriptor,
+    shareLink: createShareLink(&descriptor),
+    blockCount: slices.length()
+  }
+
+  Ok((nextNode, published))
+}
+
+/**
+ * Encodes a cryptographically-bound `pudn://v1/<objectId>?root=<merkleRoot>` share link for `descriptor`.
+ *
+ * @param descriptor signed `.pudn` descriptor
+ * @returns canonical `pudn://` share URI
+ */
+
+@since("0.1.0")
+export fn createShareLink(descriptor: &PudnDescriptor) -> Str {
+  var uri = SHARE_LINK_PREFIX + descriptor.objectId + "?" + SHARE_ROOT_PARAM + descriptor.manifest.merkleRoot
+
+  if !descriptor.originHints.isEmpty() {
+    uri = uri + "&" + SHARE_ORIGIN_PARAM + descriptor.originHints[0]
+  }
+
+  if !descriptor.rendezvousHints.isEmpty() {
+    uri = uri + "&" + SHARE_RENDEZVOUS_PARAM + descriptor.rendezvousHints[0]
+  }
+
+  uri
+}
+
+/**
+ * Parses and validates a `pudn://v1/...` share link.
+ *
+ * @param uri share URI string
+ * @returns parsed `ShareLink`
+ */
+
+@since("0.1.0")
+export fn parseShareLink(uri: Str) -> Fallible[ShareLink] {
+  if !uri.startsWith(SHARE_LINK_PREFIX) {
+    return Error.fail(Error.InvalidArgument, "share link must begin with " + SHARE_LINK_PREFIX)
+  }
+
+  let rest = Text.stripPrefix(uri, SHARE_LINK_PREFIX)
+  let parts = rest.split("?")
+
+  if parts.length() != 2 || parts[0].isEmpty() {
+    return Error.fail(Error.InvalidArgument, "share link missing objectId or query parameters")
+  }
+
+  let objectId = parts[0]
+  let params = parts[1].split("&")
+  var rootHex = ""
+  var originHint: Option[Str] = None
+  var rendezvousHint: Option[Str] = None
+
+  for p in params {
+    if p.startsWith(SHARE_ROOT_PARAM) {
+      rootHex = Text.stripPrefix(p, SHARE_ROOT_PARAM)
+    } else if p.startsWith(SHARE_ORIGIN_PARAM) {
+      originHint = Some(Text.stripPrefix(p, SHARE_ORIGIN_PARAM))
+    } else if p.startsWith(SHARE_RENDEZVOUS_PARAM) {
+      rendezvousHint = Some(Text.stripPrefix(p, SHARE_RENDEZVOUS_PARAM))
+    }
+  }
+
+  if rootHex.length() != Limits.SHA256_HEX_LENGTH {
+    return Error.fail(Error.InvalidArgument, "share link root parameter must be a 64-character Merkle root")
+  }
+
+  Ok(ShareLink{objectId: objectId, merkleRoot: rootHex, originHint: originHint, rendezvousHint: rendezvousHint})
+}
+
+/**
+ * Writes a published object's `.pudn` descriptor to `path` (requiring the `.pudn` extension).
+ *
+ * @param node active PUDN node
+ * @param objectId published object identifier
+ * @param path target filesystem path ending in `.pudn`
+ * @returns `Ok(())` on success
+ */
+
+@since("0.1.0")
+export fn exportPudnFile(node: &PudnNode, objectId: Str, path: Str) -> Fallible[()] {
+  let Some(desc) = node.descriptors.get(objectId) else {
+    return Error.fail(Error.NotFound, "objectId not published on this node: " + objectId)
+  }
+
+  Descriptors.writeFile(path, &desc)
+}
+
+/**
+ * Reads and cryptographically verifies a `.pudn` descriptor file against `node.trustRoot`.
+ *
+ * @param node active PUDN node
+ * @param path source filesystem path ending in `.pudn`
+ * @param nowMs current timestamp in milliseconds
+ * @returns verified `PudnDescriptor`
+ */
+
+@since("0.1.0")
+export fn importPudnFile(node: &PudnNode, path: Str, nowMs: Int) -> Fallible[PudnDescriptor] {
+  Descriptors.readFile(path, &node.trustRoot, nowMs)
+}
+
+/**
+ * Exports all verified blocks held by `node` for its active tenant as a `ProviderSource` for peer exchange.
+ *
+ * @param node serving PUDN node
+ * @param tier enterprise locality tier of this provider
+ * @param rttMs observed RTT in milliseconds
+ * @param throughputBps observed throughput in bits per second
+ * @param sourceCostTier egress/policy cost tier
+ * @returns `ProviderSource`
+ */
+
+@since("0.1.0")
+export fn asProviderSource(
+  node: &PudnNode,
+  tier: TopologyTier,
+  rttMs: Float64,
+  throughputBps: Float64,
+  sourceCostTier: Float64
+) -> ProviderSource {
+  var blockMap: Map[Str, Bytes] = mapOf([])
+
+  for k in node.cache.keys {
+    let Some(meta) = node.cache.meta.get(k) else { continue }
+
+    if meta.tenantId != node.config.tenantId { continue }
+
+    if let Ok((_, payload)) = Caches.get(&node.cache, node.config.tenantId, meta.digestHex, meta.lastAccessMs) {
+      blockMap = blockMap.insert(meta.digestHex, payload)
+    }
+  }
+
+  let pm = ProviderMetrics {
+    peerId: node.config.peerId,
+    tier: tier,
+    rttMs: rttMs,
+    throughputBps: throughputBps,
+    queueDepth: 0,
+    failureRate: 0.0,
+    corruptStrikes: 0,
+    sourceCostTier: sourceCostTier,
+    authorized: true
+  }
+
+  ProviderSource{metrics: pm, blocks: blockMap}
+}
+
+/**
+ * Verifies `descriptor` against `node.trustRoot` and retrieves all missing blocks via multi-provider exchange,
+ * resuming any retained verified blocks and updating node telemetry.
+ *
+ * @param node receiving PUDN node
+ * @param descriptor `.pudn` descriptor
+ * @param providers candidate peers and origin fallbacks
+ * @param options bounded exchange options
+ * @param nowMs current timestamp in milliseconds
+ * @returns `(updatedNode, ExchangeResult)`
+ */
+
+@since("0.1.0")
+export fn retrieve(
+  node: &PudnNode,
+  descriptor: &PudnDescriptor,
+  providers: &Array[ProviderSource],
+  options: &ExchangeOptions,
+  nowMs: Int
+) -> Threaded[PudnNode, ExchangeResult] {
+  let _ = Descriptors.verifyDescriptor(descriptor, &node.trustRoot, nowMs)?
+  let result = Exchanges.retrieve(&descriptor.manifest, node.config.tenantId, &node.cache.store, &node.metrics, providers, options)?
+  var nextCache = node.cache
+
+  for b in descriptor.manifest.blocks {
+    if let Ok(blockBytes) = Stores.getVerified(&result.store, node.config.tenantId, b.digestHex) {
+      nextCache = Caches.put(&nextCache, node.config.tenantId, b.digestHex, &blockBytes, nowMs, None, false)?
+    }
+  }
+
+  let nextNode = PudnNode {
+    ..*node,
+    cache: nextCache,
+    metrics: result.metrics,
+    descriptors: node.descriptors.insert(descriptor.objectId, *descriptor)
+  }
+
+  Ok((nextNode, result))
+}
+
+/**
+ * Verifies `descriptor` and opens a `ProgressiveReader` for verified partial/range streaming.
+ *
+ * @param node receiving PUDN node
+ * @param descriptor `.pudn` descriptor
+ * @param options bounded lookahead and buffer options
+ * @param nowMs current timestamp in milliseconds
+ * @returns `ProgressiveReader`
+ */
+
+@since("0.1.0")
+export fn openStream(node: &PudnNode, descriptor: &PudnDescriptor, options: StreamOptions, nowMs: Int) -> Fallible[ProgressiveReader] {
+  let _ = Descriptors.verifyDescriptor(descriptor, &node.trustRoot, nowMs)?
+  Readers.open(&descriptor.manifest, node.config.tenantId, &node.cache.store, options)
+}
+
+/**
+ * Pins every locally cached block of `descriptor` on `node` so eviction cannot reclaim it.
+ *
+ * @param node active PUDN node
+ * @param descriptor target descriptor
+ * @returns updated `PudnNode`
+ */
+
+@since("0.1.0")
+export fn pinObject(node: &PudnNode, descriptor: &PudnDescriptor) -> Fallible[PudnNode] {
+  var cache = node.cache
+
+  for b in descriptor.manifest.blocks {
+    cache = Caches.pin(&cache, node.config.tenantId, b.digestHex)?
+  }
+
+  Ok(PudnNode{..*node, cache: cache})
+}
+
+/**
+ * Inspects verified partial availability of `descriptor` on `node`.
+ *
+ * @param node active PUDN node
+ * @param descriptor target descriptor
+ * @returns `AvailabilityReport`
+ */
+
+@since("0.1.0")
+export fn inspectObject(node: &PudnNode, descriptor: &PudnDescriptor) -> AvailabilityReport {
+  SpanMap.availability(&descriptor.manifest, &node.cache.store, node.config.tenantId)
+}

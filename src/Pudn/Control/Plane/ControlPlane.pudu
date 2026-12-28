@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Control.Plane.ControlPlane — tenant registration, policy leases, quotas, and administrative audit log */
+@since("0.1.0")
+module Pudn.Control.Plane.ControlPlane
+
+import Pudn.Control.Lease.PolicyLease as Leases
+import Pudn.Control.Lease.PolicyLease {PolicyLease}
+import Pudn.Control.Tenant.Quota {ResourceBudget}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Threaded}
+import Pudn.Core.Types.Profile {OperatingProfile}
+import Pudn.Security.Policy.Engine {AuditEntry, PolicyContext, PolicyDecision, TenantPolicy}
+import Pudn.Security.Policy.Engine as PolicyEngine
+
+/** @Pudn.Control.Plane.ControlPlane.ControlPlaneState — multi-tenant governance, leases, quotas, and audit trail */
+@since("0.1.0")
+export type ControlPlaneState = {
+  profile: OperatingProfile,
+  policies: Map[Str, TenantPolicy],
+  budgets: Map[Str, ResourceBudget],
+  leases: Map[Str, PolicyLease],
+  auditLog: Array[AuditEntry]
+}
+
+/**
+ * Initializes an empty `ControlPlaneState` under `profile`.
+ *
+ * @param profile deployment operating profile
+ * @returns fresh `ControlPlaneState`
+ */
+
+@since("0.1.0")
+export fn create(profile: OperatingProfile) -> ControlPlaneState {
+  ControlPlaneState{profile: profile, policies: mapOf([]), budgets: mapOf([]), leases: mapOf([]), auditLog: []}
+}
+
+/**
+ * Registers a tenant with its governance policy, resource budget, and initial cached policy lease.
+ *
+ * @param plane control plane state
+ * @param policy tenant RBAC/ABAC policy
+ * @param budget tenant resource ceilings
+ * @param nowMs current timestamp in milliseconds
+ * @returns updated `ControlPlaneState`
+ */
+
+@since("0.1.0")
+export fn registerTenant(plane: &ControlPlaneState, policy: TenantPolicy, budget: ResourceBudget, nowMs: Int) -> ControlPlaneState {
+  let lease = Leases.issueLease(policy.tenantId, nowMs, Limits.DEFAULT_LEASE_TTL_MS, Limits.DEFAULT_LEASE_GRACE_MS)
+
+  ControlPlaneState {
+    ..*plane,
+    policies: plane.policies.insert(policy.tenantId, policy),
+    budgets: plane.budgets.insert(policy.tenantId, budget),
+    leases: plane.leases.insert(policy.tenantId, lease)
+  }
+}
+
+/**
+ * Simulates or records a control-plane outage on `tenantId`'s cached policy lease.
+ *
+ * @param plane control plane state
+ * @param tenantId target tenant identifier
+ * @returns updated `ControlPlaneState`
+ */
+
+@since("0.1.0")
+export fn markTenantOutage(plane: &ControlPlaneState, tenantId: Str) -> ControlPlaneState {
+  let Some(lease) = plane.leases.get(tenantId) else { return *plane }
+
+  ControlPlaneState{..*plane, leases: plane.leases.insert(tenantId, Leases.markOutage(&lease))}
+}
+
+/**
+ * Evaluates cached lease validity and RBAC/ABAC policy for `ctx`, recording the `AuditEntry`.
+ *
+ * @param plane control plane state
+ * @param ctx contextual access request
+ * @param isExistingTransfer whether continuing an active transfer
+ * @returns `(updatedControlPlaneState, PolicyDecision)`
+ */
+
+@since("0.1.0")
+export fn authorizeAccess(
+  plane: &ControlPlaneState,
+  ctx: &PolicyContext,
+  isExistingTransfer: Bool
+) -> Threaded[ControlPlaneState, PolicyDecision] {
+  let Some(policy) = plane.policies.get(ctx.tenantId) else {
+    return Error.fail(Error.TenantIsolation, "tenant is not registered in control plane")
+  }
+  let Some(lease) = plane.leases.get(ctx.tenantId) else {
+    return Error.fail(Error.Expired, "no active policy lease for tenant")
+  }
+  let _ = Leases.authorize(&lease, ctx.classification, isExistingTransfer, ctx.nowMs)?
+  let decision = PolicyEngine.evaluate(&policy, ctx)?
+  let nextPlane = ControlPlaneState{..*plane, auditLog: plane.auditLog.push(decision.audit)}
+
+  Ok((nextPlane, decision))
+}

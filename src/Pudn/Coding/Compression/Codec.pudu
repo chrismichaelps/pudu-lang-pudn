@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Coding.Compression.Codec — entropy-guided LZ block compression and decompression bomb protection */
+@since("0.1.0")
+module Pudn.Coding.Compression.Codec
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Coding.Constants.CodingLimits as CodingLimits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+
+/** @Pudn.Coding.Compression.Codec.CompressionKind — block-level compression strategy */
+@since("0.1.0")
+export type CompressionKind =
+  | NoCompression
+  | LzFast
+  | AutoAdaptive
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Coding.Compression.Codec.CompressionSpec — factory dispatch policy for a `CompressionKind` */
+@since("0.1.0")
+export type CompressionSpec = { name: Str, attemptLz: Bool, checkEntropy: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Coding.Compression.Codec.CompressedBlock — self-describing compressed or pass-through block envelope */
+@since("0.1.0")
+export type CompressedBlock = {
+  algorithm: CompressionKind,
+  compressed: Bool,
+  originalLength: Int,
+  entropyPermille: Int,
+  payload: Bytes
+}
+
+const COMPRESSION_SPECS: Map[CompressionKind, CompressionSpec] = mapOf([
+    (NoCompression, CompressionSpec{name: "none", attemptLz: false, checkEntropy: false}),
+    (LzFast, CompressionSpec{name: "lz-fast", attemptLz: true, checkEntropy: false}),
+    (AutoAdaptive, CompressionSpec{name: "auto-adaptive", attemptLz: true, checkEntropy: true})
+  ])
+
+const DEFAULT_COMPRESSION_SPEC: CompressionSpec = CompressionSpec{name: "none", attemptLz: false, checkEntropy: false}
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind block compression strategy
+ * @returns `CompressionSpec`
+ */
+
+@since("0.1.0")
+export fn compressionSpec(kind: CompressionKind) -> CompressionSpec {
+  Option.unwrapOr(COMPRESSION_SPECS.get(kind), DEFAULT_COMPRESSION_SPEC)
+}
+
+/**
+ * Compresses `data` under `kind` using native C11 entropy probing and bounded LZ77 compression.
+ * Under `AutoAdaptive`, high-entropy or incompressible payloads pass through uncompressed.
+ *
+ * @param kind compression strategy
+ * @param data raw block bytes
+ * @returns `CompressedBlock`
+ */
+
+@since("0.1.0")
+export fn compressBlock(kind: CompressionKind, data: &Bytes) -> Fallible[CompressedBlock] {
+  let spec = compressionSpec(kind)
+  let rawLen = Bytes.length(data)
+
+  if !spec.attemptLz || rawLen == 0 {
+    return Ok(CompressedBlock{algorithm: kind, compressed: false, originalLength: rawLen, entropyPermille: 0, payload: *data})
+  }
+
+  let entropy = Accel.compressibilityScore(data)
+
+  if spec.checkEntropy && entropy >= CodingLimits.AUTO_COMPRESS_MAX_ENTROPY {
+    return Ok(CompressedBlock{algorithm: kind, compressed: false, originalLength: rawLen, entropyPermille: entropy, payload: *data})
+  }
+
+  let comp = Accel.lzCompress(data)?
+
+  if spec.checkEntropy && Bytes.length(&comp) >= rawLen {
+    return Ok(CompressedBlock{algorithm: kind, compressed: false, originalLength: rawLen, entropyPermille: entropy, payload: *data})
+  }
+
+  Ok(CompressedBlock{algorithm: kind, compressed: true, originalLength: rawLen, entropyPermille: entropy, payload: comp})
+}
+
+/**
+ * Decompresses `block` while strictly enforcing `maxOutputBytes` to prevent decompression bombs.
+ *
+ * @param block compressed or pass-through block envelope
+ * @param maxOutputBytes maximum permitted output size in bytes
+ * @returns verified original bytes, or `ResourceExhausted` if bomb limit is exceeded
+ */
+
+@since("0.1.0")
+export fn decompressBlock(block: &CompressedBlock, maxOutputBytes: Int) -> Fallible[Bytes] {
+  if maxOutputBytes < 0 || block.originalLength > maxOutputBytes {
+    return Error.fail(Error.ResourceExhausted, "block uncompressed length exceeds maxOutputBytes bomb limit")
+  }
+
+  if !block.compressed {
+    if Bytes.length(&block.payload) > maxOutputBytes {
+      return Error.fail(Error.ResourceExhausted, "uncompressed payload exceeds maxOutputBytes limit")
+    }
+
+    return Ok(block.payload)
+  }
+
+  Accel.lzDecompress(&block.payload, maxOutputBytes)
+}

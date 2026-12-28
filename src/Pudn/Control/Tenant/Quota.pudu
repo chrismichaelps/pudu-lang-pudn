@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Control.Tenant.Quota — bounded memory, disk, connection, and bandwidth governance */
+@since("0.1.0")
+module Pudn.Control.Tenant.Quota
+
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Control.Constants.ControlLimits as CtrlLimits
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+
+/** @Pudn.Control.Tenant.Quota.ResourceBudget — configured ceilings on node and tenant resource consumption */
+@since("0.1.0")
+export type ResourceBudget = {
+  maxConnections: Int,
+  maxInFlightRequests: Int,
+  maxMemoryBytes: Int,
+  maxDiskBytes: Int,
+  maxBandwidthBps: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Control.Tenant.Quota.ResourceUsage — instantaneous observed resource utilization */
+@since("0.1.0")
+export type ResourceUsage = {
+  activeConnections: Int,
+  inFlightRequests: Int,
+  memoryBytes: Int,
+  diskBytes: Int,
+  bandwidthBps: Int
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Returns a conservative bounded default `ResourceBudget`.
+ *
+ * @returns default `ResourceBudget`
+ */
+
+@since("0.1.0")
+export fn defaultBudget() -> ResourceBudget {
+  ResourceBudget {
+    maxConnections: CtrlLimits.DEFAULT_MAX_CONNECTIONS,
+    maxInFlightRequests: Limits.MAX_CONCURRENT_REQUESTS,
+    maxMemoryBytes: CtrlLimits.DEFAULT_MAX_MEMORY_BYTES,
+    maxDiskBytes: CtrlLimits.DEFAULT_MAX_DISK_BYTES,
+    maxBandwidthBps: CtrlLimits.DEFAULT_MAX_BANDWIDTH_BPS
+  }
+}
+
+/**
+ * Checks whether `usage` lies within every configured ceiling of `budget`.
+ *
+ * @param budget configured ceilings
+ * @param usage observed utilization
+ * @returns `Ok(true)` if within bounds, else `Err(ResourceExhausted)`
+ */
+
+@since("0.1.0")
+export fn checkUsage(budget: &ResourceBudget, usage: &ResourceUsage) -> Fallible[Bool] {
+  if usage.activeConnections > budget.maxConnections {
+    return Error.fail(Error.ResourceExhausted, "activeConnections exceeds maxConnections budget")
+  }
+
+  if usage.inFlightRequests > budget.maxInFlightRequests {
+    return Error.fail(Error.ResourceExhausted, "inFlightRequests exceeds maxInFlightRequests budget")
+  }
+
+  if usage.memoryBytes > budget.maxMemoryBytes {
+    return Error.fail(Error.ResourceExhausted, "memoryBytes exceeds maxMemoryBytes budget")
+  }
+
+  if usage.diskBytes > budget.maxDiskBytes {
+    return Error.fail(Error.ResourceExhausted, "diskBytes exceeds maxDiskBytes budget")
+  }
+
+  if usage.bandwidthBps > budget.maxBandwidthBps {
+    return Error.fail(Error.ResourceExhausted, "bandwidthBps exceeds maxBandwidthBps budget")
+  }
+
+  Ok(true)
+}

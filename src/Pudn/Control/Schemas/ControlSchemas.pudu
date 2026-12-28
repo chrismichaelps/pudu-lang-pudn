@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Control.Schemas.ControlSchemas — fluent validation schemas for resource budgets */
+@since("0.1.0")
+module Pudn.Control.Schemas.ControlSchemas
+
+import Pudn.Control.Constants.ControlLimits as CtrlLimits
+import Pudn.Control.Tenant.Quota {ResourceBudget}
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `ResourceBudget`. */
+@since("0.1.0")
+export fn budgetSchema() -> Validator.Validator[ResourceBudget] {
+  Rules.schema([
+      Rules.check("maxConnections", |b: ResourceBudget| b.maxConnections, Predicates.isPositive, CtrlLimits.CODE_BAD_BUDGET, "maxConnections must be positive."),
+      Rules.check("maxInFlightRequests", |b: ResourceBudget| b.maxInFlightRequests, Predicates.isPositive, CtrlLimits.CODE_BAD_BUDGET, "maxInFlightRequests must be positive."),
+      Rules.check("maxMemoryBytes", |b: ResourceBudget| b.maxMemoryBytes, Predicates.isPositive, CtrlLimits.CODE_BAD_BUDGET, "maxMemoryBytes must be positive."),
+      Rules.check("maxDiskBytes", |b: ResourceBudget| b.maxDiskBytes, Predicates.isPositive, CtrlLimits.CODE_BAD_BUDGET, "maxDiskBytes must be positive."),
+      Rules.check("maxBandwidthBps", |b: ResourceBudget| b.maxBandwidthBps, Predicates.isPositive, CtrlLimits.CODE_BAD_BUDGET, "maxBandwidthBps must be positive.")
+    ])
+}
+
+/** Enforces `budgetSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceBudget(budget: &ResourceBudget) -> Fallible[ResourceBudget] { Rules.enforce(&budgetSchema(), *budget) }

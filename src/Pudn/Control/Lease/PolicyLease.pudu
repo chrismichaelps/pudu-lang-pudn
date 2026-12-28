@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Control.Lease.PolicyLease — cached authorization leases and fail-closed outage governance */
+@since("0.1.0")
+module Pudn.Control.Lease.PolicyLease
+
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Types.Profile {DataClassification}
+import Pudn.Core.Types.Profile as Profiles
+
+/** @Pudn.Control.Lease.PolicyLease.PolicyLease — cached control-plane authorization lease for data-plane continuity */
+@since("0.1.0")
+export type PolicyLease = {
+  tenantId: Str,
+  issuedAtMs: Int,
+  expiresAtMs: Int,
+  graceUntilMs: Int,
+  controlPlaneHealthy: Bool
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Issues a healthy `PolicyLease` valid for `ttlMs` with an explicit degraded grace window `graceMs`.
+ *
+ * @param tenantId owning tenant identifier
+ * @param nowMs issuance timestamp in milliseconds
+ * @param ttlMs primary lease validity duration
+ * @param graceMs degraded grace period after primary expiry for existing non-sensitive transfers
+ * @returns `PolicyLease`
+ */
+
+@since("0.1.0")
+export fn issueLease(tenantId: Str, nowMs: Int, ttlMs: Int, graceMs: Int) -> PolicyLease {
+  PolicyLease {
+    tenantId: tenantId,
+    issuedAtMs: nowMs,
+    expiresAtMs: nowMs + ttlMs,
+    graceUntilMs: nowMs + ttlMs + graceMs,
+    controlPlaneHealthy: true
+  }
+}
+
+/**
+ * Marks `lease` as operating under a control-plane outage.
+ *
+ * @param lease current lease
+ * @returns degraded `PolicyLease`
+ */
+
+@since("0.1.0")
+export fn markOutage(lease: &PolicyLease) -> PolicyLease { PolicyLease{..*lease, controlPlaneHealthy: false} }
+
+/**
+ * Evaluates whether a data-plane operation may proceed under `lease`:
+ * - Active lease (`nowMs < expiresAtMs`): allowed.
+ * - Control-plane outage + existing non-sensitive transfer within `graceUntilMs`: allowed gracefully.
+ * - Sensitive (`Confidential`/`Restricted`) new access during outage or expired lease: fails closed.
+ *
+ * @param lease cached policy lease
+ * @param classification data sensitivity tier
+ * @param isExistingTransfer whether continuing an already-authorized transfer
+ * @param nowMs current timestamp in milliseconds
+ * @returns `Ok(true)` if authorized, else `Err(PolicyDenied)` or `Err(Expired)`
+ */
+
+@since("0.1.0")
+export fn authorize(
+  lease: &PolicyLease,
+  classification: DataClassification,
+  isExistingTransfer: Bool,
+  nowMs: Int
+) -> Fallible[Bool] {
+  let clsSpec = Profiles.classificationSpec(classification)
+
+  if !lease.controlPlaneHealthy && !isExistingTransfer && clsSpec.failClosed {
+    return Error.fail(Error.PolicyDenied, "control plane unavailable; failing closed for new sensitive access")
+  }
+
+  if nowMs < lease.expiresAtMs { return Ok(true) }
+
+  if !lease.controlPlaneHealthy && isExistingTransfer && !clsSpec.failClosed && nowMs < lease.graceUntilMs {
+    return Ok(true)
+  }
+
+  Error.fail(Error.Expired, "policy lease expired for tenant " + lease.tenantId)
+}

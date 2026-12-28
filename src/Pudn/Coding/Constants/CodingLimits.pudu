@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Coding.Constants.CodingLimits — parity stripe bounds and coding validation codes */
+@since("0.1.0")
+module Pudn.Coding.Constants.CodingLimits
+
+/// Minimum number of data blocks in a systematic XOR parity stripe.
+@since("0.1.0")
+export const MIN_STRIPE_BLOCKS: Int = 2
+
+/// Maximum number of data blocks in a systematic parity or Reed-Solomon stripe.
+@since("0.1.0")
+export const MAX_STRIPE_BLOCKS: Int = 64
+
+/// Maximum number of Reed-Solomon parity shards in a single stripe.
+@since("0.1.0")
+export const MAX_PARITY_SHARDS: Int = 32
+
+/// Maximum Shannon entropy permille (`0..1000`) for attempting automatic LZ block compression.
+@since("0.1.0")
+export const AUTO_COMPRESS_MAX_ENTROPY: Int = 850
+
+/// Validation code: stripe block count out of allowed range.
+@since("0.1.0")
+export const CODE_BAD_STRIPE: Str = "PUDN9801"

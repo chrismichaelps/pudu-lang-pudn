@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Coding.Erasure.Parity — C11-accelerated XOR parity encoding and verified single-block erasure recovery */
+@since("0.1.0")
+module Pudn.Coding.Erasure.Parity
+
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Verify.Verifier as Verifier
+import Pudn.Coding.Constants.CodingLimits as CodingLimits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+
+/** @Pudn.Coding.Erasure.Parity.CodingOptions — optional erasure coding configuration */
+@since("0.1.0")
+export type CodingOptions = { stripeSize: Int, enabled: Bool } derives Show, Ord, Encode, Decode
+
+/**
+ * Computes one systematic XOR parity block over `blocks` using C11 64-bit word-wide XOR acceleration.
+ *
+ * @param blocks equal-length data blocks in one stripe (count in `[2, 64]`)
+ * @returns XOR parity block bytes
+ */
+
+@since("0.1.0")
+export fn encodeParity(blocks: &Array[Bytes]) -> Fallible[Bytes] {
+  let count = blocks.length()
+
+  if count < CodingLimits.MIN_STRIPE_BLOCKS || count > CodingLimits.MAX_STRIPE_BLOCKS {
+    return Error.fail(Error.InvalidArgument, "parity stripe requires between 2 and 64 blocks")
+  }
+
+  var acc = blocks[0]
+
+  for i in 1..count { acc = Accel.xorParity(&acc, &blocks[i])? }
+
+  Ok(acc)
+}
+
+/**
+ * Recovers a single missing block from `presentBlocks` + `parityBlock` and verifies its digest against
+ * `expectedDigestHex` before exposing the reconstructed bytes.
+ *
+ * @param presentBlocks remaining `k - 1` equal-length data blocks
+ * @param parityBlock stripe XOR parity block
+ * @param expectedDigestHex expected 64-character block digest of the missing block
+ * @returns verified reconstructed block bytes, or `Err(IntegrityFailure)` if unrecoverable
+ */
+
+@since("0.1.0")
+export fn recoverBlock(presentBlocks: &Array[Bytes], parityBlock: &Bytes, expectedDigestHex: Str) -> Fallible[Bytes] {
+  if presentBlocks.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "recovery requires at least one present block")
+  }
+
+  var recovered = *parityBlock
+
+  for blk in *presentBlocks { recovered = Accel.xorParity(&recovered, &blk)? }
+
+  let _ = Verifier.verifyBlock(expectedDigestHex, &recovered)?
+  Ok(recovered)
+}
+
+/**
+ * Generates `parityCount` systematic Cauchy Reed-Solomon parity shards over `dataBlocks` using
+ * native C11 GF(2^8) SIMD acceleration, enabling simultaneous recovery of up to `parityCount` lost blocks.
+ *
+ * @param dataBlocks ordered equal-length data blocks (count in `[2, 64]`)
+ * @param parityCount number of parity blocks to generate in `[1, 32]`
+ * @returns array of `parityCount` parity blocks
+ */
+
+@since("0.1.0")
+export fn encodeReedSolomon(dataBlocks: &Array[Bytes], parityCount: Int) -> Fallible[Array[Bytes]] {
+  let count = dataBlocks.length()
+
+  if count < CodingLimits.MIN_STRIPE_BLOCKS || count > CodingLimits.MAX_STRIPE_BLOCKS || parityCount < 1 || parityCount > CodingLimits.MAX_PARITY_SHARDS {
+    return Error.fail(Error.InvalidArgument, "Reed-Solomon stripe requires dataBlocks in [2, 64] and parityCount in [1, 32]")
+  }
+
+  Accel.rsEncodeParity(dataBlocks, parityCount)
+}
+
+/**
+ * Reconstructs all original data blocks from any `k` surviving data or parity shards via native C11
+ * Cauchy Reed-Solomon, verifying every reconstructed block against `expectedDataDigests` before returning.
+ *
+ * @param survivingBlocks `k` equal-length surviving data/parity blocks
+ * @param survivingIndices stripe indices in `[0, k + parityCount)` matching `survivingBlocks`
+ * @param expectedDataDigests canonical 64-character block digests for the `k` original data blocks
+ * @param parityCount number of parity shards in the stripe
+ * @returns verified array of all `k` reconstructed data blocks
+ */
+
+@since("0.1.0")
+export fn recoverReedSolomon(
+  survivingBlocks: &Array[Bytes],
+  survivingIndices: &Array[Int],
+  expectedDataDigests: &Array[Str],
+  parityCount: Int
+) -> Fallible[Array[Bytes]] {
+  let k = expectedDataDigests.length()
+
+  if k < CodingLimits.MIN_STRIPE_BLOCKS || k > CodingLimits.MAX_STRIPE_BLOCKS || parityCount < 1 || parityCount > CodingLimits.MAX_PARITY_SHARDS || survivingBlocks.length() != k || survivingIndices.length() != k {
+    return Error.fail(Error.InvalidArgument, "Reed-Solomon recovery requires valid k, parityCount, surviving blocks, indices, and digests")
+  }
+
+  let recovered = Accel.rsReconstruct(survivingBlocks, survivingIndices, k, parityCount)?
+
+  for i in 0..k {
+    let _ = Verifier.verifyBlock(expectedDataDigests[i], &recovered[i])?
+  }
+
+  Ok(recovered)
+}

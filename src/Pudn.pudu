@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn — top-level public facade for the Pudu Data Network (PUDN) substrate */
+@since("0.1.0")
+module Pudn
+
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+import Pudn.Native.Bridge.Accel {AccelInfo}
+import Pudn.Node.Runtime {NodeConfig, PudnNode, ShareLink}
+import Pudn.Node.Runtime as Runtime
+import Pudn.Object.PudnFile.Descriptor as Descriptors
+import Pudn.Object.PudnFile.Descriptor {PudnDescriptor}
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+
+/// Current semantic version of the PUDN reference runtime.
+@since("0.1.0")
+export const VERSION: Str = "0.1.0"
+
+/// Returns live availability and ABI metadata of the C11 native accelerator.
+@since("0.1.0")
+export fn accelInfo() -> AccelInfo { Accel.info() }
+
+/// Builds a default `ManagedHybrid` node configuration.
+@since("0.1.0")
+export fn defaultConfig(peerId: Str, tenantId: Str, seedHex: Str) -> NodeConfig {
+  Runtime.defaultConfig(peerId, tenantId, seedHex)
+}
+
+/// Starts a PUDN node with `config` and initial `trustedKeys`.
+@since("0.1.0")
+export fn start(config: NodeConfig, trustedKeys: Array[Str], nowMs: Int) -> Fallible[PudnNode] {
+  Runtime.start(config, trustedKeys, nowMs)
+}
+
+/// Persists a verified `.pudn` descriptor to `path` (requiring the `.pudn` extension).
+@since("0.1.0")
+export fn writePudnFile(path: Str, descriptor: &PudnDescriptor) -> Fallible[()] {
+  Descriptors.writeFile(path, descriptor)
+}
+
+/// Loads and cryptographically verifies a `.pudn` descriptor from `path`.
+@since("0.1.0")
+export fn readPudnFile(path: Str, root: &TrustRoot, nowMs: Int) -> Fallible[PudnDescriptor] {
+  Descriptors.readFile(path, root, nowMs)
+}
+
+/// Creates a cryptographically-bound `pudn://` share link for `descriptor`.
+@since("0.1.0")
+export fn shareLink(descriptor: &PudnDescriptor) -> Str { Runtime.createShareLink(descriptor) }
+
+/// Parses and validates a `pudn://` share link.
+@since("0.1.0")
+export fn parseShareLink(uri: Str) -> Fallible[ShareLink] { Runtime.parseShareLink(uri) }

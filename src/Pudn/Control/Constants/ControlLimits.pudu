@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Control.Constants.ControlLimits — default resource budgets and control validation codes */
+@since("0.1.0")
+module Pudn.Control.Constants.ControlLimits
+
+/// Default maximum concurrent peer connections per node.
+@since("0.1.0")
+export const DEFAULT_MAX_CONNECTIONS: Int = 128
+
+/// Default maximum in-memory buffer budget in bytes (256 MiB).
+@since("0.1.0")
+export const DEFAULT_MAX_MEMORY_BYTES: Int = 268435456
+
+/// Default maximum disk storage budget in bytes (10 GiB).
+@since("0.1.0")
+export const DEFAULT_MAX_DISK_BYTES: Int = 10737418240
+
+/// Default maximum background bandwidth budget in bits per second (100 Mbps).
+@since("0.1.0")
+export const DEFAULT_MAX_BANDWIDTH_BPS: Int = 100000000
+
+/// Validation code: resource budget parameter must be strictly positive.
+@since("0.1.0")
+export const CODE_BAD_BUDGET: Str = "PUDN9501"

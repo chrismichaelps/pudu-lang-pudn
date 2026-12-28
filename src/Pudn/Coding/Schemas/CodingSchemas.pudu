@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Coding.Schemas.CodingSchemas — fluent validation schemas for erasure coding options */
+@since("0.1.0")
+module Pudn.Coding.Schemas.CodingSchemas
+
+import Pudn.Coding.Constants.CodingLimits as CodingLimits
+import Pudn.Coding.Erasure.Parity {CodingOptions}
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `CodingOptions`. */
+@since("0.1.0")
+export fn codingOptionsSchema() -> Validator.Validator[CodingOptions] {
+  Rules.schema([
+      Rules.check("stripeSize", |o: CodingOptions| o.stripeSize, |n: Int| Predicates.isWithin(n, CodingLimits.MIN_STRIPE_BLOCKS, CodingLimits.MAX_STRIPE_BLOCKS), CodingLimits.CODE_BAD_STRIPE, "stripeSize must be in [2, 64].")
+    ])
+}
+
+/** Enforces `codingOptionsSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceCodingOptions(options: &CodingOptions) -> Fallible[CodingOptions] {
+  Rules.enforce(&codingOptionsSchema(), *options)
+}
