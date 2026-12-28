@@ -1,0 +1,205 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Copyright (C) 2026 Chris M. Perez Santiago
+ *
+ * PUDN session engine: shares, downloads, streams, and seeds any number of
+ * objects from one process, one peer port, and one local HTTP gateway.
+ */
+#ifndef PUDN_SDK_H
+#define PUDN_SDK_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PUDN_SDK_VERSION "0.1.0"
+#define PUDN_SDK_ABI_VERSION 2
+#define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
+#define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
+#define PUDN_SDK_MAX_OBJECTS 512u
+#define PUDN_SDK_DEFAULT_PEER_PORT 47700u
+#define PUDN_SDK_DEFAULT_GATEWAY_PORT 47780u
+#define PUDN_SDK_DEFAULT_RELAY_PORT 47790u
+
+/* Error codes match libpudn_player and extend it */
+#define PUDN_SDK_OK 0
+#define PUDN_SDK_ERR_ARG (-1)
+#define PUDN_SDK_ERR_IO (-2)
+#define PUDN_SDK_ERR_INTEGRITY (-3)
+#define PUDN_SDK_ERR_NET (-4)
+#define PUDN_SDK_ERR_OOM (-5)
+#define PUDN_SDK_ERR_CANCELLED (-6)
+#define PUDN_SDK_ERR_NOT_FOUND (-7)
+#define PUDN_SDK_ERR_BUSY (-8)     /* Another process owns the state folder */
+#define PUDN_SDK_ERR_LIMIT (-9)
+
+typedef enum {
+  PUDN_STATE_QUEUED = 0,
+  PUDN_STATE_HASHING = 1,
+  PUDN_STATE_RESOLVING = 2,   /* Looking for a peer that has the descriptor */
+  PUDN_STATE_DOWNLOADING = 3,
+  PUDN_STATE_VERIFYING = 4,
+  PUDN_STATE_SEEDING = 5,
+  PUDN_STATE_PAUSED = 6,
+  PUDN_STATE_ERROR = 7,
+  PUDN_STATE_PARTIAL = 8      /* Every selected file is complete, others are not */
+} pudn_object_state;
+
+typedef struct pudn_session pudn_session;
+
+typedef struct {
+  const char *state_dir;     /* Required; created with mode 0700 */
+  const char *download_dir;  /* Required; default folder for new downloads */
+  uint16_t peer_port;        /* 0 picks a free port */
+  uint16_t gateway_port;     /* 0 picks a free port */
+  int32_t no_discovery;      /* 1 announces nothing: no LAN multicast, directory, or router */
+  int32_t local_only;        /* 1 accepts peers from this machine only */
+  const char *advertise;     /* host:port to put in links, or NULL */
+  const char *relay;         /* host:port of a relay to be reachable through, or NULL */
+  uint64_t download_limit;   /* Bytes per second, 0 for unlimited */
+  uint64_t upload_limit;
+  const char *directory;     /* Entry points as host:port, separated by commas, or NULL */
+} pudn_session_options;
+
+typedef struct {
+  const char *name;          /* Overrides the published name */
+  uint32_t block_size;       /* 0 chooses automatically */
+  int32_t sign;              /* 1 signs with this session's publisher key */
+  const char *download_dir;  /* NULL uses the session default */
+  int32_t paused;
+} pudn_add_options;
+
+typedef struct {
+  char id[PUDN_SDK_ID_BYTES];
+  int32_t state;
+  int32_t is_signed;
+  char object_id[160];
+  char name[256];
+  char error[160];
+  char publisher_key[65];
+  uint64_t total_bytes;
+  uint64_t done_bytes;
+  uint32_t block_count;
+  uint32_t done_blocks;
+  uint32_t file_count;
+  uint32_t peers_known;
+  uint32_t peers_active;
+  uint64_t down_rate;        /* Bytes per second */
+  uint64_t up_rate;
+  uint64_t uploaded_bytes;
+} pudn_object_info;
+
+typedef struct {
+  int32_t directory_on;
+  uint32_t directory_nodes;  /* Nodes that answered lately */
+  int32_t router_open;       /* The router passes a port through to this session */
+  char address[96];          /* Where people outside reach it, empty when unknown */
+} pudn_network_info;
+
+int32_t pudn_sdk_abi_version(void);
+const char *pudn_sdk_error_text(int32_t code);
+const char *pudn_state_name(int32_t state);
+
+int32_t pudn_session_open(const pudn_session_options *options, pudn_session **out);
+void pudn_session_close(pudn_session *session);
+uint16_t pudn_session_peer_port(const pudn_session *session);
+uint16_t pudn_session_gateway_port(const pudn_session *session);
+const char *pudn_session_token(const pudn_session *session);
+
+/* Each add returns at once; the work continues in the background */
+int32_t pudn_session_add_path(pudn_session *session, const char *path, const pudn_add_options *options, char out_id[PUDN_SDK_ID_BYTES]);
+int32_t pudn_session_add_link(pudn_session *session, const char *link, const pudn_add_options *options, char out_id[PUDN_SDK_ID_BYTES]);
+int32_t pudn_session_add_descriptor(pudn_session *session, const char *json, size_t len, const pudn_add_options *options, char out_id[PUDN_SDK_ID_BYTES]);
+
+int32_t pudn_session_pause(pudn_session *session, const char *id);
+int32_t pudn_session_resume(pudn_session *session, const char *id);
+int32_t pudn_session_remove(pudn_session *session, const char *id, int32_t delete_data);
+/* Limits below 32768 bytes per second are raised to it; 0 removes the limit */
+void pudn_session_set_limits(pudn_session *session, uint64_t download, uint64_t upload);
+/* Download only these file indexes; count 0 selects everything */
+int32_t pudn_session_select(pudn_session *session, const char *id, const uint32_t *files, uint32_t count);
+int32_t pudn_session_add_peer(pudn_session *session, const char *id, const char *endpoint);
+
+int32_t pudn_session_list(pudn_session *session, pudn_object_info *out, uint32_t cap, uint32_t *count);
+int32_t pudn_session_info(pudn_session *session, const char *id, pudn_object_info *out);
+int32_t pudn_session_network(pudn_session *session, pudn_network_info *out);
+
+/* Copies verified bytes, fetching missing blocks first; blocks until ready */
+int32_t pudn_session_read(pudn_session *session, const char *id, uint64_t offset, size_t len, uint8_t *out);
+
+/* Strings below are allocated; release them with pudn_sdk_free() */
+int32_t pudn_session_share_link(pudn_session *session, const char *id, char **out);
+int32_t pudn_session_descriptor(pudn_session *session, const char *id, char **out);
+int32_t pudn_session_stream_url(pudn_session *session, const char *id, const char *file, char **out);
+int32_t pudn_session_path(pudn_session *session, const char *id, char **out);
+int32_t pudn_session_status_json(pudn_session *session, char **out);
+int32_t pudn_session_objects_json(pudn_session *session, char **out);
+int32_t pudn_session_files_json(pudn_session *session, const char *id, char **out);
+int32_t pudn_session_object_json(pudn_session *session, const char *id, char **out);
+void pudn_sdk_free(void *memory);
+
+/* Set by an authorized shutdown request on the gateway */
+int32_t pudn_session_stop_requested(const pudn_session *session);
+
+/* Who a session or a relay deals with */
+typedef enum {
+  PUDN_REACH_OPEN = 0,          /* Any peer, and lets peers find it */
+  PUDN_REACH_QUIET = 1,         /* Any peer, without announcing */
+  PUDN_REACH_THIS_MACHINE = 2   /* Peers on this machine only */
+} pudn_reach;
+
+/*
+ * Relay: lets two peers behind NAT meet; it only sees encrypted frames. Unless
+ * quiet it is also an entry point of the directory, on the same port over UDP.
+ * directory lists other entry points, as in pudn_session_options.
+ */
+typedef struct pudn_relay pudn_relay;
+int32_t pudn_relay_open(uint16_t port, pudn_reach reach, const char *directory, pudn_relay **out);
+uint16_t pudn_relay_port(const pudn_relay *relay);
+void pudn_relay_close(pudn_relay *relay);
+
+/*
+ * Flat forms, for callers that can pass only scalars, text, and handles.
+ * An empty text means not given.
+ */
+typedef enum {
+  PUDN_SOURCE_PATH = 0,
+  PUDN_SOURCE_LINK = 1,
+  PUDN_SOURCE_DESCRIPTOR = 2
+} pudn_source;
+
+int32_t pudn_session_open_flat(
+  const char *state_dir,
+  const char *download_dir,
+  int32_t peer_port,
+  int32_t gateway_port,
+  int32_t reach,
+  const char *advertise,
+  const char *relay,
+  const char *directory,
+  pudn_session **out
+);
+/* The id is allocated; release it with pudn_sdk_free() */
+int32_t pudn_session_add_flat(
+  pudn_session *session,
+  int32_t source,
+  const char *value,
+  const char *name,
+  int64_t block_size,
+  int32_t sign,
+  const char *download_dir,
+  int32_t paused,
+  char **out_id
+);
+int32_t pudn_relay_open_flat(int32_t port, int32_t reach, const char *directory, pudn_relay **out);
+/* Reads allocated text without taking it over */
+const char *pudn_sdk_text(const char *memory);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PUDN_SDK_H */

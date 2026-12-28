@@ -1,0 +1,882 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Copyright (C) 2026 Chris M. Perez Santiago
+ *
+ * Runs whole sessions against each other over loopback and checks what a user
+ * would notice: right bytes, right places, and nothing leaked or lost.
+ */
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+#include "engine.h"
+
+#define WAIT_MS 60000u
+#define BIG_BYTES 6000000u
+#define SMALL_BYTES 700000u
+
+static char g_root[512];
+static int g_checks = 0;
+
+#define CHECK(cond) do { ++g_checks; if (!(cond)) { \
+  fprintf(stderr, "FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond); exit(1); } } while (0)
+
+static char *at(const char *leaf) {
+  char *path = sdk_join(g_root, leaf);
+  CHECK(path != NULL);
+  return path;
+}
+
+static void write_random(const char *leaf, size_t len, unsigned seed) {
+  char *path = at(leaf);
+  FILE *fp = fopen(path, "wb");
+  CHECK(fp != NULL);
+  for (size_t i = 0u; i < len; ++i) {
+    seed = seed * 1664525u + 1013904223u;
+    fputc((int)(seed >> 24), fp);
+  }
+  CHECK(fclose(fp) == 0);
+  free(path);
+}
+
+static int same_file(const char *a, const char *b) {
+  FILE *fa = fopen(a, "rb");
+  FILE *fb = fopen(b, "rb");
+  int same = fa != NULL && fb != NULL;
+  int ca = 0;
+  while (same && ca != EOF) {
+    ca = fgetc(fa);
+    same = ca == fgetc(fb);
+  }
+  if (fa != NULL) { fclose(fa); }
+  if (fb != NULL) { fclose(fb); }
+  return same;
+}
+
+static pudn_session *start(const char *name, uint64_t up, const char *relay) {
+  char state[64], downloads[64];
+  snprintf(state, sizeof(state), "%s-state", name);
+  snprintf(downloads, sizeof(downloads), "%s-downloads", name);
+  char *state_path = at(state);
+  char *download_path = at(downloads);
+  pudn_session *s = NULL;
+  pudn_session_options options = { state_path, download_path, 0u, 0u, 1, 1, NULL, relay, 0u, up, NULL };
+  CHECK(pudn_session_open(&options, &s) == PUDN_SDK_OK);
+  pudn_session *second = NULL;
+  CHECK(pudn_session_open(&options, &second) == PUDN_SDK_ERR_BUSY);
+  free(state_path);
+  free(download_path);
+  return s;
+}
+
+static pudn_object_info info_of(pudn_session *s, const char *id) {
+  pudn_object_info info;
+  CHECK(pudn_session_info(s, id, &info) == PUDN_SDK_OK);
+  return info;
+}
+
+static pudn_object_info wait_state(pudn_session *s, const char *id, int32_t state) {
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  pudn_object_info info = info_of(s, id);
+  while (info.state != state && sdk_now_ms() < deadline) {
+    usleep(20000);
+    info = info_of(s, id);
+  }
+  if (info.state != state) {
+    fprintf(stderr, "stuck in %s (%s), wanted %s\n", pudn_state_name(info.state), info.error, pudn_state_name(state));
+  }
+  CHECK(info.state == state);
+  return info;
+}
+
+static char *share(pudn_session *s, const char *leaf, char id[PUDN_SDK_ID_BYTES]) {
+  char *path = at(leaf);
+  char *link = NULL;
+  pudn_add_options options = { NULL, 65536u, 0, NULL, 0 };
+  CHECK(pudn_session_add_path(s, path, &options, id) == PUDN_SDK_OK);
+  (void)wait_state(s, id, PUDN_STATE_SEEDING);
+  CHECK(pudn_session_share_link(s, id, &link) == PUDN_SDK_OK);
+  free(path);
+  return link;
+}
+
+static void expect_same(pudn_session *s, const char *id, const char *source, const char *tail) {
+  char *path = NULL;
+  CHECK(pudn_session_path(s, id, &path) == PUDN_SDK_OK);
+  char *got = tail[0] != '\0' ? sdk_join(path, tail) : sdk_strdup(path);
+  char *want = at(source);
+  CHECK(same_file(got, want));
+  free(got);
+  free(want);
+  free(path);
+}
+
+/* One raw gateway request; returns the status and the body length received */
+static int http(pudn_session *s, const char *method, const char *path, const char *headers, const char *body, char *out, size_t cap) {
+  char head[4096];
+  size_t got = 0u;
+  int status = 0;
+  int fd = pudn_net_connect(PUDN_PLAYER_LOOPBACK_HOST, pudn_session_gateway_port(s), 2000);
+  CHECK(fd >= 0);
+  int len = snprintf(head, sizeof(head), "%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %zu\r\n%s\r\n%s", method, path, strlen(body), headers, body);
+  CHECK(pudn_net_send_all(fd, head, (size_t)len) == PUDN_PLAYER_OK);
+  ssize_t n = 0;
+  while (got + 1u < cap && (n = recv(fd, out + got, cap - 1u - got, 0)) > 0) {
+    got += (size_t)n;
+  }
+  out[got] = '\0';
+  close(fd);
+  (void)sscanf(out, "HTTP/1.1 %d", &status);
+  return status;
+}
+
+static void test_transfer_and_restart(void) {
+  char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES], again[PUDN_SDK_ID_BYTES];
+  pudn_session *a = start("a", 1500000u, NULL);
+  char *link = share(a, "folder", seed_id);
+  pudn_session *b = start("b", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  CHECK(pudn_session_add_link(b, link, NULL, again) == PUDN_SDK_OK && strcmp(id, again) == 0);
+  while (info_of(b, id).done_blocks < 10u) {
+    usleep(10000);
+  }
+  CHECK(pudn_session_pause(b, id) == PUDN_SDK_OK);
+  uint32_t before = wait_state(b, id, PUDN_STATE_PAUSED).done_blocks;
+  usleep(500000);
+  CHECK(info_of(b, id).done_blocks == before);
+  CHECK(before < info_of(b, id).block_count);
+  pudn_session_close(b);
+  b = start("b", 0u, NULL);
+  pudn_object_info info = info_of(b, id);
+  CHECK(info.state == PUDN_STATE_PAUSED && info.done_blocks == before);
+  pudn_session_set_limits(a, 0u, 0u);
+  CHECK(pudn_session_resume(b, id) == PUDN_SDK_OK);
+  info = wait_state(b, id, PUDN_STATE_SEEDING);
+  CHECK(info.done_bytes == info.total_bytes);
+  expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
+  expect_same(b, id, "folder/small.mp4", "small.mp4");
+  /* The second copy never replaces the first, and removal spares shared files */
+  CHECK(pudn_session_remove(b, id, 0) == PUDN_SDK_OK);
+  CHECK(pudn_session_info(b, id, &info) == PUDN_SDK_ERR_NOT_FOUND);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  char *path = NULL;
+  CHECK(pudn_session_path(b, id, &path) == PUDN_SDK_OK && strstr(path, "folder (2)") != NULL);
+  CHECK(pudn_session_remove(b, id, 1) == PUDN_SDK_OK && access(path, F_OK) != 0);
+  free(path);
+  CHECK(pudn_session_remove(a, seed_id, 1) == PUDN_SDK_OK);
+  path = at("folder/small.mp4");
+  CHECK(access(path, F_OK) == 0);
+  free(path);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+}
+
+/* b takes only one file and stays partial; c then gets that file from b alone */
+static void test_selection_and_swarm(void) {
+  char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES], third[PUDN_SDK_ID_BYTES];
+  pudn_session *a = start("sa", 400000u, NULL);
+  char *link = share(a, "folder", seed_id);
+  pudn_session *b = start("sb", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  while (info_of(b, id).block_count == 0u) {
+    usleep(10000);
+  }
+  uint32_t second = 1u; /* deep/big.bin sorts first */
+  uint32_t outside = 9u;
+  CHECK(pudn_session_select(b, id, &outside, 1u) == PUDN_SDK_ERR_ARG);
+  CHECK(pudn_session_select(b, id, &second, 1u) == PUDN_SDK_OK);
+  pudn_session_set_limits(a, 0u, 0u);
+  pudn_object_info info = wait_state(b, id, PUDN_STATE_PARTIAL);
+  CHECK(info.done_blocks < info.block_count);
+  /* A partial peer is a source for others */
+  char *link_b = NULL;
+  CHECK(pudn_session_share_link(b, id, &link_b) == PUDN_SDK_OK);
+  CHECK(pudn_session_pause(a, seed_id) == PUDN_SDK_OK);
+  pudn_session *c = start("sc", 0u, NULL);
+  CHECK(pudn_session_add_link(c, link_b, NULL, third) == PUDN_SDK_OK);
+  uint8_t *data = (uint8_t *)malloc(SMALL_BYTES);
+  uint8_t *want = (uint8_t *)malloc(SMALL_BYTES);
+  char *path = at("folder/small.mp4");
+  FILE *fp = fopen(path, "rb");
+  CHECK(data != NULL && want != NULL && fp != NULL && fread(want, 1u, SMALL_BYTES, fp) == SMALL_BYTES);
+  fclose(fp);
+  free(path);
+  while (info_of(c, third).block_count == 0u) {
+    usleep(10000);
+  }
+  CHECK(pudn_session_read(c, third, BIG_BYTES, SMALL_BYTES, data) == PUDN_SDK_OK);
+  CHECK(memcmp(data, want, SMALL_BYTES) == 0);
+  /* Reading an unselected file asks for it, and selecting all completes */
+  CHECK(pudn_session_resume(a, seed_id) == PUDN_SDK_OK);
+  CHECK(pudn_session_read(b, id, 1000u, 5000u, data) == PUDN_SDK_OK);
+  CHECK(pudn_session_select(b, id, NULL, 0u) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  (void)wait_state(c, third, PUDN_STATE_SEEDING);
+  expect_same(c, third, "folder/deep/big.bin", "deep/big.bin");
+  free(data);
+  free(want);
+  free(link);
+  free(link_b);
+  pudn_session_close(c);
+  pudn_session_close(b);
+  pudn_session_close(a);
+}
+
+static void test_gateway(void) {
+  static char reply[2u * SMALL_BYTES];
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], auth[256], path[512];
+  pudn_session *a = start("ga", 300000u, NULL);
+  char *link = share(a, "folder", seed_id);
+  pudn_session *b = start("gb", 0u, NULL);
+  snprintf(auth, sizeof(auth), "Authorization: Bearer %s\r\n", pudn_session_token(b));
+  CHECK(http(b, "GET", "/v1/objects", "", "", reply, sizeof(reply)) == 401);
+  CHECK(http(b, "GET", "/v1/objects", "Authorization: Bearer 0\r\n", "", reply, sizeof(reply)) == 401);
+  CHECK(http(b, "GET", "/v1/objects", "Host: evil.example\r\n", "", reply, sizeof(reply)) == 403);
+  CHECK(http(b, "GET", "/v1/status", auth, "", reply, sizeof(reply)) == 200);
+  CHECK(http(b, "PUT", "/v1/status", auth, "", reply, sizeof(reply)) == 405);
+  CHECK(http(b, "POST", "/v1/objects", auth, "{\"link\":\"pudn://v1/nope\"}", reply, sizeof(reply)) == 400);
+  CHECK(http(b, "POST", "/v1/objects", auth, "{\"path\":\"relative\"}", reply, sizeof(reply)) == 400);
+  CHECK(http(b, "POST", "/v1/objects", auth, "[", reply, sizeof(reply)) == 400);
+  snprintf(path, sizeof(path), "{\"link\":\"%s\"}", link);
+  CHECK(http(b, "POST", "/v1/objects", auth, path, reply, sizeof(reply)) == 201);
+  const char *found = strstr(reply, "\"id\":\"");
+  CHECK(found != NULL);
+  memcpy(id, found + 6, sizeof(id) - 1u);
+  id[sizeof(id) - 1u] = '\0';
+  while (info_of(b, id).block_count == 0u) {
+    usleep(10000);
+  }
+  /* The end of the last file plays long before the download could finish */
+  char *url = NULL;
+  CHECK(pudn_session_stream_url(b, id, "missing", &url) == PUDN_SDK_ERR_ARG);
+  CHECK(pudn_session_stream_url(b, id, "small.mp4", &url) == PUDN_SDK_OK);
+  char *local = strstr(url, "/stream/");
+  CHECK(local != NULL);
+  CHECK(http(b, "GET", local, "Range: bytes=-1000\r\n", "", reply, sizeof(reply)) == 206);
+  CHECK(strstr(reply, "Content-Range: bytes 699000-699999/700000") != NULL);
+  pudn_object_info info = info_of(b, id);
+  CHECK(info.done_blocks < info.block_count);
+  CHECK(http(b, "POST", local, "", "", reply, sizeof(reply)) == 405);
+  local[10] = local[10] == '0' ? '1' : '0';
+  CHECK(http(b, "GET", local, "", "", reply, sizeof(reply)) == 401);
+  snprintf(path, sizeof(path), "/v1/objects/%s/files", id);
+  CHECK(http(b, "GET", path, auth, "", reply, sizeof(reply)) == 200 && strstr(reply, "deep/big.bin") != NULL);
+  snprintf(path, sizeof(path), "/v1/objects/%s", id);
+  CHECK(http(b, "DELETE", path, auth, "", reply, sizeof(reply)) == 200);
+  CHECK(http(b, "GET", path, auth, "", reply, sizeof(reply)) == 404);
+  CHECK(!pudn_session_stop_requested(b));
+  CHECK(http(b, "POST", "/v1/shutdown", auth, "{}", reply, sizeof(reply)) == 200 && pudn_session_stop_requested(b));
+  free(url);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+}
+
+/* The seeder is reachable only through the relay */
+static pudn_session *start_found(const char *name, const char *relay, const char *entries) {
+  char state[64], downloads[64];
+  snprintf(state, sizeof(state), "%s-state", name);
+  snprintf(downloads, sizeof(downloads), "%s-downloads", name);
+  char *state_path = at(state);
+  char *download_path = at(downloads);
+  pudn_session *s = NULL;
+  pudn_session_options options = { state_path, download_path, 0u, 0u, 0, 1, NULL, relay, 0u, 0u, entries };
+  CHECK(pudn_session_open(&options, &s) == PUDN_SDK_OK);
+  free(state_path);
+  free(download_path);
+  return s;
+}
+
+/* Leaves only what identifies the content */
+static void drop_hints(char *link) {
+  char *peer = strstr(link, "&peer=");
+  char *relay = strstr(link, "&relay=");
+  char *cut = peer != NULL && (relay == NULL || peer < relay) ? peer : relay;
+  if (cut != NULL) {
+    *cut = '\0';
+  }
+}
+
+static int knows(pudn_session *s, const char *id, peer_kind kind) {
+  sdk_object *o = sdk_object_find(s, id);
+  int known = 0;
+  CHECK(o != NULL);
+  pthread_mutex_lock(&o->lock);
+  for (uint32_t i = 0u; i < o->peer_count; ++i) {
+    known |= o->peers[i].kind == kind;
+  }
+  pthread_mutex_unlock(&o->lock);
+  sdk_object_release(o);
+  return known;
+}
+
+/* A link without a single address is enough once both sides know one entry */
+static void test_directory(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
+  pudn_relay *relay = NULL;
+  pudn_network_info net;
+  CHECK(pudn_relay_open(0u, PUDN_REACH_THIS_MACHINE, NULL, &relay) == PUDN_SDK_OK);
+  snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)pudn_relay_port(relay));
+  pudn_session *a = start_found("da", address, address);
+  char *link = share(a, "folder", seed_id);
+  drop_hints(link);
+  pudn_session *b = start_found("db", NULL, address);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
+  CHECK(knows(b, id, PEER_DIRECT));
+  CHECK(pudn_session_network(b, &net) == PUDN_SDK_OK && net.directory_on && net.directory_nodes >= 1u && !net.router_open);
+  char *status = NULL;
+  CHECK(pudn_session_status_json(b, &status) == PUDN_SDK_OK && strstr(status, "\"network\":{\"directory\":true") != NULL);
+  pudn_sdk_free(status);
+  pudn_session_close(b);
+
+  /* Next time the nodes met before are enough, and the relay is found as well */
+  b = start_found("db", NULL, NULL);
+  CHECK(pudn_session_remove(b, id, 1) == PUDN_SDK_OK);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  char *other = share(a, "mutable.bin", seed_id);
+  drop_hints(other);
+  CHECK(pudn_session_add_link(b, other, NULL, id) == PUDN_SDK_OK);
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  while (!knows(b, id, PEER_RELAY) && sdk_now_ms() < deadline) {
+    (void)pudn_session_pause(b, id);
+    sdk_object *o = sdk_object_find(b, id);
+    pthread_mutex_lock(&o->lock);
+    o->look_at = 0u;
+    pthread_mutex_unlock(&o->lock);
+    sdk_object_release(o);
+    (void)pudn_session_resume(b, id);
+    usleep(300000);
+  }
+  CHECK(knows(b, id, PEER_RELAY));
+
+  /* A quiet session neither lists itself nor looks */
+  pudn_session *quiet = start("dq", 0u, NULL);
+  CHECK(pudn_session_network(quiet, &net) == PUDN_SDK_OK && !net.directory_on);
+  pudn_session_close(quiet);
+  free(other);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  pudn_relay_close(relay);
+}
+
+#define CROWD 40u
+
+typedef struct {
+  _Atomic int wanted;
+  _Atomic int found;
+  int offer;
+  uint8_t key[32];
+  char address[PUDN_NET_ENDPOINT_BYTES];
+} member;
+
+static int member_next(void *user, uint64_t now, directory_task *task) {
+  member *m = (member *)user;
+  (void)now;
+  if (!atomic_exchange(&m->wanted, 0)) {
+    return 0;
+  }
+  memcpy(task->key, m->key, 32u);
+  task->offer = m->offer;
+  task->port = 4242u;
+  return 1;
+}
+
+static void member_found(void *user, const uint8_t key[32], provider_kind kind, const char *address) {
+  member *m = (member *)user;
+  if (memcmp(key, m->key, 32u) == 0 && kind == PROVIDER_PEER && !atomic_load(&m->found)) {
+    snprintf(m->address, sizeof(m->address), "%s", address);
+    atomic_store(&m->found, 1);
+  }
+}
+
+static uint16_t free_port(void) {
+  uint16_t port = 0u;
+  int32_t fd = pudn_peer_listen(0u, &port);
+  CHECK(fd >= 0);
+  close(fd);
+  return port;
+}
+
+static void wait_nodes(sdk_directory *d, uint32_t least) {
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  while (sdk_directory_nodes(d) < least && sdk_now_ms() < deadline) {
+    usleep(20000);
+  }
+  CHECK(sdk_directory_nodes(d) >= least);
+}
+
+/* Each node knows only the one before it, and the ends still find each other */
+static void test_directory_crowd(void) {
+  static member members[CROWD];
+  sdk_directory *nodes[CROWD];
+  char last[64] = "";
+  memset(members, 0, sizeof(members));
+  for (uint32_t i = 0u; i < CROWD; ++i) {
+    const directory_host host = { &members[i], member_next, member_found };
+    uint16_t port = free_port();
+    memset(members[i].key, 0xA7, 32u);
+    CHECK(sdk_directory_open(port, 1, &host, &nodes[i]) == PUDN_SDK_OK);
+    sdk_directory_contacts(nodes[i], last, 1);
+    snprintf(last, sizeof(last), "127.0.0.1:%u", (unsigned)port);
+  }
+  for (uint32_t i = 0u; i < CROWD; ++i) {
+    wait_nodes(nodes[i], 1u);
+  }
+  sleep(3);
+  members[0].offer = 1;
+  atomic_store(&members[0].wanted, 1);
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  while (!atomic_load(&members[CROWD - 1u].found) && sdk_now_ms() < deadline) {
+    usleep(500000);
+    atomic_store(&members[CROWD - 1u].wanted, 1);
+  }
+  CHECK(atomic_load(&members[CROWD - 1u].found));
+  CHECK(strcmp(members[CROWD - 1u].address, "127.0.0.1:4242") == 0);
+  /* Half of them vanish without a word */
+  for (uint32_t i = 1u; i < CROWD - 1u; i += 2u) {
+    sdk_directory_close(nodes[i]);
+    nodes[i] = NULL;
+  }
+  atomic_store(&members[0].wanted, 1);
+  sleep(6);
+  uint32_t seeker = CROWD - 2u;
+  deadline = sdk_now_ms() + WAIT_MS;
+  while (!atomic_load(&members[seeker].found) && sdk_now_ms() < deadline) {
+    atomic_store(&members[seeker].wanted, 1);
+    usleep(500000);
+  }
+  CHECK(atomic_load(&members[seeker].found));
+  for (uint32_t i = 0u; i < CROWD; ++i) {
+    sdk_directory_close(nodes[i]);
+  }
+}
+
+typedef struct {
+  int fd;
+  struct sockaddr_in to;
+  uint8_t key[32];
+} stranger;
+
+static ssize_t tell(stranger *x, const uint8_t *out, size_t len, uint8_t *in, size_t cap) {
+  struct timeval tv = { 0, 400000 };
+  (void)setsockopt(x->fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  (void)sendto(x->fd, out, len, 0, (const struct sockaddr *)&x->to, sizeof(x->to));
+  for (;;) {
+    ssize_t n = recv(x->fd, in, cap, 0);
+    if (n <= 0 || in[4] == 'R') { /* It also asks who we are */
+      return n;
+    }
+  }
+}
+
+static void find_packet(const stranger *x, uint8_t out[800]) {
+  memset(out, 0, 800u);
+  memcpy(out, "PDR1F", 5u);
+  memset(out + 5, 0x11, 8u);
+  memset(out + 13, 0x22, 32u);
+  memcpy(out + 45, x->key, 32u);
+}
+
+/* Speaks to a node byte by byte: nothing forged is kept and nothing crashes */
+static void test_directory_hostile(void) {
+  member me;
+  sdk_directory *d = NULL;
+  uint8_t find[800], announce[88], in[2048];
+  uint16_t port = free_port();
+  stranger x;
+  memset(&me, 0, sizeof(me));
+  memset(&x, 0, sizeof(x));
+  const directory_host host = { &me, member_next, member_found };
+  CHECK(sdk_directory_open(port, 1, &host, &d) == PUDN_SDK_OK);
+  sdk_directory *second = NULL;
+  CHECK(sdk_directory_open(port, 1, &host, &second) == PUDN_SDK_ERR_NET && second == NULL);
+  x.fd = socket(AF_INET, SOCK_DGRAM, 0);
+  x.to.sin_family = AF_INET;
+  x.to.sin_port = htons(port);
+  x.to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  memset(x.key, 0x5A, 32u);
+
+  find_packet(&x, find);
+  ssize_t n = tell(&x, find, sizeof(find), in, sizeof(in));
+  CHECK(n == 45 + 18 + 8 + 1 + 1 && in[71] == 0u && in[72] == 0u);
+  CHECK(tell(&x, find, 77u, in, sizeof(in)) <= 0); /* A short question gets no larger answer */
+
+  memset(announce, 0, sizeof(announce));
+  memcpy(announce, "PDR1A", 5u);
+  memset(announce + 13, 0x22, 32u);
+  memcpy(announce + 45, x.key, 32u);
+  announce[87] = 99u;
+  CHECK(tell(&x, announce, sizeof(announce), in, sizeof(in)) <= 0);
+  n = tell(&x, find, sizeof(find), in, sizeof(in));
+  CHECK(n > 72 && in[71] == 0u); /* Without the token it was not kept */
+  memcpy(announce + 77, in + 63, 8u);
+  CHECK(tell(&x, announce, sizeof(announce), in, sizeof(in)) <= 0);
+  n = tell(&x, find, sizeof(find), in, sizeof(in));
+  CHECK(n > 72 && in[71] == 1u && in[72 + 1 + 12] == 127u && in[72 + 18] == 99u);
+
+  /* One host cannot fill a key */
+  for (uint32_t i = 1u; i < 150u; ++i) {
+    announce[86] = (uint8_t)(i >> 8);
+    announce[87] = (uint8_t)i;
+    (void)sendto(x.fd, announce, sizeof(announce), 0, (const struct sockaddr *)&x.to, sizeof(x.to));
+  }
+  usleep(1200000);
+  n = tell(&x, find, sizeof(find), in, sizeof(in));
+  CHECK(n > 0 && n <= 800 && in[71] == 16u);
+
+  /* Unasked replies and noise of every kind and length */
+  unsigned seed = 9u;
+  for (uint32_t i = 0u; i < 20000u; ++i) {
+    uint8_t noise[801];
+    for (size_t k = 0u; k < sizeof(noise); ++k) {
+      seed = seed * 1664525u + 1013904223u;
+      noise[k] = (uint8_t)(seed >> 24);
+    }
+    memcpy(noise, "PDR1", 4u);
+    noise[4] = (uint8_t)"FRA"[i % 3u];
+    (void)sendto(x.fd, noise, i % 5u == 0u ? 800u : (seed >> 8) % sizeof(noise), 0, (const struct sockaddr *)&x.to, sizeof(x.to));
+    if (i % 150u == 0u) {
+      usleep(10000);
+    }
+  }
+  sleep(2);
+  while (recv(x.fd, in, sizeof(in), MSG_DONTWAIT) > 0) {
+  }
+  CHECK(tell(&x, find, sizeof(find), in, sizeof(in)) > 0);
+  CHECK(sdk_directory_nodes(d) == 0u && !atomic_load(&me.found));
+  close(x.fd);
+  sdk_directory_close(d);
+}
+
+/* A home router that speaks one of the two protocols */
+typedef struct {
+  int udp;
+  int tcp;
+  uint16_t udp_port;
+  uint16_t tcp_port;
+  int small;                        /* Answers the binary protocol */
+  _Atomic int stop;
+  _Atomic int opened;
+  _Atomic int closed;
+} fake_router;
+
+static void answer_web(fake_router *r) {
+  char in[4096], out[2048], body[1024] = "";
+  size_t got = 0u;
+  ssize_t n = 0;
+  int fd = accept(r->tcp, NULL, NULL);
+  struct timeval tv = { 0, 200000 };
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  while (got + 1u < sizeof(in) && (n = recv(fd, in + got, sizeof(in) - 1u - got, 0)) > 0) {
+    got += (size_t)n;
+  }
+  in[got] = '\0';
+  if (strncmp(in, "GET /about.xml", 14u) == 0) {
+    snprintf(body, sizeof(body), "<root><service><serviceType>urn:other</serviceType><controlURL>/no</controlURL></service><service>"
+             "<serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType><controlURL>/ctl</controlURL></service></root>");
+  } else if (strstr(in, "#AddPortMapping") != NULL && strstr(in, "<NewInternalClient>127.0.0.1<") != NULL) {
+    atomic_fetch_add(&r->opened, 1);
+  } else if (strstr(in, "#DeletePortMapping") != NULL) {
+    atomic_fetch_add(&r->closed, 1);
+  }
+  int len = snprintf(out, sizeof(out), "HTTP/1.1 200 OK\r\nContent-Length: %zu\r\n\r\n%s", strlen(body), body);
+  if (got > 0u) {
+    (void)pudn_net_send_all(fd, out, (size_t)len);
+  }
+  close(fd);
+}
+
+static void *fake_router_main(void *arg) {
+  fake_router *r = (fake_router *)arg;
+  while (!atomic_load(&r->stop)) {
+    struct pollfd fds[2] = { { r->udp, POLLIN, 0 }, { r->tcp, POLLIN, 0 } };
+    uint8_t in[1024];
+    struct sockaddr_in from;
+    socklen_t from_len = sizeof(from);
+    if (poll(fds, 2u, 50) <= 0) {
+      continue;
+    }
+    if (fds[1].revents != 0) {
+      answer_web(r);
+    }
+    if (fds[0].revents == 0) {
+      continue;
+    }
+    ssize_t n = recvfrom(r->udp, in, sizeof(in), 0, (struct sockaddr *)&from, &from_len);
+    if (r->small && n == 12) {
+      uint8_t out[16] = { 0u, (uint8_t)(128u + in[1]), 0u, 0u, 0u, 0u, 0u, 1u, in[4], in[5], 0x9Cu, 0x40u, in[8], in[9], in[10], in[11] };
+      int lease = in[8] | in[9] | in[10] | in[11];
+      atomic_fetch_add(lease != 0 ? &r->opened : &r->closed, 1);
+      (void)sendto(r->udp, out, sizeof(out), 0, (const struct sockaddr *)&from, from_len);
+    } else if (!r->small && n > 8 && memcmp(in, "M-SEARCH", 8u) == 0) {
+      char out[256];
+      /* First a device that points somewhere else, which must be ignored */
+      int len = snprintf(out, sizeof(out), "HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.1:80/about.xml\r\n\r\n");
+      (void)sendto(r->udp, out, (size_t)len, 0, (const struct sockaddr *)&from, from_len);
+      len = snprintf(out, sizeof(out), "HTTP/1.1 200 OK\r\nLocation: http://127.0.0.1:%u/about.xml\r\n\r\n", (unsigned)r->tcp_port);
+      (void)sendto(r->udp, out, (size_t)len, 0, (const struct sockaddr *)&from, from_len);
+    }
+  }
+  return NULL;
+}
+
+static void test_router(void) {
+  for (int small = 0; small < 2; ++small) {
+    fake_router r;
+    pthread_t thread;
+    char place[64];
+    struct sockaddr_in addr;
+    socklen_t len = sizeof(addr);
+    memset(&r, 0, sizeof(r));
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    r.small = small;
+    r.udp = socket(AF_INET, SOCK_DGRAM, 0);
+    CHECK(bind(r.udp, (const struct sockaddr *)&addr, sizeof(addr)) == 0 && getsockname(r.udp, (struct sockaddr *)&addr, &len) == 0);
+    r.udp_port = ntohs(addr.sin_port);
+    r.tcp = pudn_peer_listen(0u, &r.tcp_port);
+    CHECK(r.tcp >= 0 && pthread_create(&thread, NULL, fake_router_main, &r) == 0);
+    snprintf(place, sizeof(place), "127.0.0.1:%u", (unsigned)r.udp_port);
+    const router_places places = { place, place };
+    sdk_router *router = NULL;
+    CHECK(sdk_router_open(47700u, &places, &router) == PUDN_SDK_OK);
+    uint64_t deadline = sdk_now_ms() + WAIT_MS;
+    while (sdk_router_port(router) == 0u && sdk_now_ms() < deadline) {
+      usleep(20000);
+    }
+    CHECK(sdk_router_port(router) == (small ? 40000u : 47700u));
+    CHECK(atomic_load(&r.opened) == 2 && atomic_load(&r.closed) == 0);
+    sdk_router_close(router);
+    CHECK(atomic_load(&r.closed) == 2); /* Nothing stays open behind us */
+    atomic_store(&r.stop, 1);
+    pthread_join(thread, NULL);
+    close(r.udp);
+    close(r.tcp);
+  }
+}
+
+static void test_relay(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
+  pudn_relay *relay = NULL;
+  CHECK(pudn_relay_open(0u, PUDN_REACH_THIS_MACHINE, NULL, &relay) == PUDN_SDK_OK);
+  snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)pudn_relay_port(relay));
+  pudn_session *a = start("ra", 0u, address);
+  char *link = share(a, "folder", seed_id);
+  char *peer = strstr(link, "&peer=");
+  char *hint = strstr(link, "&relay=");
+  CHECK(peer != NULL && hint != NULL && hint > peer);
+  memmove(peer, hint, strlen(hint) + 1u);
+  pudn_session *b = start("rb", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  pudn_relay_close(relay);
+}
+
+typedef struct {
+  int fd;
+  _Atomic int served;
+} liar;
+
+/* Speaks the protocol correctly but sends made-up blocks */
+static void *liar_main(void *arg) {
+  liar *l = (liar *)arg;
+  for (;;) {
+    int fd = accept(l->fd, NULL, NULL);
+    pudn_secure_conn conn;
+    if (fd < 0) {
+      return NULL;
+    }
+    uint8_t kind = 0u;
+    uint8_t in[2048];
+    static uint8_t junk[65536];
+    size_t len = 0u;
+    if (pudn_secure_handshake_server(fd, PUDN_CAP_AEAD, &conn) == PUDN_PLAYER_OK) {
+      while (pudn_secure_recv_frame(&conn, &kind, in, sizeof(in), &len) == PUDN_PLAYER_OK && kind != PUDN_WIRE_BYE) {
+        size_t size = kind == PUDN_WIRE_GETB ? sizeof(junk) : 0u;
+        atomic_fetch_add(&l->served, size > 0u ? 1 : 0);
+        (void)pudn_secure_send_frame(&conn, kind == PUDN_WIRE_GETB ? PUDN_WIRE_BLOCK : kind, junk, size);
+      }
+    }
+    close(fd);
+  }
+}
+
+static void test_hostile_peers_and_files(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
+  uint16_t port = 0u;
+  liar l;
+  pthread_t thread;
+  l.fd = pudn_peer_listen(0u, &port);
+  atomic_init(&l.served, 0);
+  CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
+  pudn_session *a = start("ha", 1000000u, NULL);
+  char *link = share(a, "mutable.bin", seed_id);
+  pudn_session *b = start("hb", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);
+  CHECK(pudn_session_add_peer(b, id, "no port") == PUDN_SDK_ERR_ARG);
+  CHECK(pudn_session_add_peer(b, id, address) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "mutable.bin", "");
+  int served = atomic_load(&l.served);
+  CHECK(served > 0 && served <= 4); /* One window, then never again */
+  /* A shared file that changes is refused, not served */
+  uint8_t data[100];
+  write_random("mutable.bin", SMALL_BYTES, 99u);
+  CHECK(pudn_session_read(a, seed_id, 0u, sizeof(data), data) == PUDN_SDK_ERR_INTEGRITY);
+  CHECK(wait_state(a, seed_id, PUDN_STATE_ERROR).error[0] != '\0');
+  /* A damaged download repairs itself once somebody has the bytes */
+  write_random("mutable.bin", SMALL_BYTES, 7u);
+  CHECK(pudn_session_resume(a, seed_id) == PUDN_SDK_OK);
+  (void)wait_state(a, seed_id, PUDN_STATE_SEEDING);
+  char *path = NULL;
+  CHECK(pudn_session_path(b, id, &path) == PUDN_SDK_OK);
+  int fd = open(path, O_WRONLY);
+  CHECK(fd >= 0 && pwrite(fd, "damage", 6u, 10) == 6 && close(fd) == 0);
+  free(path);
+  (void)pudn_session_read(b, id, 0u, sizeof(data), data);
+  CHECK(pudn_session_read(b, id, 0u, sizeof(data), data) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "mutable.bin", "");
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  (void)shutdown(l.fd, SHUT_RDWR);
+  close(l.fd);
+  pthread_join(thread, NULL);
+}
+
+static void test_edges(void) {
+  char id[PUDN_SDK_ID_BYTES], other[PUDN_SDK_ID_BYTES];
+  pudn_session *a = start("ea", 0u, NULL);
+  char *link = share(a, "empty.txt", id);
+  char *json = NULL;
+  pudn_session *b = start("eb", 0u, NULL);
+  CHECK(pudn_session_descriptor(a, id, &json) == PUDN_SDK_OK);
+  CHECK(pudn_session_add_descriptor(b, json, strlen(json), NULL, other) == PUDN_SDK_OK);
+  (void)wait_state(b, other, PUDN_STATE_SEEDING);
+  expect_same(b, other, "empty.txt", "");
+  char *root = strstr(json, "merkleRoot");
+  CHECK(root != NULL);
+  root[20] = root[20] == '0' ? '1' : '0';
+  CHECK(pudn_session_add_descriptor(b, json, strlen(json), NULL, other) == PUDN_SDK_ERR_ARG);
+  char *missing = at("missing");
+  CHECK(pudn_session_add_path(a, missing, NULL, id) == PUDN_SDK_ERR_IO);
+  CHECK(pudn_session_pause(a, "0123456789abcdef") == PUDN_SDK_ERR_NOT_FOUND);
+  free(missing);
+  free(json);
+  free(link);
+  /* A link nobody answers waits, and can still be closed or removed at once */
+  CHECK(pudn_session_add_link(b, "pudn://v1/pudn:obj:v1:sha256-v1:"
+                                 "00000000000000000000000000000000000000000000000000000000000000aa"
+                                 "?root=00000000000000000000000000000000000000000000000000000000000000aa&peer=127.0.0.1:1",
+                              NULL, other) == PUDN_SDK_OK);
+  (void)wait_state(b, other, PUDN_STATE_RESOLVING);
+  CHECK(pudn_session_remove(b, other, 1) == PUDN_SDK_OK);
+  pudn_session_close(b);
+  pudn_session_close(a);
+}
+
+static pudn_session *start_flat(const char *name) {
+  char leaf[64];
+  pudn_session *s = NULL;
+  snprintf(leaf, sizeof(leaf), "%s-state", name);
+  char *state = at(leaf);
+  snprintf(leaf, sizeof(leaf), "%s-downloads", name);
+  char *downloads = at(leaf);
+  CHECK(pudn_session_open_flat(state, downloads, 65536, 0, PUDN_REACH_THIS_MACHINE, "", "", "", &s) == PUDN_SDK_ERR_ARG && s == NULL);
+  CHECK(pudn_session_open_flat(state, downloads, 0, -1, PUDN_REACH_THIS_MACHINE, "", "", "", &s) == PUDN_SDK_ERR_ARG && s == NULL);
+  CHECK(pudn_session_open_flat(state, downloads, 0, 0, 3, "", "", "", &s) == PUDN_SDK_ERR_ARG && s == NULL);
+  CHECK(pudn_session_open_flat(state, downloads, 0, 0, PUDN_REACH_THIS_MACHINE, "", "", "", &s) == PUDN_SDK_OK && s != NULL);
+  free(state);
+  free(downloads);
+  return s;
+}
+
+/* The forms that take only scalars, text, and handles */
+static void test_flat_calls(void) {
+  pudn_session *a = start_flat("flat-a");
+  pudn_session *b = start_flat("flat-b");
+  char *path = at("folder/small.mp4");
+  char *id = NULL;
+  char *got = NULL;
+  char *link = NULL;
+  CHECK(pudn_session_add_flat(a, 3, path, "", 0, 0, "", 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
+  CHECK(pudn_session_add_flat(a, -1, path, "", 0, 0, "", 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
+  CHECK(pudn_session_add_flat(a, PUDN_SOURCE_PATH, path, "", (int64_t)1 << 40, 0, "", 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
+  CHECK(pudn_session_add_flat(a, PUDN_SOURCE_PATH, path, "renamed.mp4", 0, 1, "", 0, &id) == PUDN_SDK_OK);
+  CHECK(strlen(pudn_sdk_text(id)) == PUDN_SDK_ID_BYTES - 1u);
+  (void)wait_state(a, id, PUDN_STATE_SEEDING);
+  CHECK(pudn_session_share_link(a, id, &link) == PUDN_SDK_OK);
+  CHECK(pudn_session_add_flat(b, PUDN_SOURCE_LINK, link, "", 0, 0, "", 0, &got) == PUDN_SDK_OK);
+  pudn_object_info info = wait_state(b, got, PUDN_STATE_SEEDING);
+  CHECK(strcmp(info.name, "renamed.mp4") == 0 && info.is_signed);
+  pudn_sdk_free(got);
+  pudn_sdk_free(link);
+  pudn_sdk_free(id);
+  free(path);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  pudn_relay *relay = NULL;
+  CHECK(pudn_relay_open_flat(65536, PUDN_REACH_THIS_MACHINE, "", &relay) == PUDN_SDK_ERR_ARG && relay == NULL);
+  CHECK(pudn_relay_open_flat(0, PUDN_REACH_THIS_MACHINE, "", &relay) == PUDN_SDK_OK && pudn_relay_port(relay) != 0u);
+  pudn_relay_close(relay);
+}
+
+int main(int argc, char **argv) {
+  if (argc != 2 && argc != 3) {
+    return 2;
+  }
+  signal(SIGPIPE, SIG_IGN);
+  snprintf(g_root, sizeof(g_root), "%s", argv[1]);
+  char *deep = at("folder/deep");
+  CHECK(sdk_make_folder(deep) == PUDN_SDK_OK);
+  free(deep);
+  write_random("folder/deep/big.bin", BIG_BYTES, 1u);
+  write_random("folder/small.mp4", SMALL_BYTES, 2u);
+  write_random("mutable.bin", SMALL_BYTES, 7u);
+  write_random("empty.txt", 0u, 0u);
+  static const struct { const char *name; void (*run)(void); } TESTS[] = {
+    { "transfer, pause, restart, remove", test_transfer_and_restart },
+    { "file selection and partial seeding", test_selection_and_swarm },
+    { "gateway access and early seek", test_gateway },
+    { "relay-only download", test_relay },
+    { "finding peers from a bare link", test_directory },
+    { "forty directory nodes, then half", test_directory_crowd },
+    { "forged and broken directory packets", test_directory_hostile },
+    { "both kinds of home router", test_router },
+    { "lying peer, changed and damaged files", test_hostile_peers_and_files },
+    { "empty objects, bad input, dead links", test_edges },
+    { "flat calls", test_flat_calls }
+  };
+  for (size_t i = 0u; i < sizeof(TESTS) / sizeof(TESTS[0]); ++i) {
+    uint64_t began = sdk_now_ms();
+    if (argc == 3 && strstr(TESTS[i].name, argv[2]) == NULL) {
+      continue; /* Only the tests whose name contains the second argument */
+    }
+    TESTS[i].run();
+    printf("ok  %-42s %llu ms\n", TESTS[i].name, (unsigned long long)(sdk_now_ms() - began));
+    fflush(stdout);
+  }
+  printf("%d checks passed\n", g_checks);
+  return 0;
+}

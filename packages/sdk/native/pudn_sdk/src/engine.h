@@ -1,0 +1,230 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Copyright (C) 2026 Chris M. Perez Santiago
+ *
+ * Private types of the session engine. Layers, lowest first: storage, router,
+ * directory, object, relay, peer (wire), finder, transfer, persist, gateway,
+ * session. Each file calls only down.
+ * Lock order: session lock, then object lock. Neither is held during I/O on a
+ * socket.
+ */
+#ifndef PUDN_SDK_ENGINE_H
+#define PUDN_SDK_ENGINE_H
+
+#include <pthread.h>
+#include <stdatomic.h>
+#include "directory.h"
+#include "pudn_format.h"
+#include "pudn_http.h"
+#include "pudn_net.h"
+#include "pudn_sdk.h"
+#include "router.h"
+
+#define SDK_MAX_PEERS 64u           /* Known peers per object */
+#define SDK_MAX_WORKERS 8u          /* Connections per download */
+#define SDK_MAX_RUNNING 24u         /* Objects hashing or downloading at once */
+#define SDK_MAX_INBOUND 128u
+#define SDK_MAX_HTTP 64u
+#define SDK_TICK_MS 250
+#define SDK_ANNOUNCE_MS 5000u
+#define SDK_SAVE_MS 5000u
+#define SDK_CAPS (PUDN_CAP_AEAD | PUDN_CAP_LZ77 | PUDN_CAP_PEX | PUDN_CAP_MAP)
+#define SDK_RELAY_RECORD_BYTES 49u  /* Kind, 32-byte meeting id, 16-byte ticket */
+
+typedef enum { PEER_DIRECT = 0, PEER_RELAY = 1 } peer_kind;
+
+typedef struct {
+  char address[PUDN_NET_ENDPOINT_BYTES];
+  peer_kind kind;
+  int active;
+  int banned;                       /* Sent bytes that failed verification */
+  uint32_t failures;
+  uint64_t retry_at;
+} sdk_peer;
+
+typedef struct {
+  char digest[65];
+  uint32_t block;
+} digest_slot;
+
+typedef struct sdk_object {
+  struct sdk_object *next;          /* Guarded by the session lock */
+  uint32_t refs;                    /* Guarded by the session lock */
+  pudn_session *session;
+  char id[PUDN_SDK_ID_BYTES];
+
+  pthread_mutex_t lock;
+  pthread_cond_t changed;
+  int32_t state;
+  int paused;
+  int removed;
+  int runner_live;
+  int rerun;                        /* Work arrived while the runner was busy */
+  char error[160];
+  pudn_parsed_uri link;             /* What was asked for, or what was published */
+  char name[256];
+
+  /* Set once under the lock, then immutable until the object is freed */
+  pudn_descriptor *desc;
+  char *json;
+  size_t json_len;
+  digest_slot *index;
+
+  char *path;                       /* Finished content: a file or a folder */
+  char *part;                       /* Unfinished content, NULL once complete */
+  char *download_dir;
+  int owned;                        /* Content was downloaded by this session */
+  int sign;
+  uint32_t block_size;
+  uint8_t *have;
+  uint8_t *in_flight;               /* How many workers asked for each block */
+  uint8_t *want;                    /* 0 for blocks only unselected files use */
+  uint32_t done_blocks;
+  uint64_t done_bytes;
+  uint64_t hashed_bytes;
+
+  sdk_peer peers[SDK_MAX_PEERS];
+  uint32_t peer_count;
+  uint32_t workers;
+  uint32_t cursor;                  /* First block a reader is waiting for */
+  uint64_t cursor_at;               /* When it last asked, 0 for never */
+  uint64_t cursor_since;            /* When it first asked for this block */
+
+  uint8_t look_key[DIRECTORY_KEY_BYTES];
+  int has_key;
+  int was_offered;
+  uint16_t offered_port;
+  uint64_t look_at;                 /* When to ask the directory again */
+  uint64_t look_wait;
+
+  uint64_t downloaded, uploaded;
+  uint64_t last_down, last_up;
+  uint64_t down_rate, up_rate;
+} sdk_object;
+
+/* One consumer of object bytes, remembering the last block it verified */
+typedef struct {
+  sdk_object *object;
+  uint8_t *data;
+  uint32_t block;
+  int valid;
+} sdk_reader;
+
+struct pudn_session {
+  pthread_mutex_t lock;
+  pthread_cond_t idle;
+  sdk_object *objects;
+  uint32_t object_count;
+  uint32_t threads;                 /* Detached threads still running */
+  uint32_t running;                 /* Objects holding a run slot */
+  _Atomic int stopping;
+  _Atomic int stop_requested;
+  _Atomic int dirty;
+  _Atomic uint32_t inbound;
+  _Atomic uint32_t http;
+
+  char *state_dir;
+  char *download_dir;
+  int lock_fd;
+  int peer_fd;
+  int gateway_fd;
+  uint16_t peer_port;
+  uint16_t gateway_port;
+  int no_discovery;
+  int local_only;
+  char advertise[PUDN_NET_ENDPOINT_BYTES];
+  char relay[PUDN_NET_ENDPOINT_BYTES];
+  sdk_directory *directory;         /* NULL when finding peers is off */
+  sdk_router *router;
+  char token[PUDN_SDK_TOKEN_BYTES];
+  char stream_token[PUDN_SDK_TOKEN_BYTES];
+  pthread_mutex_t save_lock;
+  pthread_mutex_t pace_lock;
+  uint64_t limit[2];                /* Bytes per second: download, upload */
+  uint64_t pace_next[2];            /* When the next byte may move, in microseconds */
+};
+
+/* Blocks fetched ahead of a reader, and how long its interest lasts */
+#define SDK_READ_AHEAD_BYTES (8u * 1024u * 1024u)
+#define SDK_READ_AHEAD_BLOCKS 8u
+#define SDK_INTEREST_MS 10000u
+
+/* storage.c */
+uint64_t sdk_now_ms(void);
+int32_t sdk_random_hex(char *out, size_t digits);
+char *sdk_join(const char *a, const char *b);
+char *sdk_strdup(const char *text);
+int sdk_is_single_file(const pudn_descriptor *desc);
+int32_t sdk_make_folder(const char *path);
+int32_t sdk_storage_read(const pudn_descriptor *desc, const char *root, uint32_t block, uint8_t *out);
+int32_t sdk_storage_write(const pudn_descriptor *desc, const char *root, uint32_t block, const uint8_t *data);
+int32_t sdk_storage_prepare(const pudn_descriptor *desc, const char *root);
+int32_t sdk_storage_check(const pudn_descriptor *desc, const char *root);
+int32_t sdk_storage_sync(const pudn_descriptor *desc, const char *root);
+int32_t sdk_storage_delete(const pudn_descriptor *desc, const char *root);
+int32_t sdk_storage_reserve(const pudn_descriptor *desc, const char *folder, const char *name, char **path, char **part);
+
+/* object.c */
+sdk_object *sdk_object_new(pudn_session *s);
+void sdk_object_free(sdk_object *o);
+sdk_object *sdk_object_find(pudn_session *s, const char *id);
+void sdk_object_retain(sdk_object *o);
+void sdk_object_release(sdk_object *o);
+sdk_object **sdk_object_snapshot(pudn_session *s, uint32_t *count);
+void sdk_object_snapshot_free(sdk_object **list, uint32_t count);
+int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *json, size_t len);
+void sdk_object_set_state(sdk_object *o, int32_t state, const char *error);
+int sdk_object_stopped(sdk_object *o);
+int sdk_object_is_offered(sdk_object *o);
+uint32_t sdk_object_read_ahead(const sdk_object *o);
+void sdk_object_select(sdk_object *o, const uint32_t *files, uint32_t count);
+void sdk_object_mark(sdk_object *o, uint32_t block, int have);
+int32_t sdk_object_find_block(const sdk_object *o, const char *digest, uint32_t *block);
+int32_t sdk_object_read_block(sdk_object *o, uint32_t block, uint8_t *out);
+int32_t sdk_reader_read(void *user, uint64_t offset, size_t len, uint8_t *out);
+void sdk_reader_free(sdk_reader *reader);
+void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind);
+void sdk_object_info(sdk_object *o, pudn_object_info *out);
+int32_t sdk_object_link(sdk_object *o, pudn_buf *out);
+
+/* peer.c */
+int32_t sdk_peer_dial(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn);
+int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, size_t *len);
+int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t cap);
+int32_t sdk_peer_exchange(sdk_object *o, pudn_secure_conn *conn);
+void sdk_peer_serve(pudn_session *s, int fd, int relayed);
+void *sdk_peer_listen_main(void *arg);
+void *sdk_peer_discover_main(void *arg);
+void *sdk_peer_relay_main(void *arg);
+void sdk_peer_announce(pudn_session *s);
+void sdk_peer_pace(void *user, int32_t sending, size_t bytes);
+
+/* relay.c */
+int32_t sdk_relay_meeting_id(const char *root_hex, uint8_t out[32]);
+int32_t sdk_relay_directory_key(const char *root_hex, uint8_t out[DIRECTORY_KEY_BYTES]);
+int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32]);
+
+/* finder.c */
+int32_t sdk_finder_open(pudn_session *s, const char *entries);
+void sdk_finder_close(pudn_session *s);
+void sdk_finder_save(pudn_session *s);
+void sdk_finder_meet(pudn_session *s, const pudn_parsed_uri *link);
+
+/* transfer.c */
+void sdk_transfer_start(sdk_object *o);
+
+/* persist.c */
+int32_t sdk_persist_save(pudn_session *s);
+int32_t sdk_persist_load(pudn_session *s);
+int32_t sdk_persist_secret(pudn_session *s, const char *name, char out[PUDN_SDK_TOKEN_BYTES]);
+int32_t sdk_persist_descriptor(sdk_object *o);
+void sdk_persist_forget(sdk_object *o);
+
+/* gateway.c */
+void *sdk_gateway_main(void *arg);
+
+/* session.c */
+int sdk_session_spawn(pudn_session *s, void *(*entry)(void *), void *arg);
+void sdk_session_thread_done(pudn_session *s);
+
+#endif /* PUDN_SDK_ENGINE_H */
