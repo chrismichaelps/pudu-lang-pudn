@@ -71,27 +71,7 @@ static int ensure_dir(const char *path) {
 }
 
 static int sha256_hex_buf(const uint8_t *data, size_t len, char out_hex[65]) {
-  static const char HEX[17] = "0123456789abcdef";
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(len > 0u ? len : 1u));
-  if (sa == NULL) {
-    return PUDN_PLAYER_ERR_OOM;
-  }
-  if (len > 0u) {
-    memcpy(sa, data, len);
-  }
-  if (pudn_accel_sha256_stage_a((int32_t)len) != PUDN_RC_OK) {
-    return PUDN_PLAYER_ERR_INTEGRITY;
-  }
-  for (int i = 0; i < 32; ++i) {
-    int32_t b = pudn_accel_output_byte(i);
-    if (b < 0) {
-      return PUDN_PLAYER_ERR_INTEGRITY;
-    }
-    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
-    out_hex[i * 2 + 1] = HEX[b & 0x0F];
-  }
-  out_hex[64] = '\0';
-  return PUDN_PLAYER_OK;
+  return pudn_secure_sha256_hex(data, len, out_hex);
 }
 
 static void block_path_for(const char *blocks_dir, const char digest_hex[65], char out_path[NODE_MAX_PATH]) {
@@ -593,17 +573,25 @@ int main(int argc, char **argv) {
         }
         uint8_t mtype = 0u;
         size_t got = 0u;
-        if (pudn_secure_recv_frame(&peers[pidx].conn, &mtype, buf, sizeof(buf), &got) == PUDN_PLAYER_OK &&
-            mtype == PUDN_WIRE_BLOCK && got > 0u &&
-            store_verified_block(srv.blocks_dir, blocks[i].digest_hex, buf, got) == PUDN_PLAYER_OK) {
-          peers[pidx].blocks_served++;
-          ++downloaded;
-          fetched = 1;
-          break;
+        int32_t r_rc = pudn_secure_recv_frame(&peers[pidx].conn, &mtype, buf, sizeof(buf), &got);
+        if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got > 0u) {
+          if (store_verified_block(srv.blocks_dir, blocks[i].digest_hex, buf, got) == PUDN_PLAYER_OK) {
+            peers[pidx].blocks_served++;
+            ++downloaded;
+            fetched = 1;
+            break;
+          }
+          disconnect_peer(&peers[pidx]);
+          peers[pidx].failures++;
+          ++failovers;
+        } else if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got == 0u) {
+          /* Peer is healthy but does not hold this block yet; try next peer */
+          continue;
+        } else {
+          disconnect_peer(&peers[pidx]);
+          peers[pidx].failures++;
+          ++failovers;
         }
-        disconnect_peer(&peers[pidx]);
-        peers[pidx].failures++;
-        ++failovers;
       }
       if (!fetched) {
         fprintf(stderr, "[NODE:%u] Failed fetching block %u from any peer.\n", (unsigned)bound, i);

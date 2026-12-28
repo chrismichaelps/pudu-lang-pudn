@@ -260,9 +260,9 @@ int32_t pudn_publish_path(
     }
   }
 
-  /* Reduce all leaf hashes into a canonical SHA-256 Merkle root */
+  /* Reduce all 64-byte lowercase hex leaf digests into a canonical SHA-256 Merkle root */
   static const char HEX[17] = "0123456789abcdef";
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(block_count * 32u));
+  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(block_count * 64u));
   if (sa == NULL) {
     free(leaf_hashes);
     free(block_hex);
@@ -271,7 +271,9 @@ int32_t pudn_publish_path(
     free(fl.items);
     return PUDN_PLAYER_ERR_OOM;
   }
-  memcpy(sa, leaf_hashes, (size_t)block_count * 32u);
+  for (uint32_t i = 0; i < block_count; ++i) {
+    memcpy(sa + (size_t)i * 64u, block_hex[i], 64u);
+  }
   if (pudn_accel_merkle_root_batch((int32_t)block_count) != PUDN_RC_OK) {
     free(leaf_hashes);
     free(block_hex);

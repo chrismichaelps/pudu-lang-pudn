@@ -239,6 +239,9 @@ typedef struct {
   uint64_t lz_compressed_frames;
 } pudn_secure_conn;
 
+/* Thread-safe SHA-256 helper synchronized with the AEAD staging lock */
+int32_t pudn_secure_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
+
 /* Persistent X25519 + HKDF + ChaCha20-Poly1305 AEAD wire sessions */
 int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, pudn_secure_conn *out);
 int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps, pudn_secure_conn *out);

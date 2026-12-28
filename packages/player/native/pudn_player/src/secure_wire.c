@@ -25,6 +25,55 @@
 /* Serialize staging-arena calls inside libpudn_accel across concurrent peer threads */
 static pthread_mutex_t g_accel_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/*
+ * NAME
+ *      pudn_secure_sha256_hex - thread-safe SHA-256 hex digest using libpudn_accel
+ *
+ * SYNOPSIS
+ *      int32_t pudn_secure_sha256_hex(const uint8_t *data, size_t len,
+ *                                     char out_hex[65]);
+ *
+ * DESCRIPTION
+ *      Serializes access to libpudn_accel's staging arena with g_accel_lock
+ *      so concurrent peer worker threads and the main sync loop can compute
+ *      SHA-256 digests safely alongside AEAD seal/open operations.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
+ */
+int32_t pudn_secure_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
+  static const char HEX[17] = "0123456789abcdef";
+  if (out_hex == NULL || (data == NULL && len > 0u)) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  pthread_mutex_lock(&g_accel_lock);
+  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(len > 0u ? len : 1u));
+  if (sa == NULL) {
+    pthread_mutex_unlock(&g_accel_lock);
+    return PUDN_PLAYER_ERR_OOM;
+  }
+  if (len > 0u) {
+    memcpy(sa, data, len);
+  }
+  int32_t rc = pudn_accel_sha256_stage_a((int32_t)len);
+  if (rc != PUDN_RC_OK) {
+    pthread_mutex_unlock(&g_accel_lock);
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  for (int i = 0; i < 32; ++i) {
+    int32_t b = pudn_accel_output_byte(i);
+    if (b < 0) {
+      pthread_mutex_unlock(&g_accel_lock);
+      return PUDN_PLAYER_ERR_INTEGRITY;
+    }
+    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
+    out_hex[i * 2 + 1] = HEX[b & 0x0F];
+  }
+  pthread_mutex_unlock(&g_accel_lock);
+  out_hex[64] = '\0';
+  return PUDN_PLAYER_OK;
+}
+
 static int wire_send_all(int fd, const uint8_t *buf, size_t len) {
   size_t off = 0u;
   while (off < len) {
