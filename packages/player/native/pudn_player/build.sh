@@ -36,4 +36,14 @@ clang -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror \
   -Wl,-rpath,"${ACCEL_DIR}" \
   -o "${SCRIPT_DIR}/pudn_player"
 
-echo "Built ${SCRIPT_DIR}/libpudn_player.dylib and ${SCRIPT_DIR}/pudn_player"
+clang -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror -pthread \
+  -I"${SCRIPT_DIR}/include" \
+  -I"${ACCEL_DIR}/include" \
+  "${SCRIPT_DIR}/src/node_daemon.c" \
+  "${SCRIPT_DIR}/libpudn_player.dylib" \
+  "${ACCEL_DIR}/libpudn_accel.dylib" \
+  -Wl,-rpath,"${SCRIPT_DIR}" \
+  -Wl,-rpath,"${ACCEL_DIR}" \
+  -o "${SCRIPT_DIR}/pudn_node"
+
+echo "Built ${SCRIPT_DIR}/libpudn_player.dylib, ${SCRIPT_DIR}/pudn_player, and ${SCRIPT_DIR}/pudn_node"

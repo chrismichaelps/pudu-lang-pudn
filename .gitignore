@@ -14,6 +14,7 @@ packages/*/pudu.lock
 *.log
 *.tmp
 packages/player/native/pudn_player/pudn_player
+packages/player/native/pudn_player/pudn_node
 
 .DS_Store
 *.swp
