@@ -1,30 +1,36 @@
-# @pudu-lang-pudn/core
+# pudu-lang-pudn
 
-Reference implementation of the Pudu Data Network (PUDN) protocol in Pudu, accompanied by an optional C11 native library (`native/pudn_accel/`).
+Reference workspace for the Pudu Data Network (PUDN) protocol, native C11 streaming player engine, and browser instant-sharing application.
 
-The package implements content-addressed block verification over domain-separated SHA-256 Merkle trees, canonical signed manifests and `.pudn` descriptor files, `pudn://` content-pinned URIs, multi-source block scheduling across local peers, caches, and HTTP byte-range origins, progressive range reads with bounded lookahead, delay-tolerant store-carry-forward bundles, causal event feeds with CRDT convergence, and tenant-scoped capability and policy enforcement.
+The repository is structured as a Pudu workspace (`pudu.toml`) containing three packages:
 
-The repository is under active development; interfaces are not yet frozen. All public entry points are exposed under the `Pudn` module root, and architectural records and module specifications are maintained in [`wiki/`](wiki/00-INDEX.md).
+- [`packages/core`](packages/core/pudu.toml) (`@chrismichaelps/pudu-lang-pudn/core`, root `Pudn`) — content-addressed block verification over domain-separated SHA-256 Merkle trees, canonical signed manifests and `.pudn` descriptors, `pudn://` content-pinned URIs, multi-source scheduling, progressive range streaming, delay-tolerant store-carry-forward bundles, causal event feeds with CRDT convergence, tenant-scoped policy enforcement, and the C11 native accelerator ([`packages/core/native/pudn_accel/`](packages/core/native/pudn_accel/)).
+- [`packages/player`](packages/player/pudu.toml) (`@chrismichaelps/pudu-lang-pudn/player`, root `PudnPlayer`) — format-agnostic C11 verified media and file player engine ([`packages/player/native/pudn_player/`](packages/player/native/pudn_player/)) providing multi-container probing (MP4/MOV, WebM, MKV, MP3, FLAC, Ogg, WAV, PNG/JPEG/WebP/GIF, PDF, and arbitrary binary), on-the-fly `.srt` to WebVTT subtitle conversion, RFC 9110 HTTP/1.1 `206 Partial Content` Range streaming with external player and LAN casting bind support, and POSIX TCP binary peer block exchange.
+- [`packages/web`](packages/web/pudu.toml) (`@chrismichaelps/pudu-lang-pudn/web`, root `PudnWeb`) — browser instant-sharing and streaming application ([`packages/web/public/index.html`](packages/web/public/index.html)), Service Worker HTTP Range proxy ([`packages/web/public/sw.js`](packages/web/public/sw.js)), and WebAssembly build pipeline for `libpudn_accel` ([`packages/web/wasm/build_wasm.sh`](packages/web/wasm/build_wasm.sh)).
 
-## Native library
+The workspace is under active development; interfaces are not yet frozen. Architectural records and module specifications are maintained in [`wiki/`](wiki/00-INDEX.md).
 
-Performance-critical routines (FastCDC chunking, FIPS 180-4 SHA-256, batch Merkle reduction, RFC 2104 HMAC-SHA256, RFC 5869 HKDF-SHA256, RFC 8439 ChaCha20-Poly1305 AEAD, L1-tiled XOR parity, systematic Cauchy Reed-Solomon over GF(2^8), bounded LZ77 compression, WGS-84 Haversine distance, Bloom prefiltering, and custody bitmaps) are implemented in ISO C11 under [`native/pudn_accel/`](native/pudn_accel/) and bound through Pudu's `foreign` interface. When the compiled library is absent or its ABI version does not match, `Pudn.Native.Bridge.Accel` falls back to pure-Pudu routines.
+## Native libraries and player server
+
+Build both the C11 protocol accelerator and the universal C11 player engine:
 
 ```bash
-bash native/pudn_accel/build.sh
+bash packages/core/native/pudn_accel/build.sh
+bash packages/player/native/pudn_player/build.sh
+```
+
+Serve any local file with verified HTTP `206 Partial Content` streaming, optional `.pudn` descriptor, optional `.srt`/`.vtt` subtitles, and optional `--lan` bind for local network playback:
+
+```bash
+./packages/player/native/pudn_player/pudn_player <any-file> [--pudn <descriptor.pudn>] [--sub <subs.srt|vtt>] [--port 8765] [--lan]
 ```
 
 ## Verification
 
-The package is organized into 16 units across 10 acyclic layers declared in [`units.toml`](units.toml). Changes are checked against the compiler, formatter, linter, dependency graph, and test suites:
-
 ```bash
-pudu check $(find src test tools -name '*.pudu')
-pudu fmt --check src test tools
-pudu lint src test tools
-pudu run tools/Dag.pudu check
-pudu test tools/DagTest.pudu
-pudu test test
+(cd packages/core && pudu check $(find src test tools examples -name '*.pudu') && pudu fmt --check src test tools examples && pudu lint src test tools examples && pudu run tools/Dag.pudu check && pudu test tools/DagTest.pudu && pudu test test)
+(cd packages/player && pudu check $(find src test -name '*.pudu') && pudu fmt --check src test && pudu lint src test && pudu test test)
+(cd packages/web && pudu check $(find src test -name '*.pudu') && pudu fmt --check src test && pudu lint src test && pudu test test)
 ```
 
 Contributions target `dev`. See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
