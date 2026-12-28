@@ -48,24 +48,32 @@ run_suite() {
   rm -f "${bin}"
 }
 
-echo "=== PUDN SECURITY LAB: STRICT UBSan ==="
-run_suite "p0_memory"   "${LAB_DIR}/p0_memory_bounds.c"           "undefined"
-run_suite "p0_crypto"   "${LAB_DIR}/p0_crypto_integrity.c"        "undefined"
-run_suite "p1_dist"     "${LAB_DIR}/p1_distributed_adversarial.c" "undefined"
-run_suite "p0_security" "${PLAYER_DIR}/bench/verify_security.c"   "undefined"
-run_suite "p2_scale"    "${LAB_DIR}/p2_scale_sybil_eclipse.c"     "undefined"
+echo "=== PUDN SECURITY LAB: STRICT UBSan (P0 / P1 / P2) ==="
+run_suite "p0_rfc"      "${ACCEL_DIR}/bench/verify_native.c"         "undefined"
+run_suite "p0_memory"   "${LAB_DIR}/p0_memory_bounds.c"              "undefined"
+run_suite "p0_crypto"   "${LAB_DIR}/p0_crypto_integrity.c"           "undefined"
+run_suite "p0_security" "${PLAYER_DIR}/bench/verify_security.c"      "undefined"
+run_suite "p1_dist"     "${LAB_DIR}/p1_distributed_adversarial.c"    "undefined"
+run_suite "p1_net"      "${LAB_DIR}/p1_network_faults.c"             "undefined"
+run_suite "p1_space"    "${PLAYER_DIR}/bench/stress_space_adversarial.c" "undefined"
+run_suite "p2_scale"    "${LAB_DIR}/p2_scale_sybil_eclipse.c"        "undefined"
+run_suite "p2_props"    "${LAB_DIR}/p2_state_machine_props.c"        "undefined"
 
 echo "=== PUDN SECURITY LAB: P2 CROSS-IMPLEMENTATION CONFORMANCE (Python 3 vs C11) ==="
 python3 "${LAB_DIR}/p2_conformance_py.py"
+
+echo "=== PUDN SECURITY LAB: P3 CHAOS, FAILOVER & RESOURCE BUDGETS ==="
+bash "${LAB_DIR}/p3_chaos_resilience.sh"
 
 # Probe host TSan runtime support (runs automatically on Linux CI & compatible macOS toolchains)
 if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=thread - -o /tmp/pudn_tsan_probe 2>/dev/null && /tmp/pudn_tsan_probe 2>/dev/null; then
   rm -f /tmp/pudn_tsan_probe
   echo "=== PUDN SECURITY LAB: ThreadSanitizer (TSan) ==="
   run_suite "p1_dist" "${LAB_DIR}/p1_distributed_adversarial.c" "thread"
+  run_suite "p1_net"  "${LAB_DIR}/p1_network_faults.c"          "thread"
 else
   rm -f /tmp/pudn_tsan_probe
   echo "=== [SKIP] Host TSan runtime unavailable on this OS toolchain (UBSan + 8-thread concurrency passed) ==="
 fi
 
-echo "ALL PUDN SECURITY LAB P0/P1 SUITES PASSED!"
+echo "ALL PUDN SECURITY LAB P0/P1/P2/P3 SUITES PASSED!"
