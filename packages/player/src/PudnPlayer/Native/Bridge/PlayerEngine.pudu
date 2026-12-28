@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnPlayer.Native.Bridge.PlayerEngine — C11 FFI bridge for the universal verified PUDN media and file player */
+@since("0.1.0")
+module PudnPlayer.Native.Bridge.PlayerEngine
+
+import Std.Show as Show
+
+foreign "native/pudn_player/libpudn_player.dylib" {
+  fn playerAbiVersionRaw symbol "pudn_player_abi_version" () -> Int32
+}
+
+/** Expected C11 player library ABI version. */
+@since("0.1.0")
+export const EXPECTED_ABI_VERSION: Int32 = 2
+
+/** Default loopback bind host for local browser and external player streaming. */
+@since("0.1.0")
+export const DEFAULT_LOOPBACK_HOST: Str = "127.0.0.1"
+
+/** LAN bind host used when casting to receivers on the local network. */
+@since("0.1.0")
+export const DEFAULT_LAN_HOST: Str = "0.0.0.0"
+
+/** Default HTTP/1.1 206 Partial Content streaming port. */
+@since("0.1.0")
+export const DEFAULT_HTTP_PORT: Int = 8765
+
+/** Default verified block size in bytes for progressive streaming. */
+@since("0.1.0")
+export const DEFAULT_BLOCK_SIZE_BYTES: Int = 16384
+
+/** @PudnPlayer.Native.Bridge.PlayerEngine.MediaKind — universal container classification */
+@since("0.1.0")
+export type MediaKind =
+  | UnknownMedia
+  | VideoMedia
+  | AudioMedia
+  | ImageMedia
+  | DocumentMedia
+  | SubtitleMedia
+  | BinaryMedia
+
+/** @PudnPlayer.Native.Bridge.PlayerEngine.PlayerConfig — runtime configuration for the C11 player server */
+@since("0.1.0")
+export type PlayerConfig = {
+  mediaPath: Str,
+  descriptorPath: Str,
+  subtitlePath: Str,
+  port: Int,
+  allowLan: Bool,
+  blockSizeBytes: Int
+}
+
+/** Factory lookup mapping integer C11 media kind codes to MediaKind values. */
+const MEDIA_KIND_BY_CODE: Array[(Int32, MediaKind)] = [
+  (0, UnknownMedia),
+  (1, VideoMedia),
+  (2, AudioMedia),
+  (3, ImageMedia),
+  (4, DocumentMedia),
+  (5, SubtitleMedia),
+  (6, BinaryMedia)
+]
+
+/** Returns the ABI version exported by libpudn_player.dylib. */
+@since("0.1.0")
+export fn abiVersion() -> Int32 {
+  unsafe(foreign) {
+    playerAbiVersionRaw()
+  }
+}
+
+/** Returns true when libpudn_player.dylib matches the expected ABI version. */
+@since("0.1.0")
+export fn isAvailable() -> Bool {
+  abiVersion() == EXPECTED_ABI_VERSION
+}
+
+/** Resolves a C11 media kind code into a typed MediaKind via the factory table. */
+@since("0.1.0")
+export fn mediaKindFromCode(code: Int32) -> MediaKind {
+  var resolved: MediaKind = UnknownMedia
+  for entry in MEDIA_KIND_BY_CODE {
+    if entry[0] == code {
+      resolved = entry[1]
+    }
+  }
+  resolved
+}
+
+/** Constructs a safe loopback PlayerConfig for any file path. */
+@since("0.1.0")
+export fn defaultConfig(mediaPath: Str, descriptorPath: Str) -> PlayerConfig {
+  PlayerConfig {
+    mediaPath: mediaPath,
+    descriptorPath: descriptorPath,
+    subtitlePath: "",
+    port: DEFAULT_HTTP_PORT,
+    allowLan: false,
+    blockSizeBytes: DEFAULT_BLOCK_SIZE_BYTES
+  }
+}
+
+/** Computes the local HTTP/1.1 206 Range stream URL for a file name. */
+@since("0.1.0")
+export fn streamUrl(cfg: &PlayerConfig, fileName: Str) -> Str {
+  let host: Str = if cfg.allowLan {
+    DEFAULT_LAN_HOST
+  } else {
+    DEFAULT_LOOPBACK_HOST
+  }
+  "http://" + host + ":" + Show.show(&cfg.port) + "/stream/" + fileName
+}

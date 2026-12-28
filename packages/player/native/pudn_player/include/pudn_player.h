@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Copyright (C) 2026 Chris M. Perez Santiago
+ *
+ * Public C11 ABI for the PUDN universal verified media and file player,
+ * HTTP/1.1 206 Partial Content streaming server, multi-container prober,
+ * subtitle converter, and POSIX TCP peer block exchange engine.
+ */
+#ifndef PUDN_PLAYER_H
+#define PUDN_PLAYER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PUDN_PLAYER_ABI_VERSION 2
+#define PUDN_PLAYER_MAX_BLOCKS 65536u
+#define PUDN_PLAYER_DEFAULT_BLOCK_BYTES 16384u
+
+#define PUDN_PLAYER_OK 0
+#define PUDN_PLAYER_ERR_ARG (-1)
+#define PUDN_PLAYER_ERR_IO (-2)
+#define PUDN_PLAYER_ERR_INTEGRITY (-3)
+#define PUDN_PLAYER_ERR_NET (-4)
+#define PUDN_PLAYER_ERR_OOM (-5)
+
+#define PUDN_MEDIA_UNKNOWN 0
+#define PUDN_MEDIA_VIDEO 1
+#define PUDN_MEDIA_AUDIO 2
+#define PUDN_MEDIA_IMAGE 3
+#define PUDN_MEDIA_DOCUMENT 4
+#define PUDN_MEDIA_SUBTITLE 5
+#define PUDN_MEDIA_BINARY 6
+
+typedef struct {
+  uint64_t file_size;
+  uint64_t moov_offset;
+  uint64_t moov_size;
+  uint64_t mdat_offset;
+  uint64_t duration_ms;
+  int32_t is_faststart; /* 1 when moov precedes mdat for instant streaming */
+  char brand[5];        /* 4-byte ISO-BMFF major brand + NUL */
+} pudn_mp4_info;
+
+typedef struct {
+  int32_t kind;            /* PUDN_MEDIA_* classification */
+  int32_t browser_playable;/* 1 when standard HTML5 elements decode natively */
+  int32_t is_faststart;    /* 1 when container index precedes media payload */
+  uint64_t file_size;
+  uint64_t duration_ms;
+  char mime_type[64];
+  char container[16];
+  char filename[256];
+} pudn_media_info;
+
+typedef struct {
+  uint64_t total_bytes;
+  uint32_t block_count;
+  uint32_t block_size;
+  uint32_t verified_blocks;
+  uint64_t bytes_streamed;
+  uint32_t seek_count;
+  uint32_t corrupt_rejected;
+  uint32_t cache_hits;
+} pudn_stream_stats;
+
+typedef struct pudn_stream_ctx pudn_stream_ctx;
+
+int32_t pudn_player_abi_version(void);
+
+/* ISO-BMFF MP4 container probe */
+int32_t pudn_mp4_probe_buf(const uint8_t *data, size_t len, pudn_mp4_info *out);
+int32_t pudn_mp4_probe_file(const char *path, pudn_mp4_info *out);
+
+/* Universal format-agnostic media and file probe */
+int32_t pudn_media_probe_buf(
+  const uint8_t *data,
+  size_t len,
+  const char *filename,
+  pudn_media_info *out
+);
+int32_t pudn_media_probe_file(const char *path, pudn_media_info *out);
+
+/* On-the-fly SRT to WebVTT subtitle converter */
+int32_t pudn_subtitle_srt_to_vtt(
+  const uint8_t *srt,
+  size_t srt_len,
+  char *out_vtt,
+  size_t max_out,
+  size_t *out_len
+);
+
+/* Verified on-demand block streamer */
+pudn_stream_ctx *pudn_stream_open_file(
+  const char *media_path,
+  const char *pudn_path,
+  uint32_t block_size
+);
+void pudn_stream_close(pudn_stream_ctx *ctx);
+int32_t pudn_stream_attach_subtitle_file(pudn_stream_ctx *ctx, const char *sub_path);
+const char *pudn_stream_subtitle_vtt(const pudn_stream_ctx *ctx);
+int32_t pudn_stream_read_range(
+  pudn_stream_ctx *ctx,
+  uint64_t offset,
+  size_t length,
+  uint8_t *out_buf,
+  size_t *out_read
+);
+int32_t pudn_stream_get_stats(const pudn_stream_ctx *ctx, pudn_stream_stats *out);
+int32_t pudn_stream_get_mp4_info(const pudn_stream_ctx *ctx, pudn_mp4_info *out);
+int32_t pudn_stream_get_media_info(const pudn_stream_ctx *ctx, pudn_media_info *out);
+int32_t pudn_stream_block_digest_hex(const pudn_stream_ctx *ctx, uint32_t index, char out_hex[65]);
+int32_t pudn_stream_is_block_verified(const pudn_stream_ctx *ctx, uint32_t index);
+const char *pudn_stream_share_link(const pudn_stream_ctx *ctx);
+const char *pudn_stream_object_id(const pudn_stream_ctx *ctx);
+const char *pudn_stream_descriptor_json(const pudn_stream_ctx *ctx);
+
+/* Fault injection helper for adversarial verification */
+int32_t pudn_stream_corrupt_source_block_for_test(pudn_stream_ctx *ctx, uint32_t index);
+
+/* POSIX TCP HTTP/1.1 206 Partial Content Range streaming server */
+int32_t pudn_http_listen(uint16_t port, uint16_t *bound_port);
+int32_t pudn_http_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_port);
+int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx);
+int32_t pudn_http_run_loop(int32_t listen_fd, pudn_stream_ctx *ctx);
+
+/* POSIX TCP binary peer-to-peer block exchange */
+int32_t pudn_peer_listen(uint16_t port, uint16_t *bound_port);
+int32_t pudn_peer_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_port);
+int32_t pudn_peer_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx);
+int32_t pudn_peer_fetch_block(
+  const char *host,
+  uint16_t port,
+  const char digest_hex[65],
+  uint8_t *out_buf,
+  size_t max_len,
+  size_t *out_len
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PUDN_PLAYER_H */

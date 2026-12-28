@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnPlayer — public facade for the PUDN universal verified media and file player package */
+@since("0.1.0")
+module PudnPlayer
+
+import PudnPlayer.Native.Bridge.PlayerEngine as Engine
+import PudnPlayer.Native.Bridge.PlayerEngine {MediaKind, PlayerConfig}
+
+/** Returns the native C11 player ABI version. */
+@since("0.1.0")
+export fn abiVersion() -> Int32 {
+  Engine.abiVersion()
+}
+
+/** Returns true when the native C11 player engine is loaded and compatible. */
+@since("0.1.0")
+export fn isAvailable() -> Bool {
+  Engine.isAvailable()
+}
+
+/** Builds a default loopback PlayerConfig for any local file and optional descriptor. */
+@since("0.1.0")
+export fn defaultConfig(mediaPath: Str, descriptorPath: Str) -> PlayerConfig {
+  Engine.defaultConfig(mediaPath, descriptorPath)
+}
+
+/** Classifies a C11 media kind integer code into MediaKind. */
+@since("0.1.0")
+export fn mediaKindFromCode(code: Int32) -> MediaKind {
+  Engine.mediaKindFromCode(code)
+}
+
+/** Builds the verified HTTP 206 stream URL for browser, external player, or LAN playback. */
+@since("0.1.0")
+export fn streamUrl(cfg: &PlayerConfig, fileName: Str) -> Str {
+  Engine.streamUrl(cfg, fileName)
+}

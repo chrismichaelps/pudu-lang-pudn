@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnPlayer.PlayerEngineTest — verification suite for the PUDN universal C11 player FFI package */
+module PudnPlayer.PlayerEngineTest
+
+import Std.Io as Io
+import Std.Test as Test
+import PudnPlayer.Native.Bridge.PlayerEngine as Engine
+import PudnPlayer as Player
+
+fn checkAbiAvailable() -> Bool {
+  Player.abiVersion() == Engine.EXPECTED_ABI_VERSION && Player.isAvailable()
+}
+
+fn checkMediaKindFactory() -> Bool {
+  Player.mediaKindFromCode(1) == Engine.VideoMedia &&
+  Player.mediaKindFromCode(2) == Engine.AudioMedia &&
+  Player.mediaKindFromCode(3) == Engine.ImageMedia &&
+  Player.mediaKindFromCode(4) == Engine.DocumentMedia &&
+  Player.mediaKindFromCode(5) == Engine.SubtitleMedia &&
+  Player.mediaKindFromCode(6) == Engine.BinaryMedia &&
+  Player.mediaKindFromCode(99) == Engine.UnknownMedia
+}
+
+fn checkStreamUrlBuilder() -> Bool {
+  let cfg = Player.defaultConfig("/tmp/movie.mkv", "/tmp/movie.pudn")
+  Player.streamUrl(&cfg, "movie.mkv") == "http://127.0.0.1:8765/stream/movie.mkv"
+}
+
+fn main() -> Int {
+  let checks = Test.suite("PlayerEngine", &[
+      Test.that("native C11 player ABI is available and matches expected version", checkAbiAvailable()),
+      Test.that("universal media kind factory classifies all container families", checkMediaKindFactory()),
+      Test.that("default config builds loopback HTTP 206 stream URL for arbitrary files", checkStreamUrlBuilder())
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}
