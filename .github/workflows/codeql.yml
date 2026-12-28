@@ -47,6 +47,7 @@ jobs:
         run: |
           bash packages/core/native/pudn_accel/build.sh
           bash packages/player/native/pudn_player/build.sh
+          bash packages/sdk/native/pudn_sdk/build.sh
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3

@@ -24,13 +24,14 @@ jobs:
         run: |
           bash packages/core/native/pudn_accel/build.sh
           bash packages/player/native/pudn_player/build.sh
+          bash packages/sdk/native/pudn_sdk/build.sh
 
       - name: Audit C/H SPDX headers and comment conventions
         run: |
           python3 -c '
           import pathlib, re, sys
           bad = []
-          for root in ["packages/core/native/pudn_accel", "packages/player/native/pudn_player", "packages/desktop/native/pudn_webview"]:
+          for root in ["packages/core/native/pudn_accel", "packages/player/native/pudn_player", "packages/desktop/native/pudn_webview", "packages/sdk/native/pudn_sdk"]:
               for p in sorted(pathlib.Path(root).rglob("*")):
                   if p.suffix not in (".c", ".h"): continue
                   txt = p.read_text()
@@ -38,7 +39,7 @@ jobs:
                   if "/**" in txt or "`" in txt or "/* ---" in txt: bad.append((str(p), "style"))
                   for i, line in enumerate(txt.splitlines(), 1):
                       if re.search(r"/\*\s*\d+[a-z]?\.", line): bad.append((f"{p}:{i}", "numeric"))
-                      if "//" in line and "http://" not in line and "pudn://" not in line: bad.append((f"{p}:{i}", "//"))
+                      if "//" in line.replace("://", ""): bad.append((f"{p}:{i}", "//"))
           if bad: print("VIOLATIONS:", bad); sys.exit(1)
           print("ALL C/H FILES CLEAN: 0 violations")
           '
@@ -86,6 +87,11 @@ jobs:
             packages/core/native/pudn_accel/src/geo/haversine.c \
             packages/core/native/pudn_accel/src/sync/bloom.c \
             packages/core/native/pudn_accel/src/sync/custody.c \
+            packages/player/native/pudn_player/src/json_doc.c \
+            packages/player/native/pudn_player/src/descriptor.c \
+            packages/player/native/pudn_player/src/link.c \
+            packages/player/native/pudn_player/src/net.c \
+            packages/player/native/pudn_player/src/http_core.c \
             packages/player/native/pudn_player/src/mp4_probe.c \
             packages/player/native/pudn_player/src/media_probe.c \
             packages/player/native/pudn_player/src/subtitle.c \
@@ -119,6 +125,11 @@ jobs:
             packages/core/native/pudn_accel/src/geo/haversine.c \
             packages/core/native/pudn_accel/src/sync/bloom.c \
             packages/core/native/pudn_accel/src/sync/custody.c \
+            packages/player/native/pudn_player/src/json_doc.c \
+            packages/player/native/pudn_player/src/descriptor.c \
+            packages/player/native/pudn_player/src/link.c \
+            packages/player/native/pudn_player/src/net.c \
+            packages/player/native/pudn_player/src/http_core.c \
             packages/player/native/pudn_player/src/mp4_probe.c \
             packages/player/native/pudn_player/src/media_probe.c \
             packages/player/native/pudn_player/src/subtitle.c \
@@ -132,6 +143,30 @@ jobs:
             packages/player/native/pudn_player/security_lab/fuzz_parsers.c \
             -lm -o /tmp/pudn_libfuzzer
           /tmp/pudn_libfuzzer -max_total_time=10 packages/player/native/pudn_player/security_lab/corpus
+
+      - name: Run SDK session tests under UBSan
+        run: bash packages/sdk/native/pudn_sdk/test/run.sh undefined
+
+      - name: Run SDK session tests under ASan with leak detection on Linux
+        if: runner.os == 'Linux'
+        run: DETECT_LEAKS=1 bash packages/sdk/native/pudn_sdk/test/run.sh address
+
+      - name: Run SDK session tests under TSan on Linux
+        if: runner.os == 'Linux'
+        run: bash packages/sdk/native/pudn_sdk/test/run.sh thread
+
+      - name: Exchange objects between the SDK and the standalone node
+        run: bash packages/sdk/native/pudn_sdk/test/interop.sh
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run JavaScript client tests against the native tools
+        run: cd packages/sdk/js && npm test
+
+      - name: Check the desktop app's page
+        run: node --test packages/desktop/test/frontend/page.test.mjs
 
       - name: Run Multi-Node Chaos, Resume & Self-Healing Stress Suite
         run: bash packages/player/native/pudn_player/bench/stress_nodes.sh
