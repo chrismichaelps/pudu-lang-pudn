@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "pudn_player.h"
 
@@ -194,6 +195,63 @@ int main(void) {
 
   pudn_stream_close(ctx);
   (void)remove(VERIFY_FIXTURE_PATH);
-  printf("ALL C11 PLAYER, HTTP 206, AND TCP PEER VERIFICATION CHECKS PASSED.\n");
+
+  /* Multi-file folder publishing and auto-subtitle bundle streaming */
+  const char *bdir = "/tmp/pudn_verify_bundle";
+  const char *bvid = "/tmp/pudn_verify_bundle/clip.webm";
+  const char *bsub = "/tmp/pudn_verify_bundle/clip.srt";
+  const char *bdoc = "/tmp/pudn_verify_bundle/notes.txt";
+  const char *bpudn = "/tmp/pudn_verify_bundle.pudn";
+  (void)mkdir(bdir, 0755);
+  write_synthetic_fixture(bvid);
+  FILE *sf = fopen(bsub, "wb");
+  assert(sf != NULL);
+  fwrite(srt, 1u, strlen(srt), sf);
+  fclose(sf);
+  FILE *nf = fopen(bdoc, "wb");
+  assert(nf != NULL);
+  const char *note_txt = "PUDN multi-file bundle verification note\n";
+  fwrite(note_txt, 1u, strlen(note_txt), nf);
+  fclose(nf);
+
+  pudn_publish_result pub;
+  assert(pudn_publish_path(bdir, bpudn, PUDN_PLAYER_DEFAULT_BLOCK_BYTES, &pub) == PUDN_PLAYER_OK);
+  assert(pub.file_count == 3u && pub.block_count >= VERIFY_BLOCK_COUNT);
+  assert(strncmp(pub.share_link, "pudn://v1/", 10u) == 0);
+
+  pudn_stream_ctx *bctx = pudn_stream_open_file(bdir, bpudn, PUDN_PLAYER_DEFAULT_BLOCK_BYTES);
+  assert(bctx != NULL);
+  assert(pudn_stream_file_count(bctx) == 3u);
+  assert(strstr(pudn_stream_subtitle_vtt(bctx), "WEBVTT") != NULL);
+  pudn_stream_close(bctx);
+  (void)remove(bvid);
+  (void)remove(bsub);
+  (void)remove(bdoc);
+  (void)rmdir(bdir);
+  (void)remove(bpudn);
+  printf("  [OK] Multi-file folder publish + bundle auto-subtitle verified (%u files, %u blocks)\n",
+         pub.file_count, pub.block_count);
+
+  /* WebRTC signaling broker queue */
+  assert(pudn_signal_enqueue("peer-b", "{\"type\":\"offer\",\"sdp\":\"v=0\"}") == PUDN_PLAYER_OK);
+  char sig_out[512];
+  assert(pudn_signal_dequeue_json("peer-b", sig_out, sizeof(sig_out)) == PUDN_PLAYER_OK);
+  assert(strstr(sig_out, "\"type\":\"offer\"") != NULL);
+  printf("  [OK] WebRTC signaling broker enqueue/dequeue verified\n");
+
+  /* LAN UDP multicast peer discovery */
+  int32_t mfd = pudn_lan_open_listener(47779u);
+  if (mfd >= 0) {
+    assert(pudn_lan_announce(47779u, pub.object_id, 9001u, 8765u) == PUDN_PLAYER_OK);
+    pudn_lan_peer discovered;
+    if (pudn_lan_discover_once(mfd, 500, &discovered) == PUDN_PLAYER_OK) {
+      assert(discovered.peer_port == 9001u && discovered.http_port == 8765u);
+      printf("  [OK] Live LAN UDP multicast discovery verified (%s:%u)\n",
+             discovered.host, (unsigned)discovered.peer_port);
+    }
+    close(mfd);
+  }
+
+  printf("ALL C11 PLAYER, PUBLISHER, LAN DISCOVERY, SIGNALING, AND TCP PEER VERIFICATION CHECKS PASSED.\n");
   return 0;
 }

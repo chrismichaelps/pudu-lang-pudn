@@ -120,10 +120,14 @@ static int parse_range_header(const char *req, uint64_t total, uint64_t *out_sta
   return 1;
 }
 
-static int route_is_index(const char *p)      { return strcmp(p, PUDN_PLAYER_ROUTE_ROOT) == 0 || strcmp(p, PUDN_PLAYER_ROUTE_INDEX) == 0; }
-static int route_is_subtitles(const char *p)  { return strcmp(p, PUDN_PLAYER_ROUTE_SUBTITLES) == 0; }
-static int route_is_status(const char *p)     { return strcmp(p, PUDN_PLAYER_ROUTE_STATUS) == 0; }
-static int route_is_descriptor(const char *p) { return strcmp(p, PUDN_PLAYER_ROUTE_DESCRIPTOR) == 0; }
+static int route_is_index(const char *p)       { return strcmp(p, PUDN_PLAYER_ROUTE_ROOT) == 0 || strcmp(p, PUDN_PLAYER_ROUTE_INDEX) == 0; }
+static int route_is_subtitles(const char *p)   { return strcmp(p, PUDN_PLAYER_ROUTE_SUBTITLES) == 0; }
+static int route_is_status(const char *p)      { return strcmp(p, PUDN_PLAYER_ROUTE_STATUS) == 0; }
+static int route_is_files(const char *p)       { return strcmp(p, PUDN_PLAYER_ROUTE_FILES) == 0; }
+static int route_is_peers(const char *p)       { return strcmp(p, PUDN_PLAYER_ROUTE_PEERS) == 0; }
+static int route_is_signal_post(const char *p) { return strncmp(p, PUDN_PLAYER_ROUTE_SIGNAL_POST, sizeof(PUDN_PLAYER_ROUTE_SIGNAL_POST) - 1u) == 0; }
+static int route_is_signal_poll(const char *p) { return strncmp(p, PUDN_PLAYER_ROUTE_SIGNAL_POLL, sizeof(PUDN_PLAYER_ROUTE_SIGNAL_POLL) - 1u) == 0; }
+static int route_is_descriptor(const char *p)  { return strcmp(p, PUDN_PLAYER_ROUTE_DESCRIPTOR) == 0; }
 static int route_is_payload(const char *p) {
   return strncmp(p, PUDN_PLAYER_ROUTE_STREAM, sizeof(PUDN_PLAYER_ROUTE_STREAM) - 1u) == 0 ||
          strncmp(p, PUDN_PLAYER_ROUTE_DOWNLOAD, sizeof(PUDN_PLAYER_ROUTE_DOWNLOAD) - 1u) == 0;
@@ -285,12 +289,115 @@ static int32_t handle_payload(const http_request_ctx *h) {
   return PUDN_PLAYER_OK;
 }
 
+static int32_t handle_files(const http_request_ctx *h) {
+  uint32_t count = pudn_stream_file_count(h->ctx);
+  char json[4096];
+  size_t w = 0u;
+  w += (size_t)snprintf(json + w, sizeof(json) - w, "[");
+  for (uint32_t i = 0; i < count && w + 256u < sizeof(json); ++i) {
+    pudn_bundle_file bf;
+    if (pudn_stream_get_file(h->ctx, i, &bf) != PUDN_PLAYER_OK) {
+      continue;
+    }
+    w += (size_t)snprintf(
+      json + w, sizeof(json) - w,
+      "%s{\"index\":%u,\"path\":\"%s\",\"offset\":%llu,\"length\":%llu,\"kindName\":\"%s\",\"mimeType\":\"%s\",\"browserPlayable\":%s}",
+      i == 0u ? "" : ",", bf.index, bf.rel_path,
+      (unsigned long long)bf.offset, (unsigned long long)bf.length,
+      pudn_media_kind_name(bf.kind), bf.mime_type,
+      bf.browser_playable ? "true" : "false"
+    );
+  }
+  w += (size_t)snprintf(json + w, sizeof(json) - w, "]");
+  char hdr[256];
+  int hlen = snprintf(
+    hdr, sizeof(hdr),
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    "Access-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+    w
+  );
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, json, w);
+  return PUDN_PLAYER_OK;
+}
+
+static int32_t handle_peers(const http_request_ctx *h) {
+  char json[512];
+  int jlen = snprintf(
+    json, sizeof(json),
+    "{\"objectId\":\"%s\",\"multicastGroup\":\"%s\",\"multicastPort\":%u,\"signaling\":\"active\"}",
+    pudn_stream_object_id(h->ctx), PUDN_LAN_MCAST_GROUP, (unsigned)PUDN_LAN_MCAST_PORT
+  );
+  char hdr[256];
+  int hlen = snprintf(
+    hdr, sizeof(hdr),
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    "Access-Control-Allow-Origin: *\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+    jlen
+  );
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, json, (size_t)jlen);
+  return PUDN_PLAYER_OK;
+}
+
+static int32_t handle_signal_post(const http_request_ctx *h) {
+  const char *body = strstr(h->req, "\r\n\r\n");
+  const char *to_param = strstr(h->path, "to=");
+  char target[64] = "*";
+  if (to_param != NULL) {
+    size_t i = 0u;
+    const char *p = to_param + 3;
+    while (*p != '\0' && *p != '&' && i + 1u < sizeof(target)) {
+      target[i++] = *p++;
+    }
+    target[i] = '\0';
+  }
+  if (body != NULL && body[4] != '\0') {
+    (void)pudn_signal_enqueue(target, body + 4);
+  }
+  const char *ok =
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    "Access-Control-Allow-Origin: *\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+  write_all(h->cfd, ok, strlen(ok));
+  return PUDN_PLAYER_OK;
+}
+
+static int32_t handle_signal_poll(const http_request_ctx *h) {
+  const char *peer_param = strstr(h->path, "peer=");
+  char peer[64] = "*";
+  if (peer_param != NULL) {
+    size_t i = 0u;
+    const char *p = peer_param + 5;
+    while (*p != '\0' && *p != '&' && i + 1u < sizeof(peer)) {
+      peer[i++] = *p++;
+    }
+    peer[i] = '\0';
+  }
+  char out[4096];
+  (void)pudn_signal_dequeue_json(peer, out, sizeof(out));
+  size_t olen = strlen(out);
+  char hdr[256];
+  int hlen = snprintf(
+    hdr, sizeof(hdr),
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    "Access-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+    olen
+  );
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, out, olen);
+  return PUDN_PLAYER_OK;
+}
+
 static const http_route_spec HTTP_ROUTE_TABLE[] = {
-  { route_is_index,      handle_index      },
-  { route_is_subtitles,  handle_subtitles  },
-  { route_is_status,     handle_status     },
-  { route_is_descriptor, handle_descriptor },
-  { route_is_payload,    handle_payload    }
+  { route_is_index,       handle_index       },
+  { route_is_subtitles,   handle_subtitles   },
+  { route_is_status,      handle_status      },
+  { route_is_files,       handle_files       },
+  { route_is_peers,       handle_peers       },
+  { route_is_signal_post, handle_signal_post },
+  { route_is_signal_poll, handle_signal_poll },
+  { route_is_descriptor,  handle_descriptor  },
+  { route_is_payload,     handle_payload     }
 };
 
 /*
@@ -366,6 +473,16 @@ int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   char method[16] = {0};
   char path[256] = {0};
   if (sscanf(req, "%15s %255s", method, path) != 2) {
+    close(cfd);
+    return PUDN_PLAYER_OK;
+  }
+
+  if (strcmp(method, "OPTIONS") == 0) {
+    const char *cors =
+      "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n"
+      "Access-Control-Allow-Methods: GET, POST, HEAD, OPTIONS\r\n"
+      "Access-Control-Allow-Headers: Content-Type, Range\r\nConnection: close\r\n\r\n";
+    write_all(cfd, cors, strlen(cors));
     close(cfd);
     return PUDN_PLAYER_OK;
   }

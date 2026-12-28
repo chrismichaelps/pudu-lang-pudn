@@ -3,8 +3,9 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Public C11 ABI for the PUDN universal verified media and file player,
- * HTTP/1.1 206 Partial Content streaming server, multi-container factory
- * prober, subtitle converter, and POSIX TCP peer block exchange engine.
+ * multi-file publisher, HTTP/1.1 206 Partial Content streaming server,
+ * LAN UDP multicast discovery, WebRTC signaling broker, subtitle converter,
+ * and POSIX TCP peer block exchange engine.
  */
 #ifndef PUDN_PLAYER_H
 #define PUDN_PLAYER_H
@@ -16,19 +17,26 @@
 extern "C" {
 #endif
 
-#define PUDN_PLAYER_ABI_VERSION 2
+#define PUDN_PLAYER_ABI_VERSION 3
 #define PUDN_PLAYER_MAX_BLOCKS 65536u
+#define PUDN_PLAYER_MAX_BUNDLE_FILES 512u
 #define PUDN_PLAYER_DEFAULT_BLOCK_BYTES 16384u
 #define PUDN_PLAYER_DEFAULT_HTTP_PORT 8765u
 #define PUDN_PLAYER_LOOPBACK_IPV4 0x7F000001u
 #define PUDN_PLAYER_LOOPBACK_HOST "127.0.0.1"
 #define PUDN_PLAYER_LAN_HOST "0.0.0.0"
+#define PUDN_LAN_MCAST_GROUP "239.255.77.77"
+#define PUDN_LAN_MCAST_PORT 47777u
 
 #define PUDN_PLAYER_ROUTE_ROOT "/"
 #define PUDN_PLAYER_ROUTE_INDEX "/index.html"
 #define PUDN_PLAYER_ROUTE_STREAM "/stream/"
 #define PUDN_PLAYER_ROUTE_DOWNLOAD "/download"
 #define PUDN_PLAYER_ROUTE_STATUS "/api/status"
+#define PUDN_PLAYER_ROUTE_FILES "/api/files"
+#define PUDN_PLAYER_ROUTE_PEERS "/api/peers"
+#define PUDN_PLAYER_ROUTE_SIGNAL_POST "/api/signal/post"
+#define PUDN_PLAYER_ROUTE_SIGNAL_POLL "/api/signal/poll"
 #define PUDN_PLAYER_ROUTE_DESCRIPTOR "/api/descriptor.pudn"
 #define PUDN_PLAYER_ROUTE_SUBTITLES "/subtitles.vtt"
 
@@ -71,6 +79,33 @@ typedef struct {
 } pudn_media_info;
 
 typedef struct {
+  uint32_t index;
+  uint64_t offset;
+  uint64_t length;
+  int32_t kind;
+  int32_t browser_playable;
+  char rel_path[256];
+  char mime_type[64];
+  char container[16];
+} pudn_bundle_file;
+
+typedef struct {
+  char object_id[160];
+  char merkle_root[65];
+  char share_link[384];
+  uint64_t total_bytes;
+  uint32_t block_count;
+  uint32_t file_count;
+} pudn_publish_result;
+
+typedef struct {
+  char host[64];
+  uint16_t peer_port;
+  uint16_t http_port;
+  char object_id[160];
+} pudn_lan_peer;
+
+typedef struct {
   uint64_t total_bytes;
   uint32_t block_count;
   uint32_t block_size;
@@ -108,7 +143,15 @@ int32_t pudn_subtitle_srt_to_vtt(
   size_t *out_len
 );
 
-/* Verified on-demand block streamer */
+/* Single-file and multi-file folder publisher */
+int32_t pudn_publish_path(
+  const char *input_path,
+  const char *out_pudn_path,
+  uint32_t block_size,
+  pudn_publish_result *out
+);
+
+/* Verified on-demand block streamer (single file or folder bundle) */
 pudn_stream_ctx *pudn_stream_open_file(
   const char *media_path,
   const char *pudn_path,
@@ -117,6 +160,8 @@ pudn_stream_ctx *pudn_stream_open_file(
 void pudn_stream_close(pudn_stream_ctx *ctx);
 int32_t pudn_stream_attach_subtitle_file(pudn_stream_ctx *ctx, const char *sub_path);
 const char *pudn_stream_subtitle_vtt(const pudn_stream_ctx *ctx);
+uint32_t pudn_stream_file_count(const pudn_stream_ctx *ctx);
+int32_t pudn_stream_get_file(const pudn_stream_ctx *ctx, uint32_t index, pudn_bundle_file *out);
 int32_t pudn_stream_read_range(
   pudn_stream_ctx *ctx,
   uint64_t offset,
@@ -136,7 +181,7 @@ const char *pudn_stream_descriptor_json(const pudn_stream_ctx *ctx);
 /* Fault injection helper for adversarial verification */
 int32_t pudn_stream_corrupt_source_block_for_test(pudn_stream_ctx *ctx, uint32_t index);
 
-/* POSIX TCP HTTP/1.1 206 Partial Content Range streaming server */
+/* POSIX TCP HTTP/1.1 206 Partial Content Range streaming server + signaling */
 int32_t pudn_http_listen(uint16_t port, uint16_t *bound_port);
 int32_t pudn_http_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_port);
 int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx);
@@ -154,6 +199,20 @@ int32_t pudn_peer_fetch_block(
   size_t max_len,
   size_t *out_len
 );
+
+/* LAN UDP multicast peer announcement and discovery */
+int32_t pudn_lan_open_listener(uint16_t port);
+int32_t pudn_lan_announce(
+  uint16_t mcast_port,
+  const char *object_id,
+  uint16_t peer_port,
+  uint16_t http_port
+);
+int32_t pudn_lan_discover_once(int32_t mcast_fd, int32_t timeout_ms, pudn_lan_peer *out);
+
+/* WebRTC signaling queue helpers */
+int32_t pudn_signal_enqueue(const char *to_peer, const char *payload_json);
+int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t max_out);
 
 #ifdef __cplusplus
 }

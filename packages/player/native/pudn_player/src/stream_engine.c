@@ -2,14 +2,17 @@
 /*
  * Copyright (C) 2026 Chris M. Perez Santiago
  */
+#define _POSIX_C_SOURCE 200809L
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "pudn_accel.h"
 #include "pudn_player.h"
 
 struct pudn_stream_ctx {
-  uint8_t *source_bytes;   /* Backing origin media bytes */
+  uint8_t *source_bytes;   /* Backing origin payload bytes */
   uint64_t total_bytes;
   uint32_t block_size;
   uint32_t block_count;
@@ -19,6 +22,8 @@ struct pudn_stream_ctx {
   pudn_stream_stats stats;
   pudn_mp4_info mp4;
   pudn_media_info media;
+  pudn_bundle_file *files;
+  uint32_t file_count;
   char object_id[160];
   char share_link[384];
   char *descriptor_json;
@@ -81,9 +86,69 @@ static void extract_json_str(const char *json, const char *key, char *dst, size_
   dst[n] = '\0';
 }
 
+typedef struct {
+  char full[512];
+  char rel[256];
+  uint64_t size;
+} dir_entry_item;
+
+static int cmp_dir_entry(const void *a, const void *b) {
+  return strcmp(((const dir_entry_item *)a)->rel, ((const dir_entry_item *)b)->rel);
+}
+
+static int collect_dir_files(const char *dir_path, dir_entry_item **out_items, uint32_t *out_count) {
+  DIR *d = opendir(dir_path);
+  if (d == NULL) {
+    return PUDN_PLAYER_ERR_IO;
+  }
+  uint32_t cap = 16u;
+  uint32_t count = 0u;
+  dir_entry_item *items = (dir_entry_item *)calloc(cap, sizeof(dir_entry_item));
+  if (items == NULL) {
+    closedir(d);
+    return PUDN_PLAYER_ERR_OOM;
+  }
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (ent->d_name[0] == '.') {
+      continue;
+    }
+    char full[512];
+    snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
+    struct stat st;
+    if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
+      continue;
+    }
+    if (count >= PUDN_PLAYER_MAX_BUNDLE_FILES) {
+      break;
+    }
+    if (count == cap) {
+      cap *= 2u;
+      dir_entry_item *next = (dir_entry_item *)realloc(items, (size_t)cap * sizeof(dir_entry_item));
+      if (next == NULL) {
+        free(items);
+        closedir(d);
+        return PUDN_PLAYER_ERR_OOM;
+      }
+      items = next;
+    }
+    snprintf(items[count].full, sizeof(items[count].full), "%s", full);
+    snprintf(items[count].rel, sizeof(items[count].rel), "%s", ent->d_name);
+    items[count].size = (uint64_t)st.st_size;
+    ++count;
+  }
+  closedir(d);
+  if (count > 1u) {
+    qsort(items, count, sizeof(dir_entry_item), cmp_dir_entry);
+  }
+  *out_items = items;
+  *out_count = count;
+  return count > 0u ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_IO;
+}
+
 /*
  * NAME
- *      pudn_stream_open_file - open a media file and .pudn descriptor for verified streaming
+ *      pudn_stream_open_file - open a file or directory bundle for verified streaming
  *
  * SYNOPSIS
  *      pudn_stream_ctx *pudn_stream_open_file(const char *media_path,
@@ -91,10 +156,10 @@ static void extract_json_str(const char *json, const char *key, char *dst, size_
  *                                             uint32_t block_size);
  *
  * DESCRIPTION
- *      Loads media_path, probes MP4 faststart/duration metadata, indexes
- *      all blocks with SHA-256 via libpudn_accel, and optionally loads the
- *      signed .pudn descriptor JSON at pudn_path to populate objectId and
- *      the pudn:// share link.
+ *      Loads media_path (either a single regular file or a directory of files),
+ *      classifies all entries via the media factory prober, auto-attaches any
+ *      bundled SRT/WebVTT subtitle track, indexes all blocks with SHA-256 via
+ *      libpudn_accel, and loads an optional .pudn descriptor from pudn_path.
  *
  * RETURN VALUE
  *      Returns an initialized pudn_stream_ctx pointer, or NULL on error.
@@ -111,39 +176,114 @@ pudn_stream_ctx *pudn_stream_open_file(
     block_size = PUDN_PLAYER_DEFAULT_BLOCK_BYTES;
   }
 
-  FILE *fp = fopen(media_path, "rb");
-  if (fp == NULL) {
-    return NULL;
-  }
-  if (fseek(fp, 0, SEEK_END) != 0) {
-    fclose(fp);
-    return NULL;
-  }
-  long sz = ftell(fp);
-  if (sz <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
-    fclose(fp);
+  struct stat path_st;
+  if (stat(media_path, &path_st) != 0) {
     return NULL;
   }
 
   pudn_stream_ctx *ctx = (pudn_stream_ctx *)calloc(1u, sizeof(*ctx));
   if (ctx == NULL) {
-    fclose(fp);
     return NULL;
   }
-  ctx->source_bytes = (uint8_t *)malloc((size_t)sz);
-  if (ctx->source_bytes == NULL) {
-    fclose(fp);
-    free(ctx);
-    return NULL;
-  }
-  if (fread(ctx->source_bytes, 1u, (size_t)sz, fp) != (size_t)sz) {
-    fclose(fp);
-    pudn_stream_close(ctx);
-    return NULL;
-  }
-  fclose(fp);
 
-  ctx->total_bytes = (uint64_t)sz;
+  if (S_ISDIR(path_st.st_mode)) {
+    dir_entry_item *items = NULL;
+    uint32_t count = 0u;
+    if (collect_dir_files(media_path, &items, &count) != PUDN_PLAYER_OK) {
+      pudn_stream_close(ctx);
+      return NULL;
+    }
+    uint64_t total = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+      total += items[i].size;
+    }
+    ctx->source_bytes = total > 0u ? (uint8_t *)malloc((size_t)total) : NULL;
+    ctx->files = (pudn_bundle_file *)calloc(count, sizeof(pudn_bundle_file));
+    if ((total > 0u && ctx->source_bytes == NULL) || ctx->files == NULL) {
+      free(items);
+      pudn_stream_close(ctx);
+      return NULL;
+    }
+    ctx->file_count = count;
+    ctx->total_bytes = total;
+    uint64_t cursor = 0u;
+    int primary_picked = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+      FILE *fp = fopen(items[i].full, "rb");
+      if (fp == NULL || (items[i].size > 0u && fread(ctx->source_bytes + cursor, 1u, (size_t)items[i].size, fp) != (size_t)items[i].size)) {
+        if (fp != NULL) {
+          fclose(fp);
+        }
+        free(items);
+        pudn_stream_close(ctx);
+        return NULL;
+      }
+      fclose(fp);
+      pudn_media_info minfo;
+      (void)pudn_media_probe_buf(ctx->source_bytes + cursor, (size_t)items[i].size, items[i].rel, &minfo);
+      ctx->files[i].index = i;
+      ctx->files[i].offset = cursor;
+      ctx->files[i].length = items[i].size;
+      ctx->files[i].kind = minfo.kind;
+      ctx->files[i].browser_playable = minfo.browser_playable;
+      snprintf(ctx->files[i].rel_path, sizeof(ctx->files[i].rel_path), "%s", items[i].rel);
+      snprintf(ctx->files[i].mime_type, sizeof(ctx->files[i].mime_type), "%s", minfo.mime_type);
+      snprintf(ctx->files[i].container, sizeof(ctx->files[i].container), "%s", minfo.container);
+      if (minfo.kind == PUDN_MEDIA_SUBTITLE && ctx->subtitle_vtt == NULL) {
+        (void)pudn_stream_attach_subtitle_file(ctx, items[i].full);
+      }
+      if (!primary_picked && (minfo.kind == PUDN_MEDIA_VIDEO || minfo.kind == PUDN_MEDIA_AUDIO || i == 0u)) {
+        ctx->media = minfo;
+        if (minfo.kind == PUDN_MEDIA_VIDEO || minfo.kind == PUDN_MEDIA_AUDIO) {
+          primary_picked = 1;
+        }
+      }
+      cursor += items[i].size;
+    }
+    free(items);
+  } else {
+    FILE *fp = fopen(media_path, "rb");
+    if (fp == NULL) {
+      pudn_stream_close(ctx);
+      return NULL;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+      fclose(fp);
+      pudn_stream_close(ctx);
+      return NULL;
+    }
+    long sz = ftell(fp);
+    if (sz <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
+      fclose(fp);
+      pudn_stream_close(ctx);
+      return NULL;
+    }
+    ctx->source_bytes = (uint8_t *)malloc((size_t)sz);
+    ctx->files = (pudn_bundle_file *)calloc(1u, sizeof(pudn_bundle_file));
+    if (ctx->source_bytes == NULL || ctx->files == NULL) {
+      fclose(fp);
+      pudn_stream_close(ctx);
+      return NULL;
+    }
+    if (fread(ctx->source_bytes, 1u, (size_t)sz, fp) != (size_t)sz) {
+      fclose(fp);
+      pudn_stream_close(ctx);
+      return NULL;
+    }
+    fclose(fp);
+    ctx->total_bytes = (uint64_t)sz;
+    ctx->file_count = 1u;
+    (void)pudn_media_probe_buf(ctx->source_bytes, (size_t)ctx->total_bytes, media_path, &ctx->media);
+    ctx->files[0].index = 0u;
+    ctx->files[0].offset = 0u;
+    ctx->files[0].length = ctx->total_bytes;
+    ctx->files[0].kind = ctx->media.kind;
+    ctx->files[0].browser_playable = ctx->media.browser_playable;
+    snprintf(ctx->files[0].rel_path, sizeof(ctx->files[0].rel_path), "%s", ctx->media.filename);
+    snprintf(ctx->files[0].mime_type, sizeof(ctx->files[0].mime_type), "%s", ctx->media.mime_type);
+    snprintf(ctx->files[0].container, sizeof(ctx->files[0].container), "%s", ctx->media.container);
+  }
+
   ctx->block_size = block_size;
   ctx->block_count = (uint32_t)((ctx->total_bytes + block_size - 1u) / block_size);
   if (ctx->block_count == 0u || ctx->block_count > PUDN_PLAYER_MAX_BLOCKS) {
@@ -171,9 +311,10 @@ pudn_stream_ctx *pudn_stream_open_file(
     }
   }
 
-  /* Probe universal media container and MP4 layout if applicable */
-  (void)pudn_media_probe_buf(ctx->source_bytes, (size_t)ctx->total_bytes, media_path, &ctx->media);
-  (void)pudn_mp4_probe_buf(ctx->source_bytes, (size_t)ctx->total_bytes, &ctx->mp4);
+  /* Probe ISO-BMFF layout only for single-file ISO-BMFF streams */
+  if (ctx->file_count == 1u) {
+    (void)pudn_mp4_probe_buf(ctx->source_bytes, (size_t)ctx->total_bytes, &ctx->mp4);
+  }
 
   /* Load optional signed .pudn descriptor from disk */
   char merkle_root[96] = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -224,9 +365,22 @@ void pudn_stream_close(pudn_stream_ctx *ctx) {
   free(ctx->source_bytes);
   free(ctx->expected_digests);
   free(ctx->verified_flags);
+  free(ctx->files);
   free(ctx->descriptor_json);
   free(ctx->subtitle_vtt);
   free(ctx);
+}
+
+uint32_t pudn_stream_file_count(const pudn_stream_ctx *ctx) {
+  return ctx != NULL ? ctx->file_count : 0u;
+}
+
+int32_t pudn_stream_get_file(const pudn_stream_ctx *ctx, uint32_t index, pudn_bundle_file *out) {
+  if (ctx == NULL || out == NULL || index >= ctx->file_count) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  *out = ctx->files[index];
+  return PUDN_PLAYER_OK;
 }
 
 /*

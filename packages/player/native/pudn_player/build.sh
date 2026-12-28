@@ -17,6 +17,8 @@ clang -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared \
   "${SCRIPT_DIR}/src/mp4_probe.c" \
   "${SCRIPT_DIR}/src/media_probe.c" \
   "${SCRIPT_DIR}/src/subtitle.c" \
+  "${SCRIPT_DIR}/src/publisher.c" \
+  "${SCRIPT_DIR}/src/lan_discovery.c" \
   "${SCRIPT_DIR}/src/stream_engine.c" \
   "${SCRIPT_DIR}/src/peer_wire.c" \
   "${SCRIPT_DIR}/src/http_server.c" \
