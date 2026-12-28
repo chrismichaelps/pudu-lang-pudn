@@ -151,9 +151,16 @@ int32_t pudn_webview_open_url(
   }
   return PUDN_WEBVIEW_OK;
 #elif defined(__linux__)
-  char cmd[512];
-  snprintf(cmd, sizeof(cmd), "xdg-open '%s' >/dev/null 2>&1 &", url);
-  return system(cmd) == 0 ? PUDN_WEBVIEW_OK : PUDN_WEBVIEW_ERR_RUNTIME;
+  pid_t pid = fork();
+  if (pid < 0) {
+    return PUDN_WEBVIEW_ERR_RUNTIME;
+  }
+  if (pid == 0) {
+    /* Invoke xdg-open directly without shell interpolation (prevents CWE-78) */
+    execlp("xdg-open", "xdg-open", url, (char *)NULL);
+    _exit(127);
+  }
+  return PUDN_WEBVIEW_OK;
 #else
   (void)title;
   (void)width;
