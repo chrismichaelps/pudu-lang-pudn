@@ -8,6 +8,34 @@
 #include <string.h>
 #include "pudn_player.h"
 
+typedef int (*pudn_media_match_fn)(const uint8_t *data, size_t len, const char *filename);
+typedef void (*pudn_media_enrich_fn)(const uint8_t *data, size_t len, pudn_media_info *out);
+
+typedef struct {
+  int32_t kind;
+  int32_t browser_playable;
+  int32_t is_faststart;
+  const char *mime_type;
+  const char *container;
+  pudn_media_match_fn match;
+  pudn_media_enrich_fn enrich;
+} pudn_media_factory_spec;
+
+typedef struct {
+  int32_t kind;
+  const char *name;
+} pudn_kind_label;
+
+static const pudn_kind_label KIND_LABEL_TABLE[] = {
+  { PUDN_MEDIA_UNKNOWN,  "unknown"  },
+  { PUDN_MEDIA_VIDEO,    "video"    },
+  { PUDN_MEDIA_AUDIO,    "audio"    },
+  { PUDN_MEDIA_IMAGE,    "image"    },
+  { PUDN_MEDIA_DOCUMENT, "document" },
+  { PUDN_MEDIA_SUBTITLE, "subtitle" },
+  { PUDN_MEDIA_BINARY,   "binary"   }
+};
+
 static void copy_str(char *dst, size_t dst_len, const char *src) {
   if (dst_len == 0u) {
     return;
@@ -46,9 +74,118 @@ static int has_ext_ci(const char *name, const char *ext) {
   return *dot == '\0' && *ext == '\0';
 }
 
+static int is_isobmff(const uint8_t *data, size_t len) {
+  return len >= 12u && memcmp(data + 4, "ftyp", 4) == 0;
+}
+
+static int is_ebml(const uint8_t *data, size_t len) {
+  return len >= 4u && data[0] == 0x1Au && data[1] == 0x45u &&
+         data[2] == 0xDFu && data[3] == 0xA3u;
+}
+
+static int is_riff_fourcc(const uint8_t *data, size_t len, const char fourcc[4]) {
+  return len >= 12u && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, fourcc, 4) == 0;
+}
+
+static int match_isobmff_m4a(const uint8_t *d, size_t l, const char *f) { return is_isobmff(d, l) && has_ext_ci(f, ".m4a"); }
+static int match_isobmff_mov(const uint8_t *d, size_t l, const char *f) { return is_isobmff(d, l) && has_ext_ci(f, ".mov"); }
+static int match_isobmff_any(const uint8_t *d, size_t l, const char *f) { (void)f; return is_isobmff(d, l); }
+static int match_webm(const uint8_t *d, size_t l, const char *f)        { return is_ebml(d, l) && has_ext_ci(f, ".webm"); }
+static int match_mkv(const uint8_t *d, size_t l, const char *f)         { (void)f; return is_ebml(d, l); }
+static int match_flac(const uint8_t *d, size_t l, const char *f)        { (void)f; return l >= 4u && memcmp(d, "fLaC", 4) == 0; }
+static int match_ogv(const uint8_t *d, size_t l, const char *f)         { return l >= 4u && memcmp(d, "OggS", 4) == 0 && has_ext_ci(f, ".ogv"); }
+static int match_ogg(const uint8_t *d, size_t l, const char *f)         { (void)f; return l >= 4u && memcmp(d, "OggS", 4) == 0; }
+static int match_wav(const uint8_t *d, size_t l, const char *f)         { (void)f; return is_riff_fourcc(d, l, "WAVE"); }
+static int match_webp(const uint8_t *d, size_t l, const char *f)        { (void)f; return is_riff_fourcc(d, l, "WEBP"); }
+static int match_avi(const uint8_t *d, size_t l, const char *f)         { (void)f; return is_riff_fourcc(d, l, "AVI "); }
+static int match_mp3(const uint8_t *d, size_t l, const char *f)         { return (l >= 3u && memcmp(d, "ID3", 3) == 0) || (l >= 2u && d[0] == 0xFFu && (d[1] & 0xE0u) == 0xE0u) || has_ext_ci(f, ".mp3"); }
+static int match_png(const uint8_t *d, size_t l, const char *f)         { (void)f; return l >= 8u && d[0] == 0x89u && memcmp(d + 1, "PNG", 3) == 0; }
+static int match_jpeg(const uint8_t *d, size_t l, const char *f)        { (void)f; return l >= 3u && d[0] == 0xFFu && d[1] == 0xD8u && d[2] == 0xFFu; }
+static int match_gif(const uint8_t *d, size_t l, const char *f)         { (void)f; return l >= 6u && (memcmp(d, "GIF89a", 6) == 0 || memcmp(d, "GIF87a", 6) == 0); }
+static int match_pdf(const uint8_t *d, size_t l, const char *f)         { (void)f; return l >= 5u && memcmp(d, "%PDF-", 5) == 0; }
+static int match_vtt(const uint8_t *d, size_t l, const char *f)         { return (l >= 6u && memcmp(d, "WEBVTT", 6) == 0) || has_ext_ci(f, ".vtt"); }
+static int match_srt(const uint8_t *d, size_t l, const char *f)         { (void)d; (void)l; return has_ext_ci(f, ".srt"); }
+static int match_text(const uint8_t *d, size_t l, const char *f)        { (void)d; (void)l; return has_ext_ci(f, ".txt") || has_ext_ci(f, ".md"); }
+static int match_json(const uint8_t *d, size_t l, const char *f)        { (void)d; (void)l; return has_ext_ci(f, ".json"); }
+
+static void enrich_isobmff(const uint8_t *data, size_t len, pudn_media_info *out) {
+  pudn_mp4_info box_info;
+  if (pudn_mp4_probe_buf(data, len, &box_info) == PUDN_PLAYER_OK) {
+    out->is_faststart = box_info.is_faststart;
+    out->duration_ms = box_info.duration_ms;
+  }
+}
+
+static const pudn_media_factory_spec MEDIA_FACTORY_TABLE[] = {
+  { PUDN_MEDIA_AUDIO,    1, 0, "audio/mp4",               "m4a",  match_isobmff_m4a, enrich_isobmff },
+  { PUDN_MEDIA_VIDEO,    1, 0, "video/quicktime",         "mov",  match_isobmff_mov, enrich_isobmff },
+  { PUDN_MEDIA_VIDEO,    1, 0, "video/mp4",               "mp4",  match_isobmff_any, enrich_isobmff },
+  { PUDN_MEDIA_VIDEO,    1, 1, "video/webm",              "webm", match_webm,        NULL           },
+  { PUDN_MEDIA_VIDEO,    0, 1, "video/x-matroska",        "mkv",  match_mkv,         NULL           },
+  { PUDN_MEDIA_AUDIO,    1, 1, "audio/flac",              "flac", match_flac,        NULL           },
+  { PUDN_MEDIA_VIDEO,    1, 1, "video/ogg",               "ogv",  match_ogv,         NULL           },
+  { PUDN_MEDIA_AUDIO,    1, 1, "audio/ogg",               "ogg",  match_ogg,         NULL           },
+  { PUDN_MEDIA_AUDIO,    1, 1, "audio/wav",               "wav",  match_wav,         NULL           },
+  { PUDN_MEDIA_IMAGE,    1, 0, "image/webp",              "webp", match_webp,        NULL           },
+  { PUDN_MEDIA_VIDEO,    0, 0, "video/x-msvideo",         "avi",  match_avi,         NULL           },
+  { PUDN_MEDIA_AUDIO,    1, 1, "audio/mpeg",              "mp3",  match_mp3,         NULL           },
+  { PUDN_MEDIA_IMAGE,    1, 0, "image/png",               "png",  match_png,         NULL           },
+  { PUDN_MEDIA_IMAGE,    1, 0, "image/jpeg",              "jpeg", match_jpeg,        NULL           },
+  { PUDN_MEDIA_IMAGE,    1, 0, "image/gif",               "gif",  match_gif,         NULL           },
+  { PUDN_MEDIA_DOCUMENT, 1, 0, "application/pdf",         "pdf",  match_pdf,         NULL           },
+  { PUDN_MEDIA_SUBTITLE, 1, 0, "text/vtt; charset=utf-8", "vtt",  match_vtt,         NULL           },
+  { PUDN_MEDIA_SUBTITLE, 1, 0, "text/plain; charset=utf-8","srt", match_srt,         NULL           },
+  { PUDN_MEDIA_DOCUMENT, 1, 0, "text/plain; charset=utf-8","text",match_text,        NULL           },
+  { PUDN_MEDIA_DOCUMENT, 1, 0, "application/json",        "json", match_json,        NULL           }
+};
+
+static const pudn_media_factory_spec DEFAULT_BINARY_SPEC = {
+  PUDN_MEDIA_BINARY, 0, 0, "application/octet-stream", "binary", NULL, NULL
+};
+
+static void apply_factory_spec(
+  const pudn_media_factory_spec *spec,
+  const uint8_t *data,
+  size_t len,
+  pudn_media_info *out
+) {
+  out->kind = spec->kind;
+  out->browser_playable = spec->browser_playable;
+  out->is_faststart = spec->is_faststart;
+  copy_str(out->mime_type, sizeof(out->mime_type), spec->mime_type);
+  copy_str(out->container, sizeof(out->container), spec->container);
+  if (spec->enrich != NULL) {
+    spec->enrich(data, len, out);
+  }
+}
+
 /*
  * NAME
- *      pudn_media_probe_buf - classify media container and MIME type from bytes
+ *      pudn_media_kind_name - resolve a pudn_media_kind code to its string label
+ *
+ * SYNOPSIS
+ *      const char *pudn_media_kind_name(int32_t kind);
+ *
+ * DESCRIPTION
+ *      Looks up kind in KIND_LABEL_TABLE and returns a canonical lowercase
+ *      label suitable for JSON telemetry and UI renderer dispatch.
+ *
+ * RETURN VALUE
+ *      Returns a static NUL-terminated label string ("unknown" if unrecognized).
+ */
+const char *pudn_media_kind_name(int32_t kind) {
+  size_t count = sizeof(KIND_LABEL_TABLE) / sizeof(KIND_LABEL_TABLE[0]);
+  for (size_t i = 0u; i < count; ++i) {
+    if (KIND_LABEL_TABLE[i].kind == kind) {
+      return KIND_LABEL_TABLE[i].name;
+    }
+  }
+  return "unknown";
+}
+
+/*
+ * NAME
+ *      pudn_media_probe_buf - classify media container and MIME type via factory table
  *
  * SYNOPSIS
  *      int32_t pudn_media_probe_buf(const uint8_t *data, size_t len,
@@ -56,11 +193,9 @@ static int has_ext_ci(const char *name, const char *ext) {
  *                                   pudn_media_info *out);
  *
  * DESCRIPTION
- *      Inspects magic byte signatures (ISO-BMFF MP4/MOV, EBML WebM/MKV,
- *      ID3/MPEG MP3, FLAC, Ogg, RIFF WAVE/WEBP, PNG, JPEG, GIF, PDF, WebVTT)
- *      with filename extension fallback. Sets MIME type, media kind,
- *      faststart readiness, and whether standard browser elements can decode
- *      the container directly or should offer external player handoff.
+ *      Evaluates MEDIA_FACTORY_TABLE in priority order against the byte prefix
+ *      and filename, applying the first matching descriptor and any container
+ *      enrichment hook. Falls back to DEFAULT_BINARY_SPEC when no entry matches.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK on success, or PUDN_PLAYER_ERR_ARG on invalid
@@ -76,177 +211,18 @@ int32_t pudn_media_probe_buf(
     return PUDN_PLAYER_ERR_ARG;
   }
   memset(out, 0, sizeof(*out));
-  out->kind = PUDN_MEDIA_BINARY;
   out->file_size = (uint64_t)len;
-  copy_str(out->mime_type, sizeof(out->mime_type), "application/octet-stream");
-  copy_str(out->container, sizeof(out->container), "binary");
   copy_str(out->filename, sizeof(out->filename), base_name(filename));
 
-  /* ISO-BMFF MP4 / M4V / MOV / M4A */
-  if (len >= 12u && memcmp(data + 4, "ftyp", 4) == 0) {
-    pudn_mp4_info mp4;
-    if (pudn_mp4_probe_buf(data, len, &mp4) == PUDN_PLAYER_OK) {
-      out->is_faststart = mp4.is_faststart;
-      out->duration_ms = mp4.duration_ms;
-    }
-    if (has_ext_ci(out->filename, ".m4a")) {
-      out->kind = PUDN_MEDIA_AUDIO;
-      out->browser_playable = 1;
-      copy_str(out->mime_type, sizeof(out->mime_type), "audio/mp4");
-      copy_str(out->container, sizeof(out->container), "m4a");
-    } else if (has_ext_ci(out->filename, ".mov")) {
-      out->kind = PUDN_MEDIA_VIDEO;
-      out->browser_playable = 1;
-      copy_str(out->mime_type, sizeof(out->mime_type), "video/quicktime");
-      copy_str(out->container, sizeof(out->container), "mov");
-    } else {
-      out->kind = PUDN_MEDIA_VIDEO;
-      out->browser_playable = 1;
-      copy_str(out->mime_type, sizeof(out->mime_type), "video/mp4");
-      copy_str(out->container, sizeof(out->container), "mp4");
-    }
-    return PUDN_PLAYER_OK;
-  }
-
-  /* EBML header: WebM or Matroska MKV */
-  if (len >= 4u && data[0] == 0x1Au && data[1] == 0x45u && data[2] == 0xDFu && data[3] == 0xA3u) {
-    out->kind = PUDN_MEDIA_VIDEO;
-    out->is_faststart = 1;
-    if (has_ext_ci(out->filename, ".webm")) {
-      out->browser_playable = 1;
-      copy_str(out->mime_type, sizeof(out->mime_type), "video/webm");
-      copy_str(out->container, sizeof(out->container), "webm");
-    } else {
-      out->browser_playable = 0; /* External player recommended for MKV codecs */
-      copy_str(out->mime_type, sizeof(out->mime_type), "video/x-matroska");
-      copy_str(out->container, sizeof(out->container), "mkv");
-    }
-    return PUDN_PLAYER_OK;
-  }
-
-  /* FLAC audio */
-  if (len >= 4u && memcmp(data, "fLaC", 4) == 0) {
-    out->kind = PUDN_MEDIA_AUDIO;
-    out->browser_playable = 1;
-    out->is_faststart = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "audio/flac");
-    copy_str(out->container, sizeof(out->container), "flac");
-    return PUDN_PLAYER_OK;
-  }
-
-  /* Ogg container (Vorbis, Opus, Theora) */
-  if (len >= 4u && memcmp(data, "OggS", 4) == 0) {
-    out->kind = has_ext_ci(out->filename, ".ogv") ? PUDN_MEDIA_VIDEO : PUDN_MEDIA_AUDIO;
-    out->browser_playable = 1;
-    out->is_faststart = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type),
-             out->kind == PUDN_MEDIA_VIDEO ? "video/ogg" : "audio/ogg");
-    copy_str(out->container, sizeof(out->container), "ogg");
-    return PUDN_PLAYER_OK;
-  }
-
-  /* RIFF WAVE / WEBP / AVI */
-  if (len >= 12u && memcmp(data, "RIFF", 4) == 0) {
-    if (memcmp(data + 8, "WAVE", 4) == 0) {
-      out->kind = PUDN_MEDIA_AUDIO;
-      out->browser_playable = 1;
-      out->is_faststart = 1;
-      copy_str(out->mime_type, sizeof(out->mime_type), "audio/wav");
-      copy_str(out->container, sizeof(out->container), "wav");
-      return PUDN_PLAYER_OK;
-    }
-    if (memcmp(data + 8, "WEBP", 4) == 0) {
-      out->kind = PUDN_MEDIA_IMAGE;
-      out->browser_playable = 1;
-      copy_str(out->mime_type, sizeof(out->mime_type), "image/webp");
-      copy_str(out->container, sizeof(out->container), "webp");
-      return PUDN_PLAYER_OK;
-    }
-    if (memcmp(data + 8, "AVI ", 4) == 0) {
-      out->kind = PUDN_MEDIA_VIDEO;
-      out->browser_playable = 0;
-      copy_str(out->mime_type, sizeof(out->mime_type), "video/x-msvideo");
-      copy_str(out->container, sizeof(out->container), "avi");
+  size_t count = sizeof(MEDIA_FACTORY_TABLE) / sizeof(MEDIA_FACTORY_TABLE[0]);
+  for (size_t i = 0u; i < count; ++i) {
+    if (MEDIA_FACTORY_TABLE[i].match(data, len, out->filename)) {
+      apply_factory_spec(&MEDIA_FACTORY_TABLE[i], data, len, out);
       return PUDN_PLAYER_OK;
     }
   }
 
-  /* MP3 (ID3 tag or MPEG frame sync) */
-  if ((len >= 3u && memcmp(data, "ID3", 3) == 0) ||
-      (len >= 2u && data[0] == 0xFFu && (data[1] & 0xE0u) == 0xE0u) ||
-      has_ext_ci(out->filename, ".mp3")) {
-    out->kind = PUDN_MEDIA_AUDIO;
-    out->browser_playable = 1;
-    out->is_faststart = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "audio/mpeg");
-    copy_str(out->container, sizeof(out->container), "mp3");
-    return PUDN_PLAYER_OK;
-  }
-
-  /* PNG / JPEG / GIF images */
-  if (len >= 8u && data[0] == 0x89u && memcmp(data + 1, "PNG", 3) == 0) {
-    out->kind = PUDN_MEDIA_IMAGE;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "image/png");
-    copy_str(out->container, sizeof(out->container), "png");
-    return PUDN_PLAYER_OK;
-  }
-  if (len >= 3u && data[0] == 0xFFu && data[1] == 0xD8u && data[2] == 0xFFu) {
-    out->kind = PUDN_MEDIA_IMAGE;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "image/jpeg");
-    copy_str(out->container, sizeof(out->container), "jpeg");
-    return PUDN_PLAYER_OK;
-  }
-  if (len >= 6u && (memcmp(data, "GIF89a", 6) == 0 || memcmp(data, "GIF87a", 6) == 0)) {
-    out->kind = PUDN_MEDIA_IMAGE;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "image/gif");
-    copy_str(out->container, sizeof(out->container), "gif");
-    return PUDN_PLAYER_OK;
-  }
-
-  /* PDF document */
-  if (len >= 5u && memcmp(data, "%PDF-", 5) == 0) {
-    out->kind = PUDN_MEDIA_DOCUMENT;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "application/pdf");
-    copy_str(out->container, sizeof(out->container), "pdf");
-    return PUDN_PLAYER_OK;
-  }
-
-  /* Subtitles */
-  if ((len >= 6u && memcmp(data, "WEBVTT", 6) == 0) || has_ext_ci(out->filename, ".vtt")) {
-    out->kind = PUDN_MEDIA_SUBTITLE;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "text/vtt; charset=utf-8");
-    copy_str(out->container, sizeof(out->container), "vtt");
-    return PUDN_PLAYER_OK;
-  }
-  if (has_ext_ci(out->filename, ".srt")) {
-    out->kind = PUDN_MEDIA_SUBTITLE;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "text/plain; charset=utf-8");
-    copy_str(out->container, sizeof(out->container), "srt");
-    return PUDN_PLAYER_OK;
-  }
-
-  /* Fallback extension check for plain text or JSON */
-  if (has_ext_ci(out->filename, ".txt") || has_ext_ci(out->filename, ".md")) {
-    out->kind = PUDN_MEDIA_DOCUMENT;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "text/plain; charset=utf-8");
-    copy_str(out->container, sizeof(out->container), "text");
-    return PUDN_PLAYER_OK;
-  }
-  if (has_ext_ci(out->filename, ".json")) {
-    out->kind = PUDN_MEDIA_DOCUMENT;
-    out->browser_playable = 1;
-    copy_str(out->mime_type, sizeof(out->mime_type), "application/json");
-    copy_str(out->container, sizeof(out->container), "json");
-    return PUDN_PLAYER_OK;
-  }
-
+  apply_factory_spec(&DEFAULT_BINARY_SPEC, data, len, out);
   return PUDN_PLAYER_OK;
 }
 

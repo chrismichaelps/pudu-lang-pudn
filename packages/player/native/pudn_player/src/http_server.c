@@ -13,6 +13,26 @@
 #include "pudn_player.h"
 
 #define HTTP_REQ_BUF_BYTES 8192u
+#define HTTP_RANGE_PREFIX "Range: bytes="
+#define HTTP_RANGE_PREFIX_LOWER "range: bytes="
+#define HTTP_BLOCK_MAP_LIMIT 1024u
+
+typedef struct {
+  int cfd;
+  const char *method;
+  const char *path;
+  const char *req;
+  pudn_stream_ctx *ctx;
+  const pudn_media_info *media;
+} http_request_ctx;
+
+typedef int (*http_route_match_fn)(const char *path);
+typedef int32_t (*http_route_handler_fn)(const http_request_ctx *h);
+
+typedef struct {
+  http_route_match_fn match;
+  http_route_handler_fn handle;
+} http_route_spec;
 
 static const char *PUDN_PLAYER_INDEX_HTML =
   "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -33,11 +53,18 @@ static const char *PUDN_PLAYER_INDEX_HTML =
   "<div><strong>File:</strong> <span id=\"fname\">...</span> · <span id=\"mime\">...</span></div>"
   "<div style=\"margin-top:.45rem\"><strong>Share link:</strong> <code id=\"link\">...</code></div>"
   "<div class=\"row\"><a class=\"btn\" id=\"dl\" href=\"/download\">Download Verified File</a>"
-  "<button class=\"btn sec\" id=\"copyUrl\">Copy Stream URL (VLC / mpv / Cast)</button>"
+  "<button class=\"btn sec\" id=\"copyUrl\">Copy Stream URL (External Player / Cast)</button>"
   "<a class=\"btn sec\" href=\"/api/descriptor.pudn\">Download .pudn</a></div>"
   "<div style=\"margin-top:.75rem\"><strong>Telemetry:</strong> <span id=\"stats\">...</span></div>"
   "<div class=\"bar\" id=\"bar\"></div></div>"
-  "<script>let mounted=false;async function poll(){const r=await fetch('/api/status');const s=await r.json();"
+  "<script>"
+  "const RENDERERS={"
+  "video:(st,u,s)=>{const v=document.createElement('video');v.controls=true;v.autoplay=true;v.muted=true;v.playsInline=true;v.src=u;"
+  "if(s.hasSubtitles){const t=document.createElement('track');t.kind='subtitles';t.label='Default';t.src='/subtitles.vtt';t.default=true;v.appendChild(t);}st.appendChild(v);},"
+  "audio:(st,u)=>{const a=document.createElement('audio');a.controls=true;a.src=u;st.appendChild(a);},"
+  "image:(st,u)=>{const im=document.createElement('img');im.src=u;st.appendChild(im);},"
+  "document:(st,u)=>{const fr=document.createElement('iframe');fr.src=u;fr.style.height='480px';st.appendChild(fr);}};"
+  "let mounted=false;async function poll(){const r=await fetch('/api/status');const s=await r.json();"
   "document.getElementById('fname').textContent=s.filename;"
   "document.getElementById('mime').textContent=s.mimeType+' ('+s.container+')';"
   "document.getElementById('link').textContent=s.shareLink;"
@@ -45,12 +72,8 @@ static const char *PUDN_PLAYER_INDEX_HTML =
   "const streamPath='/stream/'+encodeURIComponent(s.filename);"
   "document.getElementById('copyUrl').onclick=()=>navigator.clipboard.writeText(location.origin+streamPath);"
   "if(!mounted){mounted=true;const st=document.getElementById('stage');st.innerHTML='';"
-  "if(s.kind===1&&s.browserPlayable){const v=document.createElement('video');v.controls=true;v.autoplay=true;v.muted=true;v.playsInline=true;v.src=streamPath;"
-  "if(s.hasSubtitles){const t=document.createElement('track');t.kind='subtitles';t.label='Default';t.src='/subtitles.vtt';t.default=true;v.appendChild(t);}st.appendChild(v);}"
-  "else if(s.kind===2&&s.browserPlayable){const a=document.createElement('audio');a.controls=true;a.src=streamPath;st.appendChild(a);}"
-  "else if(s.kind===3){const im=document.createElement('img');im.src=streamPath;st.appendChild(im);}"
-  "else if(s.kind===4){const fr=document.createElement('iframe');fr.src=streamPath;fr.style.height='480px';st.appendChild(fr);}"
-  "else{st.innerHTML='<div style=\"padding:1.5rem;text-align:center\">Container <b>'+s.container+'</b> streams over HTTP 206. Open <code>'+location.origin+streamPath+'</code> in VLC or mpv, or download below.</div>';}}"
+  "const fn=s.browserPlayable?RENDERERS[s.kindName]:null;"
+  "if(fn){fn(st,streamPath,s);}else{st.innerHTML='<div style=\"padding:1.5rem;text-align:center\">Container <b>'+s.container+'</b> streams over HTTP 206. Open <code>'+location.origin+streamPath+'</code> in an external player or download below.</div>';}}"
   "document.getElementById('stats').textContent=s.verifiedBlocks+'/'+s.blockCount+' blocks · '+s.bytesStreamed+' B streamed · '+s.seekCount+' seeks · '+s.corruptRejected+' corrupt rejected';"
   "const bar=document.getElementById('bar');bar.innerHTML='';for(const b of s.blockMap){const d=document.createElement('div');d.className='blk'+(b==='1'?' v':'');bar.appendChild(d);}}"
   "poll();setInterval(poll,750);</script></body></html>";
@@ -69,14 +92,14 @@ static void write_all(int fd, const void *buf, size_t len) {
 
 /* Parse RFC 9110 Range: bytes=start-end header */
 static int parse_range_header(const char *req, uint64_t total, uint64_t *out_start, uint64_t *out_end) {
-  const char *hit = strstr(req, "Range: bytes=");
+  const char *hit = strstr(req, HTTP_RANGE_PREFIX);
   if (hit == NULL) {
-    hit = strstr(req, "range: bytes=");
+    hit = strstr(req, HTTP_RANGE_PREFIX_LOWER);
   }
   if (hit == NULL || total == 0u) {
     return 0;
   }
-  const char *p = hit + 13;
+  const char *p = hit + (sizeof(HTTP_RANGE_PREFIX) - 1u);
   char *dash = NULL;
   unsigned long long start = strtoull(p, &dash, 10);
   if (dash == NULL || *dash != '-' || start >= total) {
@@ -96,6 +119,179 @@ static int parse_range_header(const char *req, uint64_t total, uint64_t *out_sta
   *out_end = (uint64_t)end;
   return 1;
 }
+
+static int route_is_index(const char *p)      { return strcmp(p, PUDN_PLAYER_ROUTE_ROOT) == 0 || strcmp(p, PUDN_PLAYER_ROUTE_INDEX) == 0; }
+static int route_is_subtitles(const char *p)  { return strcmp(p, PUDN_PLAYER_ROUTE_SUBTITLES) == 0; }
+static int route_is_status(const char *p)     { return strcmp(p, PUDN_PLAYER_ROUTE_STATUS) == 0; }
+static int route_is_descriptor(const char *p) { return strcmp(p, PUDN_PLAYER_ROUTE_DESCRIPTOR) == 0; }
+static int route_is_payload(const char *p) {
+  return strncmp(p, PUDN_PLAYER_ROUTE_STREAM, sizeof(PUDN_PLAYER_ROUTE_STREAM) - 1u) == 0 ||
+         strncmp(p, PUDN_PLAYER_ROUTE_DOWNLOAD, sizeof(PUDN_PLAYER_ROUTE_DOWNLOAD) - 1u) == 0;
+}
+
+static int32_t handle_index(const http_request_ctx *h) {
+  size_t body_len = strlen(PUDN_PLAYER_INDEX_HTML);
+  char hdr[256];
+  int hlen = snprintf(
+    hdr, sizeof(hdr),
+    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+    "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+    body_len
+  );
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, PUDN_PLAYER_INDEX_HTML, body_len);
+  return PUDN_PLAYER_OK;
+}
+
+static int32_t handle_subtitles(const http_request_ctx *h) {
+  const char *vtt = pudn_stream_subtitle_vtt(h->ctx);
+  size_t vlen = strlen(vtt);
+  if (vlen == 0u) {
+    const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    write_all(h->cfd, nf, strlen(nf));
+    return PUDN_PLAYER_OK;
+  }
+  char hdr[256];
+  int hlen = snprintf(
+    hdr, sizeof(hdr),
+    "HTTP/1.1 200 OK\r\nContent-Type: text/vtt; charset=utf-8\r\n"
+    "Access-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+    vlen
+  );
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, vtt, vlen);
+  return PUDN_PLAYER_OK;
+}
+
+static int32_t handle_status(const http_request_ctx *h) {
+  pudn_stream_stats st;
+  (void)pudn_stream_get_stats(h->ctx, &st);
+  const char *vtt = pudn_stream_subtitle_vtt(h->ctx);
+  int has_sub = vtt[0] != '\0' ? 1 : 0;
+
+  uint32_t map_len = st.block_count > HTTP_BLOCK_MAP_LIMIT ? HTTP_BLOCK_MAP_LIMIT : st.block_count;
+  char map_buf[HTTP_BLOCK_MAP_LIMIT + 1u];
+  for (uint32_t i = 0; i < map_len; ++i) {
+    map_buf[i] = pudn_stream_is_block_verified(h->ctx, i) == 1 ? '1' : '0';
+  }
+  map_buf[map_len] = '\0';
+
+  char json[2560];
+  int jlen = snprintf(
+    json, sizeof(json),
+    "{\"filename\":\"%s\",\"mimeType\":\"%s\",\"container\":\"%s\","
+    "\"kind\":%d,\"kindName\":\"%s\",\"browserPlayable\":%s,\"hasSubtitles\":%s,"
+    "\"objectId\":\"%s\",\"shareLink\":\"%s\",\"totalBytes\":%llu,"
+    "\"blockCount\":%u,\"verifiedBlocks\":%u,\"bytesStreamed\":%llu,"
+    "\"seekCount\":%u,\"corruptRejected\":%u,\"faststart\":%s,\"blockMap\":\"%s\"}",
+    h->media->filename, h->media->mime_type, h->media->container,
+    (int)h->media->kind, pudn_media_kind_name(h->media->kind),
+    h->media->browser_playable ? "true" : "false",
+    has_sub ? "true" : "false",
+    pudn_stream_object_id(h->ctx), pudn_stream_share_link(h->ctx),
+    (unsigned long long)st.total_bytes, st.block_count, st.verified_blocks,
+    (unsigned long long)st.bytes_streamed, st.seek_count, st.corrupt_rejected,
+    h->media->is_faststart ? "true" : "false", map_buf
+  );
+  char hdr[256];
+  int hlen = snprintf(
+    hdr, sizeof(hdr),
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    "Access-Control-Allow-Origin: *\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+    jlen
+  );
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, json, (size_t)jlen);
+  return PUDN_PLAYER_OK;
+}
+
+static int32_t handle_descriptor(const http_request_ctx *h) {
+  const char *desc = pudn_stream_descriptor_json(h->ctx);
+  size_t dlen = strlen(desc);
+  char hdr[256];
+  int hlen = snprintf(
+    hdr, sizeof(hdr),
+    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    "Access-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+    dlen
+  );
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, desc, dlen);
+  return PUDN_PLAYER_OK;
+}
+
+static int32_t handle_payload(const http_request_ctx *h) {
+  int is_stream = strncmp(h->path, PUDN_PLAYER_ROUTE_STREAM, sizeof(PUDN_PLAYER_ROUTE_STREAM) - 1u) == 0;
+  int is_download = !is_stream;
+  pudn_stream_stats st;
+  (void)pudn_stream_get_stats(h->ctx, &st);
+  uint64_t start = 0u;
+  uint64_t end = st.total_bytes > 0u ? st.total_bytes - 1u : 0u;
+  int is_range = is_stream && parse_range_header(h->req, st.total_bytes, &start, &end);
+  size_t want = (size_t)(end - start + 1u);
+  int is_head = strcmp(h->method, "HEAD") == 0;
+
+  char hdr[512];
+  int hlen = 0;
+  if (is_range) {
+    hlen = snprintf(
+      hdr, sizeof(hdr),
+      "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\n"
+      "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
+      "Content-Range: bytes %llu-%llu/%llu\r\n"
+      "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+      h->media->mime_type, (unsigned long long)start, (unsigned long long)end,
+      (unsigned long long)st.total_bytes, want
+    );
+  } else if (is_download) {
+    hlen = snprintf(
+      hdr, sizeof(hdr),
+      "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
+      "Content-Disposition: attachment; filename=\"%s\"\r\n"
+      "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
+      "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+      h->media->mime_type, h->media->filename, want
+    );
+  } else {
+    hlen = snprintf(
+      hdr, sizeof(hdr),
+      "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
+      "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
+      "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+      h->media->mime_type, want
+    );
+  }
+
+  if (is_head) {
+    write_all(h->cfd, hdr, (size_t)hlen);
+    return PUDN_PLAYER_OK;
+  }
+
+  uint8_t *buf = (uint8_t *)malloc(want);
+  if (buf == NULL) {
+    return PUDN_PLAYER_ERR_OOM;
+  }
+  size_t got = 0u;
+  int32_t rc = pudn_stream_read_range(h->ctx, start, want, buf, &got);
+  if (rc != PUDN_PLAYER_OK) {
+    const char *err = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    write_all(h->cfd, err, strlen(err));
+    free(buf);
+    return rc;
+  }
+  write_all(h->cfd, hdr, (size_t)hlen);
+  write_all(h->cfd, buf, got);
+  free(buf);
+  return PUDN_PLAYER_OK;
+}
+
+static const http_route_spec HTTP_ROUTE_TABLE[] = {
+  { route_is_index,      handle_index      },
+  { route_is_subtitles,  handle_subtitles  },
+  { route_is_status,     handle_status     },
+  { route_is_descriptor, handle_descriptor },
+  { route_is_payload,    handle_payload    }
+};
 
 /*
  * NAME
@@ -136,22 +332,19 @@ int32_t pudn_http_listen(uint16_t port, uint16_t *bound_port) {
 
 /*
  * NAME
- *      pudn_http_serve_once - handle one HTTP/1.1 request against a verified stream
+ *      pudn_http_serve_once - handle one HTTP/1.1 request via the route table
  *
  * SYNOPSIS
  *      int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx);
  *
  * DESCRIPTION
- *      Accepts one HTTP client and dispatches:
- *      GET /                   - adaptive universal PUDN HTML5 player UI
- *      GET/HEAD /stream/...    - RFC 9110 206 Partial Content Range stream
- *      GET /download/...       - verified full-file download attachment
- *      GET /subtitles.vtt      - attached WebVTT (or converted SRT) track
- *      GET /api/status         - live JSON verification and seek telemetry
- *      GET /api/descriptor.pudn - signed .pudn descriptor payload
+ *      Accepts one HTTP client and dispatches the request through
+ *      HTTP_ROUTE_TABLE for the embedded player UI, RFC 9110 206 Partial
+ *      Content byte-range streaming, verified downloads, WebVTT subtitles,
+ *      JSON telemetry, and signed .pudn descriptors.
  *
  * RETURN VALUE
- *      Returns PUDN_PLAYER_OK after handling the connection, or ERR_NET.
+ *      Returns PUDN_PLAYER_OK after handling the connection, or an error code.
  */
 int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   if (listen_fd < 0 || ctx == NULL) {
@@ -180,173 +373,24 @@ int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   pudn_media_info media;
   (void)pudn_stream_get_media_info(ctx, &media);
 
-  if (strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
-    size_t body_len = strlen(PUDN_PLAYER_INDEX_HTML);
-    char hdr[256];
-    int hlen = snprintf(
-      hdr, sizeof(hdr),
-      "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
-      "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-      body_len
-    );
-    write_all(cfd, hdr, (size_t)hlen);
-    write_all(cfd, PUDN_PLAYER_INDEX_HTML, body_len);
-    close(cfd);
-    return PUDN_PLAYER_OK;
+  http_request_ctx h = { cfd, method, path, req, ctx, &media };
+  size_t count = sizeof(HTTP_ROUTE_TABLE) / sizeof(HTTP_ROUTE_TABLE[0]);
+  int32_t rc = PUDN_PLAYER_OK;
+  int matched = 0;
+
+  for (size_t i = 0u; i < count; ++i) {
+    if (HTTP_ROUTE_TABLE[i].match(path)) {
+      rc = HTTP_ROUTE_TABLE[i].handle(&h);
+      matched = 1;
+      break;
+    }
   }
-
-  if (strcmp(path, "/subtitles.vtt") == 0) {
-    const char *vtt = pudn_stream_subtitle_vtt(ctx);
-    size_t vlen = strlen(vtt);
-    if (vlen == 0u) {
-      const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-      write_all(cfd, nf, strlen(nf));
-    } else {
-      char hdr[256];
-      int hlen = snprintf(
-        hdr, sizeof(hdr),
-        "HTTP/1.1 200 OK\r\nContent-Type: text/vtt; charset=utf-8\r\n"
-        "Access-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-        vlen
-      );
-      write_all(cfd, hdr, (size_t)hlen);
-      write_all(cfd, vtt, vlen);
-    }
-    close(cfd);
-    return PUDN_PLAYER_OK;
+  if (!matched) {
+    const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    write_all(cfd, nf, strlen(nf));
   }
-
-  if (strcmp(path, "/api/status") == 0) {
-    pudn_stream_stats st;
-    (void)pudn_stream_get_stats(ctx, &st);
-    const char *vtt = pudn_stream_subtitle_vtt(ctx);
-    int has_sub = vtt[0] != '\0' ? 1 : 0;
-
-    uint32_t map_len = st.block_count > 1024u ? 1024u : st.block_count;
-    char map_buf[1025];
-    for (uint32_t i = 0; i < map_len; ++i) {
-      map_buf[i] = pudn_stream_is_block_verified(ctx, i) == 1 ? '1' : '0';
-    }
-    map_buf[map_len] = '\0';
-
-    char json[2560];
-    int jlen = snprintf(
-      json, sizeof(json),
-      "{\"filename\":\"%s\",\"mimeType\":\"%s\",\"container\":\"%s\","
-      "\"kind\":%d,\"browserPlayable\":%s,\"hasSubtitles\":%s,"
-      "\"objectId\":\"%s\",\"shareLink\":\"%s\",\"totalBytes\":%llu,"
-      "\"blockCount\":%u,\"verifiedBlocks\":%u,\"bytesStreamed\":%llu,"
-      "\"seekCount\":%u,\"corruptRejected\":%u,\"faststart\":%s,\"blockMap\":\"%s\"}",
-      media.filename, media.mime_type, media.container,
-      (int)media.kind, media.browser_playable ? "true" : "false",
-      has_sub ? "true" : "false",
-      pudn_stream_object_id(ctx), pudn_stream_share_link(ctx),
-      (unsigned long long)st.total_bytes, st.block_count, st.verified_blocks,
-      (unsigned long long)st.bytes_streamed, st.seek_count, st.corrupt_rejected,
-      media.is_faststart ? "true" : "false", map_buf
-    );
-    char hdr[256];
-    int hlen = snprintf(
-      hdr, sizeof(hdr),
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Access-Control-Allow-Origin: *\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-      jlen
-    );
-    write_all(cfd, hdr, (size_t)hlen);
-    write_all(cfd, json, (size_t)jlen);
-    close(cfd);
-    return PUDN_PLAYER_OK;
-  }
-
-  if (strcmp(path, "/api/descriptor.pudn") == 0) {
-    const char *desc = pudn_stream_descriptor_json(ctx);
-    size_t dlen = strlen(desc);
-    char hdr[256];
-    int hlen = snprintf(
-      hdr, sizeof(hdr),
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Access-Control-Allow-Origin: *\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
-      dlen
-    );
-    write_all(cfd, hdr, (size_t)hlen);
-    write_all(cfd, desc, dlen);
-    close(cfd);
-    return PUDN_PLAYER_OK;
-  }
-
-  int is_stream = strncmp(path, "/stream/", 8) == 0;
-  int is_download = strncmp(path, "/download", 9) == 0;
-  if (is_stream || is_download) {
-    pudn_stream_stats st;
-    (void)pudn_stream_get_stats(ctx, &st);
-    uint64_t start = 0u;
-    uint64_t end = st.total_bytes > 0u ? st.total_bytes - 1u : 0u;
-    int is_range = is_stream && parse_range_header(req, st.total_bytes, &start, &end);
-    size_t want = (size_t)(end - start + 1u);
-    int is_head = strcmp(method, "HEAD") == 0;
-
-    char hdr[512];
-    int hlen = 0;
-    if (is_range) {
-      hlen = snprintf(
-        hdr, sizeof(hdr),
-        "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\n"
-        "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
-        "Content-Range: bytes %llu-%llu/%llu\r\n"
-        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-        media.mime_type, (unsigned long long)start, (unsigned long long)end,
-        (unsigned long long)st.total_bytes, want
-      );
-    } else if (is_download) {
-      hlen = snprintf(
-        hdr, sizeof(hdr),
-        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
-        "Content-Disposition: attachment; filename=\"%s\"\r\n"
-        "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
-        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-        media.mime_type, media.filename, want
-      );
-    } else {
-      hlen = snprintf(
-        hdr, sizeof(hdr),
-        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
-        "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
-        "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-        media.mime_type, want
-      );
-    }
-
-    if (is_head) {
-      write_all(cfd, hdr, (size_t)hlen);
-      close(cfd);
-      return PUDN_PLAYER_OK;
-    }
-
-    uint8_t *buf = (uint8_t *)malloc(want);
-    if (buf == NULL) {
-      close(cfd);
-      return PUDN_PLAYER_ERR_OOM;
-    }
-    size_t got = 0u;
-    int32_t rc = pudn_stream_read_range(ctx, start, want, buf, &got);
-    if (rc != PUDN_PLAYER_OK) {
-      const char *err = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-      write_all(cfd, err, strlen(err));
-      free(buf);
-      close(cfd);
-      return rc;
-    }
-    write_all(cfd, hdr, (size_t)hlen);
-    write_all(cfd, buf, got);
-    free(buf);
-    close(cfd);
-    return PUDN_PLAYER_OK;
-  }
-
-  const char *nf = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-  write_all(cfd, nf, strlen(nf));
   close(cfd);
-  return PUDN_PLAYER_OK;
+  return rc;
 }
 
 /*

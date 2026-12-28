@@ -23,7 +23,7 @@ int main(int argc, char **argv) {
   const char *media_path = argv[1];
   const char *pudn_path = NULL;
   const char *sub_path = NULL;
-  uint16_t port = 8765u;
+  uint16_t port = PUDN_PLAYER_DEFAULT_HTTP_PORT;
   int32_t allow_lan = 0;
 
   for (int i = 2; i < argc; ++i) {
@@ -57,11 +57,13 @@ int main(int argc, char **argv) {
 
   pudn_media_info media;
   (void)pudn_stream_get_media_info(ctx, &media);
-  const char *host = allow_lan ? "0.0.0.0" : "127.0.0.1";
+  const char *host = allow_lan ? PUDN_PLAYER_LAN_HOST : PUDN_PLAYER_LOOPBACK_HOST;
   printf("PUDN Universal C11 Player listening on http://%s:%u/\n", host, (unsigned)bound);
-  printf("  File       : %s (%s, %s, browserPlayable=%d)\n",
-         media.filename, media.mime_type, media.container, (int)media.browser_playable);
-  printf("  Stream URL : http://%s:%u/stream/%s\n", host, (unsigned)bound, media.filename);
+  printf("  File       : %s (%s, %s, kind=%s, browserPlayable=%d)\n",
+         media.filename, media.mime_type, media.container,
+         pudn_media_kind_name(media.kind), (int)media.browser_playable);
+  printf("  Stream URL : http://%s:%u%s%s\n",
+         host, (unsigned)bound, PUDN_PLAYER_ROUTE_STREAM, media.filename);
   printf("  Share link : %s\n", pudn_stream_share_link(ctx));
   fflush(stdout);
 

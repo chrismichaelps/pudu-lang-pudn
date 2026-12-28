@@ -3,8 +3,8 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Public C11 ABI for the PUDN universal verified media and file player,
- * HTTP/1.1 206 Partial Content streaming server, multi-container prober,
- * subtitle converter, and POSIX TCP peer block exchange engine.
+ * HTTP/1.1 206 Partial Content streaming server, multi-container factory
+ * prober, subtitle converter, and POSIX TCP peer block exchange engine.
  */
 #ifndef PUDN_PLAYER_H
 #define PUDN_PLAYER_H
@@ -19,6 +19,18 @@ extern "C" {
 #define PUDN_PLAYER_ABI_VERSION 2
 #define PUDN_PLAYER_MAX_BLOCKS 65536u
 #define PUDN_PLAYER_DEFAULT_BLOCK_BYTES 16384u
+#define PUDN_PLAYER_DEFAULT_HTTP_PORT 8765u
+#define PUDN_PLAYER_LOOPBACK_IPV4 0x7F000001u
+#define PUDN_PLAYER_LOOPBACK_HOST "127.0.0.1"
+#define PUDN_PLAYER_LAN_HOST "0.0.0.0"
+
+#define PUDN_PLAYER_ROUTE_ROOT "/"
+#define PUDN_PLAYER_ROUTE_INDEX "/index.html"
+#define PUDN_PLAYER_ROUTE_STREAM "/stream/"
+#define PUDN_PLAYER_ROUTE_DOWNLOAD "/download"
+#define PUDN_PLAYER_ROUTE_STATUS "/api/status"
+#define PUDN_PLAYER_ROUTE_DESCRIPTOR "/api/descriptor.pudn"
+#define PUDN_PLAYER_ROUTE_SUBTITLES "/subtitles.vtt"
 
 #define PUDN_PLAYER_OK 0
 #define PUDN_PLAYER_ERR_ARG (-1)
@@ -27,13 +39,15 @@ extern "C" {
 #define PUDN_PLAYER_ERR_NET (-4)
 #define PUDN_PLAYER_ERR_OOM (-5)
 
-#define PUDN_MEDIA_UNKNOWN 0
-#define PUDN_MEDIA_VIDEO 1
-#define PUDN_MEDIA_AUDIO 2
-#define PUDN_MEDIA_IMAGE 3
-#define PUDN_MEDIA_DOCUMENT 4
-#define PUDN_MEDIA_SUBTITLE 5
-#define PUDN_MEDIA_BINARY 6
+typedef enum {
+  PUDN_MEDIA_UNKNOWN = 0,
+  PUDN_MEDIA_VIDEO = 1,
+  PUDN_MEDIA_AUDIO = 2,
+  PUDN_MEDIA_IMAGE = 3,
+  PUDN_MEDIA_DOCUMENT = 4,
+  PUDN_MEDIA_SUBTITLE = 5,
+  PUDN_MEDIA_BINARY = 6
+} pudn_media_kind;
 
 typedef struct {
   uint64_t file_size;
@@ -46,9 +60,9 @@ typedef struct {
 } pudn_mp4_info;
 
 typedef struct {
-  int32_t kind;            /* PUDN_MEDIA_* classification */
-  int32_t browser_playable;/* 1 when standard HTML5 elements decode natively */
-  int32_t is_faststart;    /* 1 when container index precedes media payload */
+  int32_t kind;             /* pudn_media_kind classification */
+  int32_t browser_playable; /* 1 when standard HTML5 elements decode natively */
+  int32_t is_faststart;     /* 1 when container index precedes media payload */
   uint64_t file_size;
   uint64_t duration_ms;
   char mime_type[64];
@@ -70,12 +84,13 @@ typedef struct {
 typedef struct pudn_stream_ctx pudn_stream_ctx;
 
 int32_t pudn_player_abi_version(void);
+const char *pudn_media_kind_name(int32_t kind);
 
-/* ISO-BMFF MP4 container probe */
+/* ISO-BMFF container box inspector */
 int32_t pudn_mp4_probe_buf(const uint8_t *data, size_t len, pudn_mp4_info *out);
 int32_t pudn_mp4_probe_file(const char *path, pudn_mp4_info *out);
 
-/* Universal format-agnostic media and file probe */
+/* Universal format-agnostic media and file factory prober */
 int32_t pudn_media_probe_buf(
   const uint8_t *data,
   size_t len,

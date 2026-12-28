@@ -14,7 +14,6 @@
 
 #define PEER_MAGIC "PUDN"
 #define PEER_REQ_BYTES 68u /* 4-byte magic + 64-byte hex block digest */
-#define PEER_LOOPBACK_IPV4 0x7F000001u /* 127.0.0.1 in host byte order */
 
 static int send_all(int fd, const uint8_t *buf, size_t len) {
   size_t sent = 0u;
@@ -66,7 +65,7 @@ int32_t pudn_peer_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = allow_lan ? htonl(INADDR_ANY) : htonl(PEER_LOOPBACK_IPV4);
+  addr.sin_addr.s_addr = allow_lan ? htonl(INADDR_ANY) : htonl(PUDN_PLAYER_LOOPBACK_IPV4);
   addr.sin_port = htons(port);
 
   if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 16) != 0) {
