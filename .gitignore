@@ -15,6 +15,9 @@ packages/*/pudu.lock
 *.tmp
 packages/player/native/pudn_player/pudn_player
 packages/player/native/pudn_player/pudn_node
+packages/sdk/native/pudn_sdk/pudn
+packages/sdk/native/pudn_sdk/obj/
+node_modules/
 
 .DS_Store
 *.swp
@@ -26,3 +29,4 @@ spec.pdf
 
 # Local agent workspace; never committed.
 .claude/
+packages/desktop/dist/
