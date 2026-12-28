@@ -1,0 +1,12 @@
+[package]
+name = "@chrismichaelps/pudu-lang-pudn/core"
+version = "0.1.0"
+description = "Pudu Data Network (PUDN) core protocol: Merkle verification, .pudn descriptors, adaptive exchange, progressive streaming, DTN bundles, and causal/CRDT sync"
+license = "Apache-2.0"
+keywords = ["pudn", "data-network", "content-addressed", "merkle", "streaming", "dtn"]
+language = ">=0.1.5 <0.2.0"
+source = "src"
+root = "Pudn"
+
+[dependencies]
+"@chrismichaelps/pudu-lang-validator" = "^0.1.1"

@@ -2,14 +2,18 @@
 .build/
 .probe/
 deps/
+packages/*/deps
+packages/*/pudu.lock
 *.o
 *.a
 *.dylib
 *.so
 *.dll
+*.wasm
 *.dSYM/
 *.log
 *.tmp
+packages/player/native/pudn_player/pudn_player
 
 .DS_Store
 *.swp

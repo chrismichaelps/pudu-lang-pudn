@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Examples.VideoStreamDemo — end-to-end real MP4 video publish, .pudn descriptor, progressive stream/seek, and verified download */
+module VideoStreamDemo
+
+import Std.Bytes as Bytes
+import Std.Fs as Fs
+import Std.Io as Io
+import Std.Io {IoError, Reader}
+import Pudn
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Discovery.Topology.Hierarchy as Topologies
+import Pudn.Exchange.Engine.Session {ProviderSource}
+import Pudn.Exchange.Scheduler.Workload as Workloads
+import Pudn.Exchange.Scoring.ProviderScore {ProviderMetrics}
+import Pudn.Node.Runtime as Runtime
+import Pudn.Object.Manifest.Document as Manifests
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Stream.Range.SpanMap {ByteRange}
+import Pudn.Stream.Reader.ProgressiveReader as Readers
+
+const INPUT_VIDEO_PATH: Str = "/tmp/pudn_video_demo/clip.mp4"
+const PUDN_FILE_PATH: Str = "/tmp/pudn_video_demo/clip.pudn"
+const OUTPUT_VIDEO_PATH: Str = "/tmp/pudn_video_demo/clip_downloaded.mp4"
+
+const PUB_SEED: Str = "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff"
+const CONS_SEED: Str = "ffeeddccbbaa00998877665544332211ffeeddccbbaa00998877665544332211"
+
+fn readBinaryFile(path: Str) -> Result[Bytes, Str] {
+  let Ok(real) = Fs.canonical(path) else { return Err("cannot resolve path: " + path) }
+  let Ok(meta) = Fs.metadata(real) else { return Err("cannot stat file: " + path) }
+
+  match Io.withReader(real, |reader: Reader| drainReader(reader, meta.size)) {
+    case Ok(data) => Ok(data)
+    case Err(_) => Err("failed reading binary file: " + path)
+  }
+}
+
+fn drainReader(reader: Reader, expected: Int) -> Result[Bytes, IoError] {
+  var parts: Array[Bytes] = []
+  var left = expected
+
+  while true {
+    match Io.readFrom(&reader, if left > 0 { left } else { 65536 })? {
+      case None => { break }
+      case Some(part) => {
+        left = left - Bytes.length(&part)
+        parts = parts.push(part)
+      }
+    }
+  }
+
+  Ok(if parts.length() == 1 { parts[0] } else { Bytes.join(&parts) })
+}
+
+fn main() -> Int {
+  let accel = Pudn.accelInfo()
+
+  Io.writeLine("=== PUDN Real Video .pudn Torrent & Streaming Demo ===")
+  Io.writeLine("Engine: " + accel.engineName + " (native=" + accel.available.toText() + ", ABI=" + accel.abiVersion.toText() + ")")
+
+  let Ok(videoBytes) = readBinaryFile(INPUT_VIDEO_PATH) else {
+    let _ = Io.writeErrorLine("Missing input video at " + INPUT_VIDEO_PATH)
+
+    return 1
+  }
+  let videoLen = Bytes.length(&videoBytes)
+
+  Io.writeLine("1. Loaded MP4 video from disk: " + INPUT_VIDEO_PATH + " (" + videoLen.toText() + " bytes)")
+
+  let Ok(pubKp) = Signer.deriveKeyPair(PUB_SEED) else { return 1 }
+  let Ok(pubNode0) = Pudn.start(Pudn.defaultConfig("publisher-video-1", "tenant-media", PUB_SEED), [], 1000) else {
+    return 1
+  }
+  let Ok(consNode0) = Pudn.start(Pudn.defaultConfig("consumer-player-1", "tenant-media", CONS_SEED), [pubKp.publicKeyHex], 1000) else {
+    return 1
+  }
+
+  // Publish MP4 video into 16 KiB fixed blocks for fast random seek + Merkle verification.
+  let chunkOpts = Chunker.defaultFixed(16384)
+  let Ok((pubNode1, published)) = Runtime.publish(&pubNode0, Manifests.Progressive, "clip.mp4", Profiles.Public, &videoBytes, &chunkOpts, ["http://127.0.0.1:8080/clip.mp4"], [], 1100) else {
+    let _ = Io.writeErrorLine("Failed to publish MP4 video")
+
+    return 1
+  }
+
+  // Write the signed .pudn descriptor (the PUDN equivalent of a .torrent file) to disk.
+  let Ok(_) = Pudn.writePudnFile(PUDN_FILE_PATH, &published.descriptor) else {
+    let _ = Io.writeErrorLine("Failed writing .pudn descriptor")
+
+    return 1
+  }
+
+  Io.writeLine("2. Generated signed .pudn file: " + PUDN_FILE_PATH)
+  Io.writeLine("   Object ID   : " + published.objectId)
+  Io.writeLine("   Blocks      : " + published.blockCount.toText() + " x ~16 KiB")
+  Io.writeLine("   Share link  : " + published.shareLink)
+
+  // Consumer reads and cryptographically verifies the .pudn file from disk.
+  let Ok(loadedDesc) = Pudn.readPudnFile(PUDN_FILE_PATH, &consNode0.trustRoot, 1200) else {
+    let _ = Io.writeErrorLine("Failed verifying .pudn file")
+
+    return 1
+  }
+
+  Io.writeLine("3. Consumer verified .pudn signature & Merkle root from disk.")
+
+  // Build peer swarm: one honest LAN peer and one malicious peer serving corrupted bytes.
+  let honestSrc = Runtime.asProviderSource(&pubNode1, Topologies.SameSegmentPeer, 2.0, 500000000.0, 0.0)
+  let evilMetrics = ProviderMetrics{peerId: "evil-poison-peer", tier: Topologies.SameSegmentPeer, rttMs: 0.5, throughputBps: 900000000.0, queueDepth: 0, failureRate: 0.0, corruptStrikes: 0, sourceCostTier: 0.0, authorized: true}
+  var badBlocks: Map[Str, Bytes] = mapOf([])
+
+  for blk in loadedDesc.manifest.blocks {
+    badBlocks = badBlocks.insert(blk.digestHex, Bytes.fromText("CORRUPTED-VIDEO-FRAME-DATA"))
+  }
+
+  let evilSrc = ProviderSource{metrics: evilMetrics, blocks: badBlocks}
+
+  // Progressive Streaming: read initial MP4 ftyp/moov header without downloading full video.
+  let Ok(reader0) = Runtime.openStream(&consNode0, &loadedDesc, Readers.StreamOptions{lookaheadBlocks: 2, maxBufferBytes: 65536}, 1300) else {
+    let _ = Io.writeErrorLine("Failed opening progressive video stream")
+
+    return 1
+  }
+  let Ok((reader1, headerSlice)) = Readers.readRange(&reader0, &ByteRange{offset: 0, length: 4096}, &[honestSrc]) else {
+    let _ = Io.writeErrorLine("Failed streaming initial MP4 header")
+
+    return 1
+  }
+  let midOffset = videoLen / 2
+  let Ok(readerSeek) = Readers.seek(&reader1, midOffset) else {
+    let _ = Io.writeErrorLine("Failed seeking mid-video")
+
+    return 1
+  }
+  let Ok((reader2, midSlice)) = Readers.readRange(&readerSeek, &ByteRange{offset: midOffset, length: 4096}, &[honestSrc]) else {
+    let _ = Io.writeErrorLine("Failed streaming mid-video slice")
+
+    return 1
+  }
+
+  Io.writeLine("4. Progressive video streaming & seek succeeded:")
+  Io.writeLine("   Header read : " + Bytes.length(&headerSlice).toText() + " bytes verified at offset 0")
+  Io.writeLine("   Mid-seek    : " + Bytes.length(&midSlice).toText() + " bytes verified at offset " + midOffset.toText())
+  Io.writeLine("   Downloaded  : " + reader2.store.totalBytes.toText() + " / " + videoLen.toText() + " bytes (partial stream!)")
+  Io.writeLine("   Cancelled   : " + readerSeek.cancelledBlocks.length().toText() + " obsolete prefetch block(s) on seek")
+
+  // Full download across evil peer + honest peer, then write reconstructed MP4 to disk.
+  let exOpts = Workloads.defaultOptions(Workloads.SequentialStream)
+  let Ok((_consNode1, exRes)) = Runtime.retrieve(&consNode0, &loadedDesc, &[evilSrc, honestSrc], &exOpts, 1400) else {
+    let _ = Io.writeErrorLine("Failed full verified download")
+
+    return 1
+  }
+  let Ok(_) = Io.writeAllBytes(OUTPUT_VIDEO_PATH, &exRes.assembledPayload) else {
+    let _ = Io.writeErrorLine("Failed writing reconstructed MP4 to disk")
+
+    return 1
+  }
+  let exactMatch = Bytes.encodeHex(&exRes.assembledPayload) == Bytes.encodeHex(&videoBytes)
+
+  Io.writeLine("5. Full multi-source download completed:")
+  Io.writeLine("   Verified blocks   : " + exRes.verifiedBlocks.toText())
+  Io.writeLine("   Corrupt rejections: " + exRes.rejectedAttempts.toText() + " (evil-poison-peer failed over immediately)")
+  Io.writeLine("   Output video      : " + OUTPUT_VIDEO_PATH + " (" + Bytes.length(&exRes.assembledPayload).toText() + " bytes)")
+  Io.writeLine("   Bit-exact match   : " + exactMatch.toText())
+
+  if exactMatch { 0 } else { 1 }
+}

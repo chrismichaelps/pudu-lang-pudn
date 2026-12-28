@@ -1,12 +1,2 @@
-[package]
-name = "@pudu-lang-pudn/core"
-version = "0.1.0"
-description = "Pudu Data Network (PUDN): transport-agnostic, peer-assisted verified data movement substrate with .pudn descriptors, adaptive multi-source exchange, progressive streaming, living feeds, and enterprise multi-tenancy"
-license = "Apache-2.0"
-keywords = ["pudn", "data-network", "content-addressed", "merkle", "peer-assisted", "streaming", "sync"]
-language = ">=0.1.5 <0.2.0"
-source = "src"
-root = "Pudn"
-
-[dependencies]
-"@chrismichaelps/pudu-lang-validator" = "^0.1.1"
+[workspace]
+packages = ["packages/*"]
