@@ -65,6 +65,13 @@ static const uint8_t ED_L[32] = {
   0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10
 };
 
+static void curve_secure_wipe(void *ptr, size_t len) {
+  volatile uint8_t *p = (volatile uint8_t *)ptr;
+  while (len-- > 0u) {
+    *p++ = 0u;
+  }
+}
+
 static uint64_t ror64(uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
 
 static uint64_t load64_be(const uint8_t *p) {
@@ -181,7 +188,7 @@ static void gf_car(gf o) {
     o[i] += (1LL << 16);
     int64_t c = o[i] >> 16;
     o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
-    o[i] -= c << 16;
+    o[i] -= c * 65536LL;
   }
 }
 
@@ -365,6 +372,7 @@ int32_t pudn_accel_x25519_raw(
   gf_inv(c, c);
   gf_mul(a, a, c);
   gf_pack(out_shared, a);
+  curve_secure_wipe(z, sizeof(z));
   return PUDN_RC_OK;
 }
 
@@ -488,7 +496,7 @@ static void ed_mod_l(uint8_t r[32], int64_t x[64]) {
     for (int j = i - 32; j < i - 12; ++j) {
       x[j] += carry - 16 * x[i] * (int64_t)ED_L[j - (i - 32)];
       carry = (x[j] + 128) >> 8;
-      x[j] -= carry << 8;
+      x[j] -= carry * 256LL;
     }
     x[i - 12] += carry;
     x[i] = 0;
@@ -548,6 +556,7 @@ int32_t pudn_accel_ed25519_pubkey_raw(uint8_t out_pub[32], const uint8_t seed[32
   gf p[4];
   ed_scalarbase(p, d);
   ed_pack_point(out_pub, p);
+  curve_secure_wipe(d, sizeof(d));
   return PUDN_RC_OK;
 }
 
@@ -624,6 +633,9 @@ int32_t pudn_accel_ed25519_sign_raw(
     }
   }
   ed_mod_l(out_sig + 32, x);
+  curve_secure_wipe(d, sizeof(d));
+  curve_secure_wipe(r, sizeof(r));
+  curve_secure_wipe(x, sizeof(x));
   return PUDN_RC_OK;
 }
 
