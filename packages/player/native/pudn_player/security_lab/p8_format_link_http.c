@@ -285,6 +285,21 @@ static void test_hostile_types(void) {
   printf("  [OK] P8-HTTP-02: script-capable types are always downloads, whatever their spelling\n");
 }
 
+static void test_address_sharing(void) {
+  static const struct { const char *with, *what; int ok; } CASES[] = {
+    { "203.0.113.9", "198.51.100.7", 1 }, { "203.0.113.9", "192.168.1.1", 0 }, { "203.0.113.9", "10.0.0.5", 0 },
+    { "203.0.113.9", "127.0.0.1", 0 }, { "203.0.113.9", "169.254.169.254", 0 }, { "203.0.113.9", "::ffff:192.168.1.1", 0 },
+    { "203.0.113.9", "::1", 0 }, { "203.0.113.9", "fd00::1", 0 }, { "203.0.113.9", "0.0.0.0", 0 },
+    { "203.0.113.9", "router.local", 0 }, { "127.0.0.1", "localhost", 0 }, { "203.0.113.9", "2001:db8::1", 1 },
+    { "192.168.1.4", "192.168.1.9", 1 }, { "192.168.1.4", "127.0.0.1", 0 }, { "192.168.1.4", "198.51.100.7", 1 },
+    { "fe80::1%en0", "192.168.1.9", 1 }, { "fe80::1%en0", "fe80::2%en0", 0 }, { "127.0.0.1", "127.0.0.1", 1 }, { "", "198.51.100.7", 0 }
+  };
+  for (size_t i = 0u; i < sizeof(CASES) / sizeof(CASES[0]); ++i) {
+    assert(pudn_net_may_share(CASES[i].with, CASES[i].what) == CASES[i].ok);
+  }
+  printf("  [OK] P8-NET-01: peers never pass on names, or addresses narrower than their own\n");
+}
+
 int main(void) {
   printf("=== P8 DESCRIPTOR, LINK & HTTP CONFORMANCE SUITE ===\n");
   make_folder();
@@ -294,6 +309,7 @@ int main(void) {
   test_link();
   test_http();
   test_hostile_types();
+  test_address_sharing();
   assert(system("rm -rf " ROOT) == 0);
   printf("P8 DESCRIPTOR, LINK & HTTP CONFORMANCE SUITE PASSED.\n");
   return 0;

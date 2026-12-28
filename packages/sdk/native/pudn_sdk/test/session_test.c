@@ -694,6 +694,7 @@ static void test_relay(void) {
 typedef struct {
   int fd;
   _Atomic int served;
+  int endless;
 } liar;
 
 /* Speaks the protocol correctly but sends made-up blocks */
@@ -711,6 +712,10 @@ static void *liar_main(void *arg) {
     size_t len = 0u;
     if (pudn_secure_handshake_server(fd, PUDN_CAP_AEAD, &conn) == PUDN_PLAYER_OK) {
       while (pudn_secure_recv_frame(&conn, &kind, in, sizeof(in), &len) == PUDN_PLAYER_OK && kind != PUDN_WIRE_BYE) {
+        static const uint8_t MORE = 1u;
+        while (l->endless && kind == PUDN_WIRE_DESC && pudn_secure_send_frame(&conn, kind, &MORE, 1u) == PUDN_PLAYER_OK) {
+          atomic_fetch_add(&l->served, 1);
+        }
         size_t size = kind == PUDN_WIRE_GETB ? sizeof(junk) : 0u;
         atomic_fetch_add(&l->served, size > 0u ? 1 : 0);
         (void)pudn_secure_send_frame(&conn, kind == PUDN_WIRE_GETB ? PUDN_WIRE_BLOCK : kind, junk, size);
@@ -720,12 +725,48 @@ static void *liar_main(void *arg) {
   }
 }
 
+/* A descriptor that never ends must not keep the honest peer waiting */
+static void test_endless_descriptor(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
+  uint16_t port = 0u;
+  liar l;
+  pthread_t thread;
+  l.fd = pudn_peer_listen(0u, &port);
+  l.endless = 1;
+  atomic_init(&l.served, 0);
+  CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
+  pudn_session *a = start("ia", 0u, NULL);
+  char *link = share(a, "folder/small.mp4", seed_id);
+  char *honest = strstr(link, "&peer=");
+  CHECK(honest != NULL);
+  *honest = '\0';
+  honest += strlen("&peer=");
+  honest[strcspn(honest, "&")] = '\0';
+  pudn_session *b = start("ib", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);
+  CHECK(pudn_session_add_peer(b, id, address) == PUDN_SDK_OK);
+  for (int i = 0; i < 100 && atomic_load(&l.served) == 0; ++i) {
+    usleep(50000);
+  }
+  CHECK(atomic_load(&l.served) > 0);
+  CHECK(pudn_session_add_peer(b, id, honest) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  (void)shutdown(l.fd, SHUT_RDWR);
+  close(l.fd);
+  pthread_join(thread, NULL);
+}
+
 static void test_hostile_peers_and_files(void) {
   char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
   uint16_t port = 0u;
   liar l;
   pthread_t thread;
   l.fd = pudn_peer_listen(0u, &port);
+  l.endless = 0;
   atomic_init(&l.served, 0);
   CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
   pudn_session *a = start("ha", 1000000u, NULL);
@@ -865,6 +906,7 @@ int main(int argc, char **argv) {
     { "forged and broken directory packets", test_directory_hostile },
     { "both kinds of home router", test_router },
     { "lying peer, changed and damaged files", test_hostile_peers_and_files },
+    { "a descriptor that never ends", test_endless_descriptor },
     { "empty objects, bad input, dead links", test_edges },
     { "flat calls", test_flat_calls }
   };

@@ -171,51 +171,15 @@ static int random_bytes(uint8_t *out, size_t len) {
 
 /* Addresses */
 
-typedef enum { SCOPE_NONE = 0, SCOPE_PUBLIC, SCOPE_PRIVATE, SCOPE_MACHINE } address_scope;
-
-typedef struct {
-  uint32_t network;
-  uint32_t mask;
-  address_scope scope;
-} v4_range;
-
-static const v4_range V4_RANGES[] = {
-  { 0x00000000u, 0xFF000000u, SCOPE_NONE }, { 0x7F000000u, 0xFF000000u, SCOPE_MACHINE },
-  { 0x0A000000u, 0xFF000000u, SCOPE_PRIVATE }, { 0xAC100000u, 0xFFF00000u, SCOPE_PRIVATE },
-  { 0xC0A80000u, 0xFFFF0000u, SCOPE_PRIVATE }, { 0xA9FE0000u, 0xFFFF0000u, SCOPE_PRIVATE },
-  { 0x64400000u, 0xFFC00000u, SCOPE_PRIVATE }, { 0xE0000000u, 0xE0000000u, SCOPE_NONE }
-};
-
 static int is_v4(const uint8_t ip[16]) {
   static const uint8_t MAPPED[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
   return memcmp(ip, MAPPED, sizeof(MAPPED)) == 0;
 }
 
-static address_scope scope_of(const uint8_t ip[16]) {
-  static const uint8_t ONE[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
-  static const uint8_t ZERO[12] = { 0 };
-  if (is_v4(ip)) {
-    uint32_t v4 = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
-    for (size_t i = 0u; i < sizeof(V4_RANGES) / sizeof(V4_RANGES[0]); ++i) {
-      if ((v4 & V4_RANGES[i].mask) == V4_RANGES[i].network) {
-        return V4_RANGES[i].scope;
-      }
-    }
-    return SCOPE_PUBLIC;
-  }
-  if (memcmp(ip, ONE, 16u) == 0) {
-    return SCOPE_MACHINE;
-  }
-  if (memcmp(ip, ZERO, sizeof(ZERO)) == 0 || ip[0] == 0xFFu) {
-    return SCOPE_NONE;
-  }
-  return (ip[0] & 0xFEu) == 0xFCu || (ip[0] == 0xFEu && (ip[1] & 0xC0u) == 0x80u) ? SCOPE_PRIVATE : SCOPE_PUBLIC;
-}
-
 /* A stranger may not send us to this machine or this network, nor learn of it */
 static int may_share(const node_address *with, const node_address *what) {
-  address_scope scope = scope_of(what->ip);
-  return what->port != 0u && scope != SCOPE_NONE && scope <= scope_of(with->ip);
+  pudn_net_scope scope = pudn_net_scope_of(what->ip);
+  return what->port != 0u && scope != PUDN_SCOPE_NONE && scope <= pudn_net_scope_of(with->ip);
 }
 
 static int is_empty(const uint8_t ip[16]) {
@@ -326,7 +290,7 @@ static int host_is_full(const sdk_directory *d, const node_address *at) {
     const table_node *n = &d->table[i / BUCKET_NODES][i % BUCKET_NODES];
     same += n->used && memcmp(n->at.ip, at->ip, 16u) == 0 ? 1u : 0u;
   }
-  return same >= NODES_PER_HOST && scope_of(at->ip) == SCOPE_PUBLIC;
+  return same >= NODES_PER_HOST && pudn_net_scope_of(at->ip) == PUDN_SCOPE_PUBLIC;
 }
 
 static table_node *table_room(sdk_directory *d, const uint8_t id[32]) {
@@ -666,7 +630,7 @@ static void hear_witness(sdk_directory *d, const node_address *by, const uint8_t
   witness *w = NULL;
   uint32_t best = 0u;
   const uint8_t *winner = NULL;
-  if (scope_of(ip) == SCOPE_NONE || scope_of(ip) > scope_of(by->ip)) {
+  if (pudn_net_scope_of(ip) == PUDN_SCOPE_NONE || pudn_net_scope_of(ip) > pudn_net_scope_of(by->ip)) {
     return;
   }
   for (uint32_t i = 0u; i < WITNESSES; ++i) {
@@ -786,7 +750,7 @@ static void receive(sdk_directory *d) {
     }
     uint64_t now = sdk_now_ms();
     if ((size_t)len < HEAD_BYTES || (size_t)len > FIND_BYTES || memcmp(packet, MAGIC, 4u) != 0 || !from_socket(&addr, &from) ||
-        from.port == 0u || scope_of(from.ip) == SCOPE_NONE || !within_rate(d, &from, now)) {
+        from.port == 0u || pudn_net_scope_of(from.ip) == PUDN_SCOPE_NONE || !within_rate(d, &from, now)) {
       continue;
     }
     for (size_t h = 0u; h < sizeof(PACKET_HANDLERS) / sizeof(PACKET_HANDLERS[0]); ++h) {
@@ -819,7 +783,7 @@ static void ask_contact(sdk_directory *d, const char *address, uint64_t now) {
     node_address at;
     memset(&storage, 0, sizeof(storage));
     memcpy(&storage, a->ai_addr, a->ai_addrlen);
-    if (from_socket(&storage, &at) && scope_of(at.ip) != SCOPE_NONE && !is_asking(d, &at)) {
+    if (from_socket(&storage, &at) && pudn_net_scope_of(at.ip) != PUDN_SCOPE_NONE && !is_asking(d, &at)) {
       (void)ask(d, &at, d->id, -1, now);
     }
   }

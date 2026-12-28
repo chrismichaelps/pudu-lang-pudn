@@ -29,6 +29,12 @@ void pudn_endpoint_format(const pudn_endpoint *ep, char out[PUDN_NET_ENDPOINT_BY
 int32_t pudn_net_connect(const char *host, uint16_t port, int32_t timeout_ms);
 int32_t pudn_net_listen_any(uint16_t port, uint16_t *bound_port);
 int32_t pudn_net_is_local(const char *host);
+
+/* How far an address reaches, narrowest last; IPv4 is given as ::ffff:a.b.c.d */
+typedef enum { PUDN_SCOPE_NONE = 0, PUDN_SCOPE_PUBLIC, PUDN_SCOPE_PRIVATE, PUDN_SCOPE_MACHINE } pudn_net_scope;
+
+pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]);
+int32_t pudn_net_may_share(const char *with, const char *what);
 int32_t pudn_net_lan_address(char out[PUDN_NET_HOST_BYTES]);
 int32_t pudn_net_address(int32_t fd, int32_t remote, pudn_endpoint *out);
 void pudn_net_no_sigpipe(int32_t fd);

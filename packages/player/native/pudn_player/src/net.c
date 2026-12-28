@@ -8,6 +8,7 @@
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
@@ -235,6 +236,77 @@ int32_t pudn_net_is_local(const char *host) {
 
 int32_t pudn_net_lan_address(char out[PUDN_NET_HOST_BYTES]) {
   return find_interface(NULL, out) ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_NET;
+}
+
+typedef struct {
+  uint32_t network;
+  uint32_t mask;
+  pudn_net_scope scope;
+} v4_range;
+
+static const v4_range V4_RANGES[] = {
+  { 0x00000000u, 0xFF000000u, PUDN_SCOPE_NONE }, { 0x7F000000u, 0xFF000000u, PUDN_SCOPE_MACHINE },
+  { 0x0A000000u, 0xFF000000u, PUDN_SCOPE_PRIVATE }, { 0xAC100000u, 0xFFF00000u, PUDN_SCOPE_PRIVATE },
+  { 0xC0A80000u, 0xFFFF0000u, PUDN_SCOPE_PRIVATE }, { 0xA9FE0000u, 0xFFFF0000u, PUDN_SCOPE_PRIVATE },
+  { 0x64400000u, 0xFFC00000u, PUDN_SCOPE_PRIVATE }, { 0xE0000000u, 0xE0000000u, PUDN_SCOPE_NONE }
+};
+
+static int is_v4(const uint8_t ip[16]) {
+  static const uint8_t MAPPED[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+  return memcmp(ip, MAPPED, sizeof(MAPPED)) == 0;
+}
+
+pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]) {
+  static const uint8_t ONE[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
+  static const uint8_t ZERO[12] = { 0 };
+  if (is_v4(ip)) {
+    uint32_t v4 = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
+    for (size_t i = 0u; i < sizeof(V4_RANGES) / sizeof(V4_RANGES[0]); ++i) {
+      if ((v4 & V4_RANGES[i].mask) == V4_RANGES[i].network) {
+        return V4_RANGES[i].scope;
+      }
+    }
+    return PUDN_SCOPE_PUBLIC;
+  }
+  if (memcmp(ip, ONE, 16u) == 0) {
+    return PUDN_SCOPE_MACHINE;
+  }
+  if (memcmp(ip, ZERO, sizeof(ZERO)) == 0 || ip[0] == 0xFFu) {
+    return PUDN_SCOPE_NONE;
+  }
+  return (ip[0] & 0xFEu) == 0xFCu || (ip[0] == 0xFEu && (ip[1] & 0xC0u) == 0x80u) ? PUDN_SCOPE_PRIVATE : PUDN_SCOPE_PUBLIC;
+}
+
+/* The part after % only names an interface on this machine */
+static int read_ip(const char *host, uint8_t ip[16]) {
+  char text[PUDN_NET_HOST_BYTES];
+  size_t len = host != NULL ? strcspn(host, "%") : 0u;
+  if (len == 0u || len >= sizeof(text)) {
+    return 0;
+  }
+  memcpy(text, host, len);
+  text[len] = '\0';
+  memset(ip, 0, 10u);
+  memset(ip + 10, 0xFF, 2u);
+  return inet_pton(AF_INET, text, ip + 12) == 1 || inet_pton(AF_INET6, text, ip) == 1;
+}
+
+/*
+ * NAME
+ *      pudn_net_may_share - whether one peer may tell another about an address
+ *
+ * DESCRIPTION
+ *      Holds in both directions: a peer on the internet neither sends us to a
+ *      private address nor learns one from us. Names are never shared, because
+ *      they could lead anywhere by the time they are looked up.
+ */
+int32_t pudn_net_may_share(const char *with, const char *what) {
+  uint8_t to[16], ip[16];
+  if (what == NULL || strchr(what, '%') != NULL || !read_ip(with, to) || !read_ip(what, ip)) {
+    return 0;
+  }
+  pudn_net_scope scope = pudn_net_scope_of(ip);
+  return scope != PUDN_SCOPE_NONE && scope <= pudn_net_scope_of(to);
 }
 
 /* Numeric address of either end of a connected socket */

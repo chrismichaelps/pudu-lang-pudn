@@ -19,6 +19,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "pudn_format.h"
 #include "pudn_http.h"
@@ -318,9 +319,13 @@ static void *serve_encrypted_peer(void *arg) {
       char csv[1024];
       size_t w = 0u;
       csv[0] = '\0';
+      pudn_endpoint asker, known;
+      int seen_asker = pudn_net_address(cfd, 1, &asker) == PUDN_PLAYER_OK;
       pthread_mutex_lock(&srv->pex_lock);
-      for (uint32_t i = 0; i < srv->known_peer_count && w + 100u < sizeof(csv); ++i) {
-        w += (size_t)snprintf(csv + w, sizeof(csv) - w, "%s%s", i == 0u ? "" : ",", srv->known_peers[i]);
+      for (uint32_t i = 0; seen_asker && i < srv->known_peer_count && w + 100u < sizeof(csv); ++i) {
+        if (pudn_endpoint_parse(srv->known_peers[i], &known) == PUDN_PLAYER_OK && pudn_net_may_share(asker.host, known.host)) {
+          w += (size_t)snprintf(csv + w, sizeof(csv) - w, "%s%s", w == 0u ? "" : ",", srv->known_peers[i]);
+        }
       }
       pthread_mutex_unlock(&srv->pex_lock);
       (void)pudn_secure_send_frame(&sc, PUDN_WIRE_PEX, (const uint8_t *)csv, w);
@@ -507,6 +512,7 @@ static void add_peer_list(
   peer_endpoint peers[NODE_MAX_PEERS],
   uint32_t *peer_count,
   const char *csv,
+  const char *told_by, /* The peer that sent the list, or NULL when the user did */
   uint16_t self_port
 ) {
   while (csv != NULL && *csv != '\0') {
@@ -516,7 +522,7 @@ static void add_peer_list(
     if (len < sizeof(text)) {
       memcpy(text, csv, len);
       text[len] = '\0';
-      if (pudn_endpoint_parse(text, &ep) == PUDN_PLAYER_OK) {
+      if (pudn_endpoint_parse(text, &ep) == PUDN_PLAYER_OK && (told_by == NULL || pudn_net_may_share(told_by, ep.host))) {
         add_unique_peer(peers, peer_count, ep.host, ep.port, self_port);
       }
     }
@@ -565,8 +571,9 @@ static void discover_via_pex(
       continue;
     }
     csv_buf[clen] = '\0';
-    if (mtype == PUDN_WIRE_PEX && clen > 0u) {
-      add_peer_list(peers, peer_count, (const char *)csv_buf, self_port);
+    pudn_endpoint teller;
+    if (mtype == PUDN_WIRE_PEX && clen > 0u && pudn_net_address(peers[i].conn.fd, 1, &teller) == PUDN_PLAYER_OK) {
+      add_peer_list(peers, peer_count, (const char *)csv_buf, teller.host, self_port);
     }
   }
 }
@@ -939,7 +946,8 @@ static int32_t fetch_and_verify_descriptor(
     size_t acc_len = 0u;
     size_t acc_cap = 0u;
     int complete = 0;
-    for (;;) {
+    time_t until = time(NULL) + PUDN_DESC_WAIT_SEC;
+    while (time(NULL) <= until && !g_stop) {
       uint8_t mtype = 0u;
       size_t got = 0u;
       if (pudn_secure_recv_frame(&ep->conn, &mtype, chunk, PUDN_DESC_CHUNK_BYTES + 1u, &got) != PUDN_PLAYER_OK ||
@@ -948,7 +956,7 @@ static int32_t fetch_and_verify_descriptor(
       }
       uint8_t more = chunk[0];
       size_t body_len = got - 1u;
-      if (acc_len + body_len > PUDN_MAX_DESC_BYTES) {
+      if (acc_len + body_len > PUDN_MAX_DESC_BYTES || (more != 0u && body_len == 0u)) { /* An empty piece never ends */
         break;
       }
       if (acc_len + body_len + 1u > acc_cap) {
@@ -1136,7 +1144,7 @@ int main(int argc, char **argv) {
   if (strcmp(mode, "sync") == 0) {
     peer_endpoint peers[NODE_MAX_PEERS];
     uint32_t peer_count = 0u;
-    add_peer_list(peers, &peer_count, peers_csv, bound);
+    add_peer_list(peers, &peer_count, peers_csv, NULL, bound);
 
     char resolved_pudn[NODE_MAX_PATH];
     const char *active_pudn = pudn_path;
@@ -1147,7 +1155,7 @@ int main(int argc, char **argv) {
         return 1;
       }
       for (uint32_t i = 0u; i < parsed.peer_count; ++i) {
-        add_peer_list(peers, &peer_count, parsed.peers[i], bound);
+        add_peer_list(peers, &peer_count, parsed.peers[i], NULL, bound);
       }
       if (peer_count == 0u) {
         discover_on_lan(peers, &peer_count, parsed.object_id, bound);
@@ -1290,7 +1298,7 @@ int main(int argc, char **argv) {
     }
 
     /* Bootstrap peer pool from --peers and/or &peer= hints in --uri */
-    add_peer_list(st.peers, &st.peer_count, peers_csv, bound);
+    add_peer_list(st.peers, &st.peer_count, peers_csv, NULL, bound);
 
     char resolved_pudn[NODE_MAX_PATH];
     const char *active_pudn = pudn_path;
@@ -1306,7 +1314,7 @@ int main(int argc, char **argv) {
         fflush(stderr);
       }
       for (uint32_t i = 0u; i < parsed.peer_count; ++i) {
-        add_peer_list(st.peers, &st.peer_count, parsed.peers[i], bound);
+        add_peer_list(st.peers, &st.peer_count, parsed.peers[i], NULL, bound);
       }
       /* Fallback to LAN UDP multicast discovery when URI carries no reachable peers */
       if (st.peer_count == 0u) {

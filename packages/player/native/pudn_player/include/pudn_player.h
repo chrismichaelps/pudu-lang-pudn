@@ -271,6 +271,7 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
 
 #define PUDN_MAX_DESC_BYTES (16u * 1024u * 1024u) /* 16 MiB descriptor cap */
 #define PUDN_DESC_CHUNK_BYTES 12288u
+#define PUDN_DESC_WAIT_SEC 120 /* Longest one peer may take to send a descriptor */
 #define PUDN_URI_MAX_PEERS 8u
 #define PUDN_URI_MAX_RELAYS 4u
 

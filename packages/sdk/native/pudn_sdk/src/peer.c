@@ -119,6 +119,7 @@ static int32_t send_object(sdk_object *o, pudn_secure_conn *conn, uint8_t kind) 
 int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, size_t *len) {
   uint8_t chunk[PUDN_DESC_CHUNK_BYTES + 1u];
   pudn_buf text = { NULL, 0u, 0u, 0 };
+  uint64_t until = sdk_now_ms() + PUDN_DESC_WAIT_SEC * 1000u;
   int more = 1;
   int32_t rc = send_object(o, conn, PUDN_WIRE_DESC) == PUDN_PLAYER_OK ? PUDN_SDK_OK : PUDN_SDK_ERR_NET;
   while (rc == PUDN_SDK_OK && more) {
@@ -128,7 +129,9 @@ int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, 
       rc = PUDN_SDK_ERR_NET;
     } else if (got == 0u) {
       rc = PUDN_SDK_ERR_NOT_FOUND;
-    } else if (text.len + got > PUDN_MAX_DESC_BYTES) {
+    } else if (sdk_now_ms() > until || sdk_object_stopped(o)) {
+      rc = PUDN_SDK_ERR_NET;
+    } else if (text.len + got > PUDN_MAX_DESC_BYTES || (chunk[0] == 1u && got == 1u)) { /* An empty piece never ends */
       rc = PUDN_SDK_ERR_INTEGRITY;
     } else {
       more = chunk[0] == 1u;
@@ -167,8 +170,7 @@ int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t
   return PUDN_SDK_OK;
 }
 
-/* A stranger may not point us at this machine, only a local peer may */
-static void learn_peers(sdk_object *o, char *csv, int from_local) {
+static void learn_peers(sdk_object *o, char *csv, const char *told_by) {
   uint32_t count = 0u;
   for (char *p = csv; p != NULL && count < PEER_PEX_MAX; ++count) {
     char *comma = strchr(p, ',');
@@ -176,7 +178,7 @@ static void learn_peers(sdk_object *o, char *csv, int from_local) {
     if (comma != NULL) {
       *comma = '\0';
     }
-    if (pudn_endpoint_parse(p, &ep) == PUDN_PLAYER_OK && (from_local || !pudn_net_is_local(ep.host))) {
+    if (pudn_endpoint_parse(p, &ep) == PUDN_PLAYER_OK && pudn_net_may_share(told_by, ep.host)) {
       sdk_object_add_peer(o, p, PEER_DIRECT);
     }
     p = comma != NULL ? comma + 1 : NULL;
@@ -203,7 +205,7 @@ int32_t sdk_peer_exchange(sdk_object *o, pudn_secure_conn *conn) {
   }
   reply[got] = '\0';
   if (got > 0u) {
-    learn_peers(o, (char *)reply, pudn_net_is_local(remote.host));
+    learn_peers(o, (char *)reply, remote.host);
   }
   return PUDN_SDK_OK;
 }
@@ -265,16 +267,19 @@ static int32_t answer_reg(inbound *in, const char *text, size_t len) {
 
 static int32_t answer_pex(inbound *in, const char *key, size_t len) {
   pudn_buf csv = { NULL, 0u, 0u, 0 };
+  pudn_endpoint asker, ep;
   if (len > 0u) {
     (void)select_object(in, key, len);
   }
-  if (in->object != NULL) {
+  /* Through a relay we cannot see who asks, so we name nobody */
+  if (in->object != NULL && !in->relayed && pudn_net_address(in->conn.fd, 1, &asker) == PUDN_PLAYER_OK) {
     sdk_object *o = in->object;
     uint32_t listed = 0u;
     pthread_mutex_lock(&o->lock);
     for (uint32_t i = 0u; i < o->peer_count && listed < PEER_PEX_MAX; ++i) {
       const sdk_peer *p = &o->peers[i];
-      if (p->kind == PEER_DIRECT && !p->banned && p->failures == 0u && strcmp(p->address, in->listed) != 0) {
+      if (p->kind == PEER_DIRECT && !p->banned && p->failures == 0u && strcmp(p->address, in->listed) != 0 &&
+          pudn_endpoint_parse(p->address, &ep) == PUDN_PLAYER_OK && pudn_net_may_share(asker.host, ep.host)) {
         pudn_buf_printf(&csv, "%s%s", listed++ > 0u ? "," : "", p->address);
       }
     }
