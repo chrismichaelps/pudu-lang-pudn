@@ -1,33 +1,31 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Chris M. Perez Santiago
 
-/** @PudnDesktop — lightweight native desktop application metadata and launch helpers */
+/** @PudnDesktop — Pudu-native cross-platform desktop WebView shell for the PUDN universal player */
 @since("0.1.0")
 module PudnDesktop
 
 import Std.Show as Show
+import PudnDesktop.Native.Bridge.WebView {DesktopPlatform}
+import PudnDesktop.Native.Bridge.WebView as WebView
 
-/** macOS application bundle identifier registered for pudn:// links and .pudn files. */
-@since("0.1.0")
-export const BUNDLE_ID: Str = "org.pudulang.pudn.desktop"
-
-/** Custom OS URL scheme handled by the desktop shell. */
+/** Custom URI scheme handled by the Pudu desktop shell. */
 @since("0.1.0")
 export const URL_SCHEME: Str = "pudn"
 
-/** Descriptor file extension associated with the desktop shell. */
+/** Descriptor file extension associated with PUDN objects. */
 @since("0.1.0")
 export const DESCRIPTOR_EXT: Str = ".pudn"
 
-/** Default window width in logical points. */
+/** Default WebView window width in logical pixels. */
 @since("0.1.0")
 export const DEFAULT_WINDOW_WIDTH: Int = 980
 
-/** Default window height in logical points. */
+/** Default WebView window height in logical pixels. */
 @since("0.1.0")
 export const DEFAULT_WINDOW_HEIGHT: Int = 720
 
-/** @PudnDesktop.DesktopLaunchConfig — runtime launch configuration for the native desktop shell */
+/** @PudnDesktop.DesktopLaunchConfig — runtime launch configuration for the Pudu-native WebView shell */
 @since("0.1.0")
 export type DesktopLaunchConfig = {
   initialPath: Str,
@@ -37,7 +35,19 @@ export type DesktopLaunchConfig = {
   enableLanDiscovery: Bool
 }
 
-/** Returns a default DesktopLaunchConfig for a file or folder path. */
+/** Returns true when the native WebView FFI backend is loaded and ABI-compatible. */
+@since("0.1.0")
+export fn isWebViewAvailable() -> Bool {
+  WebView.isAvailable()
+}
+
+/** Returns the detected desktop host platform for the WebView backend. */
+@since("0.1.0")
+export fn hostPlatform() -> DesktopPlatform {
+  WebView.hostPlatform()
+}
+
+/** Returns a default DesktopLaunchConfig for any local file or directory path. */
 @since("0.1.0")
 export fn defaultLaunchConfig(initialPath: Str) -> DesktopLaunchConfig {
   DesktopLaunchConfig {
@@ -49,7 +59,7 @@ export fn defaultLaunchConfig(initialPath: Str) -> DesktopLaunchConfig {
   }
 }
 
-/** Formats a summary string describing the configured desktop window geometry. */
+/** Formats a summary string describing the configured WebView window geometry. */
 @since("0.1.0")
 export fn geometryLabel(cfg: &DesktopLaunchConfig) -> Str {
   Show.show(&cfg.width) + "x" + Show.show(&cfg.height)

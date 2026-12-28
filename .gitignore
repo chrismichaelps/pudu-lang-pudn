@@ -14,7 +14,6 @@ packages/*/pudu.lock
 *.log
 *.tmp
 packages/player/native/pudn_player/pudn_player
-packages/desktop/native/macos/PUDN.app/
 
 .DS_Store
 *.swp

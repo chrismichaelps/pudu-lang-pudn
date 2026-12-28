@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Native.Bridge.WebView — cross-platform C WebView FFI bridge for Pudu-native desktop execution */
+@since("0.1.0")
+module PudnDesktop.Native.Bridge.WebView
+
+foreign "native/pudn_webview/libpudn_webview.dylib" {
+  fn webviewAbiVersionRaw symbol "pudn_webview_abi_version" () -> Int32
+  fn webviewPlatformCodeRaw symbol "pudn_webview_platform_code" () -> Int32
+}
+
+/** Expected C WebView FFI ABI version. */
+@since("0.1.0")
+export const EXPECTED_WEBVIEW_ABI: Int32 = 1
+
+/** @PudnDesktop.Native.Bridge.WebView.DesktopPlatform — host OS WebView backend classification */
+@since("0.1.0")
+export type DesktopPlatform =
+  | UnknownPlatform
+  | DarwinPlatform
+  | LinuxPlatform
+  | WindowsPlatform
+
+/** Factory table mapping integer C platform codes to DesktopPlatform values. */
+const PLATFORM_BY_CODE: Array[(Int32, DesktopPlatform)] = [
+  (0, UnknownPlatform),
+  (1, DarwinPlatform),
+  (2, LinuxPlatform),
+  (3, WindowsPlatform)
+]
+
+/** Returns the ABI version exported by libpudn_webview. */
+@since("0.1.0")
+export fn abiVersion() -> Int32 {
+  unsafe(foreign) {
+    webviewAbiVersionRaw()
+  }
+}
+
+/** Returns true when libpudn_webview matches the expected ABI version. */
+@since("0.1.0")
+export fn isAvailable() -> Bool {
+  abiVersion() == EXPECTED_WEBVIEW_ABI
+}
+
+/** Resolves a C platform code into DesktopPlatform via the factory table. */
+@since("0.1.0")
+export fn platformFromCode(code: Int32) -> DesktopPlatform {
+  var resolved: DesktopPlatform = UnknownPlatform
+  for entry in PLATFORM_BY_CODE {
+    if entry[0] == code {
+      resolved = entry[1]
+    }
+  }
+  resolved
+}
+
+/** Detects the active host desktop platform via libpudn_webview. */
+@since("0.1.0")
+export fn hostPlatform() -> DesktopPlatform {
+  let code = unsafe(foreign) {
+    webviewPlatformCodeRaw()
+  }
+  platformFromCode(code)
+}

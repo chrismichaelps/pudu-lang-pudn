@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Chris M. Perez Santiago
 
-/** @PudnDesktop.PudnDesktopTest — verification suite for the PUDN native desktop package */
+/** @PudnDesktop.PudnDesktopTest — verification suite for the Pudu-native desktop WebView package */
 module PudnDesktop.PudnDesktopTest
 
 import Std.Io as Io
 import Std.Test as Test
 import PudnDesktop as Desktop
+import PudnDesktop.Native.Bridge.WebView as WebView
 
-fn checkDesktopMetadataAndConfig() -> Bool {
+fn checkWebViewBridge() -> Bool {
+  Desktop.isWebViewAvailable() &&
+  Desktop.hostPlatform() != WebView.UnknownPlatform &&
+  WebView.platformFromCode(2) == WebView.LinuxPlatform &&
+  WebView.platformFromCode(3) == WebView.WindowsPlatform
+}
+
+fn checkDesktopConfig() -> Bool {
   let cfg = Desktop.defaultLaunchConfig("/tmp/sample.webm")
-  Desktop.BUNDLE_ID == "org.pudulang.pudn.desktop" &&
   Desktop.URL_SCHEME == "pudn" &&
   Desktop.DESCRIPTOR_EXT == ".pudn" &&
   Desktop.geometryLabel(&cfg) == "980x720"
@@ -18,7 +25,8 @@ fn checkDesktopMetadataAndConfig() -> Bool {
 
 fn main() -> Int {
   let checks = Test.suite("PudnDesktop", &[
-      Test.that("desktop bundle metadata and default geometry config hold", checkDesktopMetadataAndConfig())
+      Test.that("cross-platform WebView FFI backend is available and resolves host platform", checkWebViewBridge()),
+      Test.that("desktop WebView defaults and geometry formatting hold", checkDesktopConfig())
     ])
   let ran = Test.run(&checks)
 
