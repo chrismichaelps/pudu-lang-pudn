@@ -72,6 +72,9 @@ python3 "${LAB_DIR}/p2_conformance_py.py"
 echo "=== PUDN SECURITY LAB: P3 CHAOS, FAILOVER & RESOURCE BUDGETS ==="
 bash "${LAB_DIR}/p3_chaos_resilience.sh"
 
+echo "=== PUDN SECURITY LAB: P4 REAL-WORLD CHAOS, IMPAIRMENT & SOAK ==="
+run_suite "p4_realworld" "${LAB_DIR}/p4_realworld_stress.c" "undefined"
+
 # Probe host TSan runtime support (runs automatically on Linux CI & compatible macOS toolchains)
 if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=thread - -o /tmp/pudn_tsan_probe 2>/dev/null && /tmp/pudn_tsan_probe 2>/dev/null; then
   rm -f /tmp/pudn_tsan_probe
@@ -83,4 +86,4 @@ else
   echo "=== [SKIP] Host TSan runtime unavailable on this OS toolchain (UBSan + 8-thread concurrency passed) ==="
 fi
 
-echo "ALL PUDN SECURITY LAB P0/P1/P2/P3 SUITES PASSED!"
+echo "ALL PUDN SECURITY LAB P0/P1/P2/P3/P4 SUITES PASSED!"
