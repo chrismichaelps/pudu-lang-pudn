@@ -1,15 +1,24 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Chris M. Perez Santiago
+# Cross-platform C11 build script for libpudn_accel (macOS .dylib / Linux .so).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT="${SCRIPT_DIR}/libpudn_accel.dylib"
+OS="$(uname -s)"
+EXT="so"
+if [[ "${OS}" == "Darwin" ]]; then
+  EXT="dylib"
+fi
+OUT="${SCRIPT_DIR}/libpudn_accel.${EXT}"
 
 ARCH_FLAGS=""
-if [[ "$(uname -m)" == "arm64" ]]; then
+if [[ "${OS}" == "Darwin" && "$(uname -m)" == "arm64" ]]; then
   ARCH_FLAGS="-mcpu=native"
 fi
 
-clang -std=c11 -O3 -flto ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared \
+CC_BIN="${CC:-clang}"
+"${CC_BIN}" -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared \
   -I"${SCRIPT_DIR}/include" \
   "${SCRIPT_DIR}/src/core/staging.c" \
   "${SCRIPT_DIR}/src/core/hw_probe.c" \

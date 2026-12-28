@@ -111,13 +111,27 @@ def main() -> int:
         srv_proc = subprocess.Popen(
             [player_bin, in_path, "--pudn", pudn_path, "--port", "8791"],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
         )
         procs.append(srv_proc)
-        time.sleep(0.35)
 
-        with urllib.request.urlopen("http://127.0.0.1:8791/api/status", timeout=3) as r:
-            status = json.loads(r.read().decode("utf-8"))
+        status = None
+        last_err = None
+        for _ in range(30):
+            if srv_proc.poll() is not None:
+                err_out = srv_proc.stderr.read().decode("utf-8", errors="replace") if srv_proc.stderr else ""
+                raise RuntimeError(
+                    f"pudn_player exited early (rc={srv_proc.returncode}): {err_out.strip()}"
+                )
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:8791/api/status", timeout=1) as r:
+                    status = json.loads(r.read().decode("utf-8"))
+                break
+            except Exception as exc:
+                last_err = exc
+                time.sleep(0.1)
+        if status is None:
+            raise RuntimeError(f"pudn_player did not become ready on port 8791: {last_err}")
         assert status["objectId"] == desc["objectId"]
 
         req = urllib.request.Request(

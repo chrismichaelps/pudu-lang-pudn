@@ -8,6 +8,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <assert.h>
+#include <dirent.h>
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -138,11 +139,53 @@ static void test_p0_mem_03_parser_mutation_fuzzing(void) {
          FUZZ_ROUNDS);
 }
 
+/* P0-MEM-04: Replay every permanent regression corpus artifact through all parsers */
+static void test_p0_mem_04_regression_corpus_replay(void) {
+  const char *cdir = "packages/player/native/pudn_player/security_lab/corpus";
+  DIR *d = opendir(cdir);
+  assert(d != NULL);
+  uint32_t replayed = 0u;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (ent->d_name[0] == '.') {
+      continue;
+    }
+    char path[512];
+    snprintf(path, sizeof(path), "%s/%s", cdir, ent->d_name);
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+      continue;
+    }
+    uint8_t buf[4096];
+    size_t n = fread(buf, 1u, sizeof(buf), fp);
+    fclose(fp);
+
+    pudn_mp4_info mp4;
+    pudn_media_info media;
+    char vtt[8192];
+    size_t vlen = 0u;
+    (void)pudn_mp4_probe_buf(buf, n, &mp4);
+    assert(pudn_media_probe_buf(buf, n, ent->d_name, &media) == PUDN_PLAYER_OK);
+    (void)pudn_subtitle_srt_to_vtt(buf, n, vtt, sizeof(vtt), &vlen);
+    if (n > 0u) {
+      uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)n);
+      assert(sa != NULL);
+      memcpy(sa, buf, n);
+      (void)pudn_accel_lz_decompress((int32_t)n, 4096);
+    }
+    ++replayed;
+  }
+  closedir(d);
+  assert(replayed >= 3u);
+  printf("  [OK] P0-MEM-04: Replayed %u permanent security corpus artifacts cleanly\n", replayed);
+}
+
 int main(void) {
   printf("=== P0 MEMORY, INTEGER BOUNDARIES & PARSER FUZZING SUITE ===\n");
   test_p0_mem_01_stream_uint64_boundaries();
   test_p0_mem_02_native_abi_boundaries();
   test_p0_mem_03_parser_mutation_fuzzing();
+  test_p0_mem_04_regression_corpus_replay();
   printf("P0 MEMORY & PARSER SUITE PASSED.\n");
   return 0;
 }
