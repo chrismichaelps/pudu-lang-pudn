@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include "pudn_accel.h"
 #include "pudn_player.h"
@@ -21,6 +22,7 @@
 #define SECURE_FLAG_LZ77 0x01u
 #define SECURE_LZ_MIN_BYTES 128u
 #define SECURE_LZ_ENTROPY_THRESHOLD 650
+#define SECURE_IO_TIMEOUT_SEC 3 /* Slowloris & orbital blackout guard */
 
 /* Serialize staging-arena calls inside libpudn_accel across concurrent peer threads */
 static pthread_mutex_t g_accel_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -145,6 +147,11 @@ static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_se
   memset(out, 0, sizeof(*out));
   int one = 1;
   (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  struct timeval io_tv;
+  io_tv.tv_sec = SECURE_IO_TIMEOUT_SEC;
+  io_tv.tv_usec = 0;
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
+  (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
 
   uint8_t sk[32], pk[32];
   if (read_os_random(sk, sizeof(sk)) != PUDN_PLAYER_OK) {

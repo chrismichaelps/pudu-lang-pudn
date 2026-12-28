@@ -114,16 +114,27 @@ static int store_verified_block(
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
   char path[NODE_MAX_PATH];
+  char tmp_path[NODE_MAX_PATH + 32];
   block_path_for(blocks_dir, digest_hex, path);
-  FILE *fp = fopen(path, "wb");
+  snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path, (long)getpid());
+  FILE *fp = fopen(tmp_path, "wb");
   if (fp == NULL) {
     return PUDN_PLAYER_ERR_IO;
   }
   if (len > 0u && fwrite(data, 1u, len, fp) != len) {
     fclose(fp);
+    (void)remove(tmp_path);
     return PUDN_PLAYER_ERR_IO;
   }
-  fclose(fp);
+  if (fflush(fp) != 0 || fclose(fp) != 0) {
+    (void)remove(tmp_path);
+    return PUDN_PLAYER_ERR_IO;
+  }
+  /* Atomic POSIX rename prevents torn partial blocks on sudden power loss */
+  if (rename(tmp_path, path) != 0) {
+    (void)remove(tmp_path);
+    return PUDN_PLAYER_ERR_IO;
+  }
   return PUDN_PLAYER_OK;
 }
 

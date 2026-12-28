@@ -385,7 +385,11 @@ pudn_stream_ctx *pudn_stream_open_file(
     ssize_t prd = pread(fd, prefix_buf, pwant, 0);
     (void)pudn_media_probe_buf(prefix_buf, prd > 0 ? (size_t)prd : 0u, media_path, &ctx->media);
     ctx->media.file_size = ctx->total_bytes;
-    (void)pudn_mp4_probe_file(media_path, &ctx->mp4);
+    if (strcmp(ctx->media.container, "mp4") == 0 ||
+        strcmp(ctx->media.container, "mov") == 0 ||
+        strcmp(ctx->media.container, "m4a") == 0) {
+      (void)pudn_mp4_probe_buf(prefix_buf, prd > 0 ? (size_t)prd : 0u, &ctx->mp4);
+    }
 
     ctx->files[0].index = 0u;
     ctx->files[0].offset = 0u;
