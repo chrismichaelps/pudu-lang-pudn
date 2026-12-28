@@ -319,6 +319,34 @@ static void percent_decode_into(const char *src, size_t len, char *dst, size_t c
   dst[w] = '\0';
 }
 
+static int is_valid_peer_endpoint(const char *hp) {
+  if (hp == NULL || hp[0] == '\0' || hp[0] == ':') {
+    return 0;
+  }
+  const char *colon = strrchr(hp, ':');
+  if (colon == NULL || colon == hp || colon[1] == '\0') {
+    return 0;
+  }
+  /* Reject whitespace, slashes, or control characters in host portion */
+  for (const char *c = hp; c < colon; ++c) {
+    unsigned char uc = (unsigned char)*c;
+    if (uc <= 0x20u || uc >= 0x7Fu || uc == '/' || uc == '\\') {
+      return 0;
+    }
+  }
+  long port = 0;
+  for (const char *p = colon + 1; *p != '\0'; ++p) {
+    if (*p < '0' || *p > '9') {
+      return 0;
+    }
+    port = port * 10L + (long)(*p - '0');
+    if (port > 65535L) {
+      return 0;
+    }
+  }
+  return port >= 1L && port <= 65535L;
+}
+
 /*
  * NAME
  *      pudn_uri_parse - parse and validate a pudn://v1/ share link
@@ -371,7 +399,7 @@ int32_t pudn_uri_parse(const char *uri, pudn_parsed_uri *out) {
     } else if (tok_len > 5u && strncmp(p, "peer=", 5u) == 0 && out->peer_count < PUDN_URI_MAX_PEERS) {
       char decoded[96];
       percent_decode_into(p + 5u, tok_len - 5u, decoded, sizeof(decoded));
-      if (strchr(decoded, ':') != NULL) {
+      if (is_valid_peer_endpoint(decoded)) {
         snprintf(out->peers[out->peer_count++], 96u, "%s", decoded);
       }
     }
@@ -437,6 +465,31 @@ int32_t pudn_verify_descriptor_root(const char *json, size_t json_len, const cha
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
   uint32_t block_count = (uint32_t)bc_u64;
+
+  /* Validate totalSize and blockSize arithmetic consistency when present */
+  const char *bs_key = strstr(json, "\"blockSize\"");
+  const char *ts_key = strstr(json, "\"totalSize\"");
+  if (bs_key != NULL && ts_key != NULL) {
+    const char *bs_c = strchr(bs_key + 11, ':');
+    const char *ts_c = strchr(ts_key + 11, ':');
+    if (bs_c != NULL && ts_c != NULL) {
+      unsigned long long bsz = strtoull(bs_c + 1, NULL, 10);
+      unsigned long long tsz = strtoull(ts_c + 1, NULL, 10);
+      if (bsz == 0u || bsz > (16ULL * 1024ULL * 1024ULL)) {
+        return PUDN_PLAYER_ERR_INTEGRITY;
+      }
+      if (tsz > 0u) {
+        if (bc_u64 > (UINT64_MAX / bsz)) {
+          return PUDN_PLAYER_ERR_INTEGRITY;
+        }
+        uint64_t max_total = (uint64_t)bc_u64 * (uint64_t)bsz;
+        uint64_t min_total = (uint64_t)(bc_u64 - 1u) * (uint64_t)bsz + 1u;
+        if (tsz > max_total || tsz < min_total) {
+          return PUDN_PLAYER_ERR_INTEGRITY;
+        }
+      }
+    }
+  }
 
   /* Verify claimed merkleRoot field matches expected_root */
   const char *mr_key = strstr(json, "\"merkleRoot\"");

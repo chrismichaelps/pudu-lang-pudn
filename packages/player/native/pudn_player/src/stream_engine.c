@@ -636,6 +636,18 @@ pudn_stream_ctx *pudn_stream_open_descriptor(
     free(json);
     return NULL;
   }
+  if (total_size > 0u) {
+    if (block_count_u64 > (UINT64_MAX / block_size_u64)) {
+      free(json);
+      return NULL;
+    }
+    uint64_t max_total = block_count_u64 * block_size_u64;
+    uint64_t min_total = (block_count_u64 - 1u) * block_size_u64 + 1u;
+    if (total_size > max_total || total_size < min_total) {
+      free(json);
+      return NULL;
+    }
+  }
 
   pudn_stream_ctx *ctx = (pudn_stream_ctx *)calloc(1u, sizeof(*ctx));
   if (ctx == NULL) {

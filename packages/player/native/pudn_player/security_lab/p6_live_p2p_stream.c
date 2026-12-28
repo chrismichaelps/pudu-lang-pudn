@@ -324,6 +324,14 @@ static void test_p6_uri_01_parser_and_swap_defense(const char *pudn_path) {
            "pudn://v1/pudn:obj:v1:sha256-v1:%s?root=%s", root_hex, fake_root);
   assert(pudn_uri_parse(mismatch_uri, &parsed) == PUDN_PLAYER_ERR_INTEGRITY);
 
+  /* Malformed peer hints must be silently ignored, never admitted */
+  char bad_peers_uri[512];
+  snprintf(bad_peers_uri, sizeof(bad_peers_uri),
+           "pudn://v1/pudn:obj:v1:sha256-v1:%s?root=%s&peer=:9999&peer=host:0&peer=host:abc&peer=bad/host:7001&peer=127.0.0.1:7001",
+           root_hex, root_hex);
+  assert(pudn_uri_parse(bad_peers_uri, &parsed) == PUDN_PLAYER_OK);
+  assert(parsed.peer_count == 1u && strcmp(parsed.peers[0], "127.0.0.1:7001") == 0);
+
   /* Genuine descriptor verifies cleanly against matching root */
   assert(pudn_verify_descriptor_root(json, rd, root_hex) == PUDN_PLAYER_OK);
   /* Descriptor-swap attack (valid JSON against wrong expected root) rejected */

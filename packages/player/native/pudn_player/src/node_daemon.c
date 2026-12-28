@@ -347,6 +347,7 @@ static void *serve_encrypted_peer(void *arg) {
         (void)pudn_secure_send_frame(&sc, PUDN_WIRE_DESC, NULL, 0u);
       } else {
         uint8_t chunk[PUDN_DESC_CHUNK_BYTES + 1u];
+        int sent_any = 0;
         if (fseek(dfp, 0, SEEK_END) == 0) {
           long dsz = ftell(dfp);
           if (dsz > 0 && (size_t)dsz <= PUDN_MAX_DESC_BYTES && fseek(dfp, 0, SEEK_SET) == 0) {
@@ -361,10 +362,12 @@ static void *serve_encrypted_peer(void *arg) {
               if (pudn_secure_send_frame(&sc, PUDN_WIRE_DESC, chunk, take + 1u) != PUDN_PLAYER_OK) {
                 break;
               }
+              sent_any = 1;
             }
-          } else {
-            (void)pudn_secure_send_frame(&sc, PUDN_WIRE_DESC, NULL, 0u);
           }
+        }
+        if (!sent_any) {
+          (void)pudn_secure_send_frame(&sc, PUDN_WIRE_DESC, NULL, 0u);
         }
         fclose(dfp);
       }
@@ -995,8 +998,8 @@ int main(int argc, char **argv) {
     fprintf(
       stderr,
       "Usage:\n"
-      "  %s seed --data-dir <dir> --peer-port <port> --input <file> --out-pudn <file.pudn> [--announce]\n"
-      "  %s sync --data-dir <dir> --peer-port <port> --pudn <file.pudn> --peers <h:p[,h:p]> --out <file> [--max-blocks N] [--hold-serve] [--step-ms MS]\n"
+      "  %s seed --data-dir <dir> --peer-port <port> --input <file> --out-pudn <file.pudn> [--advertise <host>] [--lan] [--announce] [--dev]\n"
+      "  %s sync --data-dir <dir> --peer-port <port> (--pudn <file.pudn> | --uri <pudn://...>) [--peers <h:p[,h:p]>] --out <file> [--max-blocks N] [--hold-serve] [--step-ms MS] [--lan] [--dev]\n"
       "  %s stream --data-dir <dir> --peer-port <port> (--pudn <file.pudn> | --uri <pudn://...>) [--peers <h:p[,h:p]>] --http-port <8765> [--out <file>] [--sub <subs.srt|vtt>] [--lan] [--dev]\n",
       argv[0], argv[0], argv[0]
     );
@@ -1005,7 +1008,7 @@ int main(int argc, char **argv) {
 
   const char *mode = argv[1];
   const char *data_dir = NULL, *input_path = NULL, *pudn_path = NULL, *uri_arg = NULL;
-  const char *peers_csv = NULL, *out_path = NULL, *sub_path = NULL;
+  const char *peers_csv = NULL, *out_path = NULL, *sub_path = NULL, *advertise_host = PUDN_PLAYER_LOOPBACK_HOST;
   uint16_t peer_port = 7001u;
   uint16_t http_port = PUDN_PLAYER_DEFAULT_HTTP_PORT;
   uint32_t max_blocks = 0u;
@@ -1019,6 +1022,7 @@ int main(int argc, char **argv) {
     else if ((strcmp(argv[i], "--out-pudn") == 0 || strcmp(argv[i], "--pudn") == 0) && i + 1 < argc) pudn_path = argv[++i];
     else if (strcmp(argv[i], "--uri") == 0 && i + 1 < argc) uri_arg = argv[++i];
     else if (strcmp(argv[i], "--peers") == 0 && i + 1 < argc) peers_csv = argv[++i];
+    else if (strcmp(argv[i], "--advertise") == 0 && i + 1 < argc) advertise_host = argv[++i];
     else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
     else if (strcmp(argv[i], "--sub") == 0 && i + 1 < argc) sub_path = argv[++i];
     else if (strcmp(argv[i], "--max-blocks") == 0 && i + 1 < argc) max_blocks = (uint32_t)atoi(argv[++i]);
@@ -1052,7 +1056,7 @@ int main(int argc, char **argv) {
   }
 
   uint16_t bound = 0u;
-  srv.listen_fd = pudn_peer_listen(peer_port, &bound);
+  srv.listen_fd = pudn_peer_listen_addr(peer_port, allow_lan, &bound);
   if (srv.listen_fd < 0) {
     return 1;
   }
@@ -1100,8 +1104,8 @@ int main(int argc, char **argv) {
     }
     printf("[NODE:%u] SEEDING %u blocks (AEAD+X25519+PEX+LZ77+DESC) | object=%s\n",
            (unsigned)bound, idx, pub.object_id);
-    printf("[NODE:%u] SHARE LINK: %s&peer=127.0.0.1:%u\n",
-           (unsigned)bound, pub.share_link, (unsigned)bound);
+    printf("[NODE:%u] SHARE LINK: %s&peer=%s:%u\n",
+           (unsigned)bound, pub.share_link, advertise_host, (unsigned)bound);
     fflush(stdout);
 
     while (!g_stop) {
@@ -1116,11 +1120,6 @@ int main(int argc, char **argv) {
   }
 
   if (strcmp(mode, "sync") == 0) {
-    descriptor_block *blocks = NULL;
-    uint32_t block_count = 0u;
-    if (load_descriptor_blocks(pudn_path, &blocks, &block_count) != PUDN_PLAYER_OK) {
-      return 1;
-    }
     peer_endpoint peers[NODE_MAX_PEERS];
     uint32_t peer_count = 0u;
     if (peers_csv != NULL) {
@@ -1134,6 +1133,62 @@ int main(int argc, char **argv) {
           add_unique_peer(peers, &peer_count, tok, (uint16_t)atoi(colon + 1), bound);
         }
         tok = strtok(NULL, ",");
+      }
+    }
+
+    char resolved_pudn[NODE_MAX_PATH];
+    const char *active_pudn = pudn_path;
+    if (uri_arg != NULL) {
+      pudn_parsed_uri parsed;
+      if (pudn_uri_parse(uri_arg, &parsed) != PUDN_PLAYER_OK) {
+        fprintf(stderr, "[NODE:%u] Invalid or untrusted pudn:// URI: %s\n", (unsigned)bound, uri_arg);
+        return 1;
+      }
+      for (uint32_t i = 0u; i < parsed.peer_count; ++i) {
+        char hbuf[96];
+        snprintf(hbuf, sizeof(hbuf), "%s", parsed.peers[i]);
+        char *colon = strchr(hbuf, ':');
+        if (colon != NULL) {
+          *colon = '\0';
+          add_unique_peer(peers, &peer_count, hbuf, (uint16_t)atoi(colon + 1), bound);
+        }
+      }
+      if (peer_count == 0u ||
+          fetch_and_verify_descriptor(peers, peer_count, bound, srv.descs_dir, parsed.root_hex, resolved_pudn) != PUDN_PLAYER_OK) {
+        fprintf(stderr, "[NODE:%u] Failed resolving descriptor for URI root=%s\n", (unsigned)bound, parsed.root_hex);
+        return 1;
+      }
+      active_pudn = resolved_pudn;
+    }
+
+    descriptor_block *blocks = NULL;
+    uint32_t block_count = 0u;
+    if (load_descriptor_blocks(active_pudn, &blocks, &block_count) != PUDN_PLAYER_OK) {
+      return 1;
+    }
+    /* Cache verified local descriptor into descs/<root>.pudn so synced peers also serve metadata */
+    if (uri_arg == NULL) {
+      FILE *dfp = fopen(active_pudn, "rb");
+      if (dfp != NULL) {
+        if (fseek(dfp, 0, SEEK_END) == 0) {
+          long dsz = ftell(dfp);
+          if (dsz > 0 && (size_t)dsz <= PUDN_MAX_DESC_BYTES && fseek(dfp, 0, SEEK_SET) == 0) {
+            char *dbuf = (char *)malloc((size_t)dsz + 1u);
+            if (dbuf != NULL) {
+              size_t drd = fread(dbuf, 1u, (size_t)dsz, dfp);
+              dbuf[drd] = '\0';
+              const char *mk = strstr(dbuf, "\"merkleRoot\":\"");
+              if (mk != NULL && is_valid_digest_hex(mk + 14, 64u)) {
+                char mroot[65];
+                memcpy(mroot, mk + 14, 64u);
+                mroot[64] = '\0';
+                (void)store_verified_descriptor(srv.descs_dir, mroot, dbuf, drd);
+              }
+              free(dbuf);
+            }
+          }
+        }
+        fclose(dfp);
       }
     }
     if (peer_count == 0u) {
