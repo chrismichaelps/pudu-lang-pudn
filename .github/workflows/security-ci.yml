@@ -64,7 +64,7 @@ jobs:
             -lm -o /tmp/verify_native_ubsan
           /tmp/verify_native_ubsan
 
-      - name: Run P0/P1/P2/P3/P4/P5 Security Lab (UBSan, TSan on Linux, Conformance, Chaos, Soak, Side-Channel)
+      - name: Run P0-P6 Security & Live Streaming Lab (UBSan, TSan on Linux, Conformance, Chaos, Soak)
         run: bash packages/player/native/pudn_player/security_lab/run_security_program.sh
 
       - name: Run AddressSanitizer on Linux

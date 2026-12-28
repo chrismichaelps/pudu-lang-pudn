@@ -46,6 +46,8 @@ struct pudn_stream_ctx {
   pudn_media_info media;
   pudn_bundle_file *files;
   uint32_t file_count;
+  pudn_block_provider_fn provider;
+  void *provider_ctx;
   char object_id[160];
   char share_link[384];
   char *descriptor_json;
@@ -144,6 +146,131 @@ static void extract_json_str(const char *json, const char *key, char *dst, size_
   }
   memcpy(dst, q1 + 1, n);
   dst[n] = '\0';
+}
+
+static uint64_t extract_json_u64(const char *json, const char *key, uint64_t fallback) {
+  if (json == NULL || key == NULL) {
+    return fallback;
+  }
+  char pat[64];
+  snprintf(pat, sizeof(pat), "\"%s\"", key);
+  const char *hit = strstr(json, pat);
+  if (hit == NULL) {
+    return fallback;
+  }
+  const char *colon = strchr(hit + strlen(pat), ':');
+  if (colon == NULL) {
+    return fallback;
+  }
+  const char *p = colon + 1;
+  while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+    ++p;
+  }
+  if (*p < '0' || *p > '9') {
+    return fallback;
+  }
+  return (uint64_t)strtoull(p, NULL, 10);
+}
+
+static int parse_descriptor_blocks_into(
+  const char *json,
+  char (*digests)[65],
+  uint32_t expected_count
+) {
+  const char *arr = strstr(json, "\"blocks\"");
+  if (arr == NULL) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  const char *p = arr;
+  uint32_t found = 0u;
+  while (found < expected_count) {
+    const char *key = strstr(p, "\"digestHex\"");
+    if (key == NULL) {
+      break;
+    }
+    const char *colon = strchr(key + 11, ':');
+    if (colon == NULL) {
+      break;
+    }
+    const char *q1 = strchr(colon + 1, '"');
+    if (q1 == NULL) {
+      break;
+    }
+    const char *q2 = strchr(q1 + 1, '"');
+    if (q2 == NULL || (size_t)(q2 - (q1 + 1)) != 64u) {
+      break;
+    }
+    memcpy(digests[found], q1 + 1, 64u);
+    digests[found][64] = '\0';
+    ++found;
+    p = q2 + 1;
+  }
+  return (found == expected_count) ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_ARG;
+}
+
+static int lru_find_valid_slot(pudn_stream_ctx *ctx, uint32_t bidx) {
+  for (uint32_t i = 0; i < ctx->lru_capacity; ++i) {
+    if (ctx->lru_slots[i].valid && ctx->lru_slots[i].block_index == bidx) {
+      ctx->lru_slots[i].last_used_tick = ++ctx->lru_clock;
+      ctx->stats.cache_hits++;
+      return (int)i;
+    }
+  }
+  return -1;
+}
+
+static lru_block_slot *lru_pick_victim(pudn_stream_ctx *ctx) {
+  uint32_t victim = 0u;
+  uint64_t oldest_tick = UINT64_MAX;
+  for (uint32_t i = 0; i < ctx->lru_capacity; ++i) {
+    if (!ctx->lru_slots[i].valid) {
+      victim = i;
+      break;
+    }
+    if (ctx->lru_slots[i].last_used_tick < oldest_tick) {
+      oldest_tick = ctx->lru_slots[i].last_used_tick;
+      victim = i;
+    }
+  }
+  return &ctx->lru_slots[victim];
+}
+
+static size_t expected_block_length(const pudn_stream_ctx *ctx, uint32_t bidx) {
+  uint64_t boff = (uint64_t)bidx * (uint64_t)ctx->block_size;
+  if (boff >= ctx->total_bytes) {
+    return 0u;
+  }
+  uint64_t rem = ctx->total_bytes - boff;
+  return (rem > (uint64_t)ctx->block_size) ? (size_t)ctx->block_size : (size_t)rem;
+}
+
+static lru_block_slot *lru_insert_verified(
+  pudn_stream_ctx *ctx,
+  uint32_t bidx,
+  const uint8_t *data,
+  size_t blen
+) {
+  int hit = lru_find_valid_slot(ctx, bidx);
+  if (hit >= 0) {
+    return &ctx->lru_slots[hit];
+  }
+  lru_block_slot *slot = lru_pick_victim(ctx);
+  if (slot->data == NULL) {
+    slot->data = (uint8_t *)malloc(ctx->block_size);
+    if (slot->data == NULL) {
+      return NULL;
+    }
+  }
+  memcpy(slot->data, data, blen);
+  slot->valid = 1;
+  slot->block_index = bidx;
+  slot->length = blen;
+  slot->last_used_tick = ++ctx->lru_clock;
+  if (ctx->verified_flags[bidx] == 0u) {
+    ctx->verified_flags[bidx] = 1u;
+    ctx->stats.verified_blocks++;
+  }
+  return slot;
 }
 
 /* Read [offset, offset + len) directly from backing file descriptors via pread() */
@@ -454,6 +581,186 @@ pudn_stream_ctx *pudn_stream_open_file(
 
 /*
  * NAME
+ *      pudn_stream_open_descriptor - open a remote .pudn descriptor for on-demand streaming
+ *
+ * SYNOPSIS
+ *      pudn_stream_ctx *pudn_stream_open_descriptor(const char *pudn_path,
+ *                                                   pudn_block_provider_fn provider,
+ *                                                   void *provider_ctx);
+ *
+ * DESCRIPTION
+ *      Loads object metadata, canonical block digests, and primary media info
+ *      from a portable .pudn descriptor without requiring the payload on local
+ *      disk. Missing blocks are fetched on demand through provider as HTTP 206
+ *      Range reads or seeks arrive, verified via SHA-256, and cached inside the
+ *      bounded LRU pool.
+ *
+ * RETURN VALUE
+ *      Returns an initialized pudn_stream_ctx pointer, or NULL on error.
+ */
+pudn_stream_ctx *pudn_stream_open_descriptor(
+  const char *pudn_path,
+  pudn_block_provider_fn provider,
+  void *provider_ctx
+) {
+  if (pudn_path == NULL) {
+    return NULL;
+  }
+  FILE *dfp = fopen(pudn_path, "rb");
+  if (dfp == NULL) {
+    return NULL;
+  }
+  if (fseek(dfp, 0, SEEK_END) != 0) {
+    fclose(dfp);
+    return NULL;
+  }
+  long dsz = ftell(dfp);
+  if (dsz <= 0 || fseek(dfp, 0, SEEK_SET) != 0) {
+    fclose(dfp);
+    return NULL;
+  }
+  char *json = (char *)malloc((size_t)dsz + 1u);
+  if (json == NULL) {
+    fclose(dfp);
+    return NULL;
+  }
+  size_t drd = fread(json, 1u, (size_t)dsz, dfp);
+  fclose(dfp);
+  json[drd] = '\0';
+
+  uint64_t total_size = extract_json_u64(json, "totalSize", 0u);
+  uint64_t block_size_u64 = extract_json_u64(json, "blockSize", PUDN_PLAYER_DEFAULT_BLOCK_BYTES);
+  uint64_t block_count_u64 = extract_json_u64(json, "blockCount", 0u);
+  if (block_size_u64 == 0u || block_size_u64 > (16u * 1024u * 1024u) ||
+      block_count_u64 == 0u || block_count_u64 > PUDN_PLAYER_MAX_BLOCKS) {
+    free(json);
+    return NULL;
+  }
+
+  pudn_stream_ctx *ctx = (pudn_stream_ctx *)calloc(1u, sizeof(*ctx));
+  if (ctx == NULL) {
+    free(json);
+    return NULL;
+  }
+  pthread_mutex_init(&ctx->lock, NULL);
+  ctx->descriptor_json = json;
+  ctx->total_bytes = total_size;
+  ctx->block_size = (uint32_t)block_size_u64;
+  ctx->block_count = (uint32_t)block_count_u64;
+  ctx->provider = provider;
+  ctx->provider_ctx = provider_ctx;
+  ctx->lru_capacity = PUDN_LRU_CACHE_SLOTS;
+  ctx->lru_slots = (lru_block_slot *)calloc(ctx->lru_capacity, sizeof(lru_block_slot));
+  ctx->expected_digests = (char (*)[65])calloc(ctx->block_count, 65u);
+  ctx->verified_flags = (uint8_t *)calloc(ctx->block_count, 1u);
+  ctx->fault_inject_flags = (uint8_t *)calloc(ctx->block_count, 1u);
+  if (ctx->lru_slots == NULL || ctx->expected_digests == NULL ||
+      ctx->verified_flags == NULL || ctx->fault_inject_flags == NULL ||
+      parse_descriptor_blocks_into(json, ctx->expected_digests, ctx->block_count) != PUDN_PLAYER_OK) {
+    pudn_stream_close(ctx);
+    return NULL;
+  }
+
+  char merkle_root[96] = "0000000000000000000000000000000000000000000000000000000000000000";
+  extract_json_str(json, "objectId", ctx->object_id, sizeof(ctx->object_id));
+  extract_json_str(json, "merkleRoot", merkle_root, sizeof(merkle_root));
+  if (ctx->object_id[0] == '\0') {
+    snprintf(ctx->object_id, sizeof(ctx->object_id), "pudn:obj:v1:sha256-v1:%.64s", ctx->expected_digests[0]);
+  }
+  snprintf(ctx->share_link, sizeof(ctx->share_link), "pudn://v1/%s?root=%s", ctx->object_id, merkle_root);
+
+  /* Populate primary media metadata from the descriptor's first file entry */
+  char fname[256] = "stream.bin";
+  char mime[64] = "application/octet-stream";
+  char container[16] = "bin";
+  char kind_str[32] = "binary";
+  const char *files_sec = strstr(json, "\"files\"");
+  if (files_sec != NULL) {
+    extract_json_str(files_sec, "path", fname, sizeof(fname));
+    extract_json_str(files_sec, "mimeType", mime, sizeof(mime));
+    extract_json_str(files_sec, "container", container, sizeof(container));
+    extract_json_str(files_sec, "kind", kind_str, sizeof(kind_str));
+  }
+  pudn_media_info probe_fallback;
+  memset(&probe_fallback, 0, sizeof(probe_fallback));
+  (void)pudn_media_probe_buf(NULL, 0u, fname, &probe_fallback);
+  snprintf(ctx->media.filename, sizeof(ctx->media.filename), "%s", fname);
+  snprintf(ctx->media.mime_type, sizeof(ctx->media.mime_type), "%s", mime);
+  snprintf(ctx->media.container, sizeof(ctx->media.container), "%s", container);
+  ctx->media.kind = probe_fallback.kind;
+  ctx->media.browser_playable = probe_fallback.browser_playable;
+  ctx->media.file_size = ctx->total_bytes;
+  ctx->media.is_faststart = 1;
+  if (strcmp(kind_str, "video") == 0) {
+    ctx->media.kind = PUDN_MEDIA_VIDEO;
+    ctx->media.browser_playable = (strcmp(container, "mp4") == 0 || strcmp(container, "webm") == 0 || strcmp(container, "ogg") == 0) ? 1 : 0;
+  } else if (strcmp(kind_str, "audio") == 0) {
+    ctx->media.kind = PUDN_MEDIA_AUDIO;
+    ctx->media.browser_playable = 1;
+  } else if (strcmp(kind_str, "image") == 0) {
+    ctx->media.kind = PUDN_MEDIA_IMAGE;
+    ctx->media.browser_playable = 1;
+  } else if (strcmp(kind_str, "document") == 0) {
+    ctx->media.kind = PUDN_MEDIA_DOCUMENT;
+    ctx->media.browser_playable = (strcmp(container, "pdf") == 0) ? 1 : 0;
+  }
+
+  ctx->files = (pudn_bundle_file *)calloc(1u, sizeof(pudn_bundle_file));
+  if (ctx->files != NULL) {
+    ctx->file_count = 1u;
+    ctx->files[0].index = 0u;
+    ctx->files[0].offset = 0u;
+    ctx->files[0].length = ctx->total_bytes;
+    ctx->files[0].kind = ctx->media.kind;
+    ctx->files[0].browser_playable = ctx->media.browser_playable;
+    snprintf(ctx->files[0].rel_path, sizeof(ctx->files[0].rel_path), "%s", ctx->media.filename);
+    snprintf(ctx->files[0].mime_type, sizeof(ctx->files[0].mime_type), "%s", ctx->media.mime_type);
+    snprintf(ctx->files[0].container, sizeof(ctx->files[0].container), "%s", ctx->media.container);
+  }
+
+  ctx->stats.total_bytes = ctx->total_bytes;
+  ctx->stats.block_count = ctx->block_count;
+  ctx->stats.block_size = ctx->block_size;
+  return ctx;
+}
+
+/*
+ * NAME
+ *      pudn_stream_set_block_provider - attach or clear the remote block fetcher
+ */
+void pudn_stream_set_block_provider(
+  pudn_stream_ctx *ctx,
+  pudn_block_provider_fn provider,
+  void *provider_ctx
+) {
+  if (ctx == NULL) {
+    return;
+  }
+  pthread_mutex_lock(&ctx->lock);
+  ctx->provider = provider;
+  ctx->provider_ctx = provider_ctx;
+  pthread_mutex_unlock(&ctx->lock);
+}
+
+/*
+ * NAME
+ *      pudn_stream_mark_block_verified - mark a block verified by a background worker
+ */
+int32_t pudn_stream_mark_block_verified(pudn_stream_ctx *ctx, uint32_t index) {
+  if (ctx == NULL || index >= ctx->block_count) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  pthread_mutex_lock(&ctx->lock);
+  if (ctx->verified_flags[index] == 0u) {
+    ctx->verified_flags[index] = 1u;
+    ctx->stats.verified_blocks++;
+  }
+  pthread_mutex_unlock(&ctx->lock);
+  return PUDN_PLAYER_OK;
+}
+
+/*
+ * NAME
  *      pudn_stream_close - release descriptors, LRU cache, and stream metadata
  *
  * SYNOPSIS
@@ -599,11 +906,54 @@ int32_t pudn_stream_read_range(
   size_t copied = 0u;
 
   for (uint32_t b = first; b <= last; ++b) {
-    lru_block_slot *slot = lru_lookup_or_load(ctx, b);
-    if (slot == NULL) {
-      *out_read = 0u;
+    int slot_idx = lru_find_valid_slot(ctx, b);
+    lru_block_slot *slot = NULL;
+    if (slot_idx >= 0) {
+      slot = &ctx->lru_slots[slot_idx];
+    } else if (ctx->provider != NULL && ctx->file_fds == NULL) {
+      /* Remote P2P mode: release mutex across network I/O and SHA-256 verify */
+      pudn_block_provider_fn prov = ctx->provider;
+      void *pctx = ctx->provider_ctx;
+      char digest_copy[65];
+      memcpy(digest_copy, ctx->expected_digests[b], 65u);
+      size_t expect_len = expected_block_length(ctx, b);
+      uint32_t bsz = ctx->block_size;
+      int fault = (ctx->fault_inject_flags[b] != 0u);
       pthread_mutex_unlock(&ctx->lock);
-      return PUDN_PLAYER_ERR_INTEGRITY;
+
+      uint8_t *tmp = (uint8_t *)malloc(bsz);
+      size_t got = 0u;
+      int32_t frc = (tmp != NULL) ? prov(pctx, b, digest_copy, tmp, bsz, &got) : PUDN_PLAYER_ERR_OOM;
+      if (frc == PUDN_PLAYER_OK && fault && got > 0u) {
+        tmp[0] ^= 0xFFu;
+      }
+      char actual[65];
+      int valid = (frc == PUDN_PLAYER_OK && got == expect_len &&
+                   compute_block_sha256_hex(tmp, got, actual) == PUDN_PLAYER_OK &&
+                   memcmp(actual, digest_copy, 64u) == 0);
+
+      pthread_mutex_lock(&ctx->lock);
+      if (!valid) {
+        free(tmp);
+        ctx->stats.corrupt_rejected++;
+        *out_read = 0u;
+        pthread_mutex_unlock(&ctx->lock);
+        return (frc == PUDN_PLAYER_OK) ? PUDN_PLAYER_ERR_INTEGRITY : frc;
+      }
+      slot = lru_insert_verified(ctx, b, tmp, got);
+      free(tmp);
+      if (slot == NULL) {
+        *out_read = 0u;
+        pthread_mutex_unlock(&ctx->lock);
+        return PUDN_PLAYER_ERR_OOM;
+      }
+    } else {
+      slot = lru_lookup_or_load(ctx, b);
+      if (slot == NULL) {
+        *out_read = 0u;
+        pthread_mutex_unlock(&ctx->lock);
+        return PUDN_PLAYER_ERR_INTEGRITY;
+      }
     }
     uint64_t boff = (uint64_t)b * (uint64_t)ctx->block_size;
     size_t start_in_blk = (offset > boff) ? (size_t)(offset - boff) : 0u;
@@ -625,7 +975,10 @@ int32_t pudn_stream_get_stats(const pudn_stream_ctx *ctx, pudn_stream_stats *out
   if (ctx == NULL || out == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+  pudn_stream_ctx *mctx = (pudn_stream_ctx *)ctx;
+  pthread_mutex_lock(&mctx->lock);
   *out = ctx->stats;
+  pthread_mutex_unlock(&mctx->lock);
   return PUDN_PLAYER_OK;
 }
 
@@ -657,7 +1010,11 @@ int32_t pudn_stream_is_block_verified(const pudn_stream_ctx *ctx, uint32_t index
   if (ctx == NULL || index >= ctx->block_count) {
     return PUDN_PLAYER_ERR_ARG;
   }
-  return (int32_t)ctx->verified_flags[index];
+  pudn_stream_ctx *mctx = (pudn_stream_ctx *)ctx;
+  pthread_mutex_lock(&mctx->lock);
+  int32_t v = (int32_t)ctx->verified_flags[index];
+  pthread_mutex_unlock(&mctx->lock);
+  return v;
 }
 
 const char *pudn_stream_share_link(const pudn_stream_ctx *ctx) {

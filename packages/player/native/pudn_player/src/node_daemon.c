@@ -11,9 +11,11 @@
 #include <netinet/in.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -22,6 +24,7 @@
 
 #define NODE_MAX_PEERS 16u
 #define NODE_MAX_ACTIVE_CONNS 64u /* Bound concurrent threads against DoS (CWE-400) */
+#define STREAM_MAX_HTTP_CONNS 32u /* Bound concurrent HTTP 206 streaming workers */
 #define NODE_MAX_PATH 512u
 #define NODE_DEFAULT_CAPS (PUDN_CAP_AEAD | PUDN_CAP_LZ77 | PUDN_CAP_RS_FEC | PUDN_CAP_PEX)
 
@@ -32,6 +35,7 @@ typedef struct {
   pudn_secure_conn conn;
   uint32_t blocks_served;
   uint32_t failures;
+  pthread_mutex_t io_lock;
 } peer_endpoint;
 
 typedef struct {
@@ -124,6 +128,36 @@ static int has_verified_block_on_disk(const char *blocks_dir, const char digest_
   int ok = sha256_hex_buf(buf, len, actual) == PUDN_PLAYER_OK && memcmp(actual, digest_hex, 64u) == 0;
   free(buf);
   return ok;
+}
+
+static int read_verified_block_from_disk(
+  const char *blocks_dir,
+  const char digest_hex[65],
+  uint8_t *out_buf,
+  size_t max_len,
+  size_t *out_len
+) {
+  char path[NODE_MAX_PATH];
+  if (block_path_for(blocks_dir, digest_hex, path) != PUDN_PLAYER_OK) {
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  FILE *fp = fopen(path, "rb");
+  if (fp == NULL) {
+    return PUDN_PLAYER_ERR_IO;
+  }
+  size_t rd = fread(out_buf, 1u, max_len, fp);
+  int extra = fgetc(fp);
+  fclose(fp);
+  if (extra != EOF) {
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  char actual[65];
+  if (sha256_hex_buf(out_buf, rd, actual) != PUDN_PLAYER_OK ||
+      memcmp(actual, digest_hex, 64u) != 0) {
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  *out_len = rd;
+  return PUDN_PLAYER_OK;
 }
 
 static int store_verified_block(
@@ -468,6 +502,266 @@ static int load_descriptor_blocks(
   return count > 0u ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_ARG;
 }
 
+/*
+ * NAME
+ *      p2p_stream_state - demand-prioritized remote P2P streaming context
+ *
+ * DESCRIPTION
+ *      Coordinates on-demand HTTP 206 block fetches with a background
+ *      sliding-window prefetcher over a pool of persistent X25519+AEAD+LZ77
+ *      peer connections. Each peer carries its own io_lock so distinct peers
+ *      serve concurrent requests in parallel while keeping per-socket AEAD
+ *      nonces strictly monotonic.
+ */
+typedef struct {
+  node_server_state *srv;
+  pudn_stream_ctx *stream;
+  descriptor_block *blocks;
+  uint32_t block_count;
+  uint32_t block_size;
+  peer_endpoint peers[NODE_MAX_PEERS];
+  uint32_t peer_count;
+  pthread_mutex_t pool_lock;
+  _Atomic uint32_t priority_cursor;
+  _Atomic uint32_t demand_fetches;
+  _Atomic uint32_t prefetch_fetches;
+  _Atomic uint32_t disk_hits;
+  _Atomic uint32_t failovers;
+  _Atomic uint32_t bad_blocks_rejected;
+  _Atomic uint32_t dup_avoided;
+  _Atomic int running;
+  _Atomic uint32_t http_active;
+  uint8_t *in_flight;
+  char out_path[NODE_MAX_PATH];
+  int out_written;
+} p2p_stream_state;
+
+typedef struct {
+  p2p_stream_state *st;
+  int cfd;
+} stream_http_worker_args;
+
+static int try_claim_block(p2p_stream_state *st, uint32_t bidx, int is_demand) {
+  pthread_mutex_lock(&st->pool_lock);
+  if (st->in_flight[bidx] != 0u) {
+    pthread_mutex_unlock(&st->pool_lock);
+    if (!is_demand) {
+      atomic_fetch_add(&st->dup_avoided, 1u);
+      return 0;
+    }
+    /* Wait briefly for the in-flight prefetch of this urgent block to land */
+    for (int w = 0; w < 200; ++w) {
+      usleep(1000);
+      pthread_mutex_lock(&st->pool_lock);
+      int still_busy = (st->in_flight[bidx] != 0u);
+      pthread_mutex_unlock(&st->pool_lock);
+      if (!still_busy) {
+        return 2; /* Re-check disk store before hitting the network */
+      }
+    }
+    pthread_mutex_lock(&st->pool_lock);
+  }
+  st->in_flight[bidx] = 1u;
+  pthread_mutex_unlock(&st->pool_lock);
+  return 1;
+}
+
+static void release_block_claim(p2p_stream_state *st, uint32_t bidx) {
+  pthread_mutex_lock(&st->pool_lock);
+  st->in_flight[bidx] = 0u;
+  pthread_mutex_unlock(&st->pool_lock);
+}
+
+static int32_t fetch_block_from_peers(
+  p2p_stream_state *st,
+  uint32_t block_index,
+  const char digest_hex[65],
+  uint8_t *out_buf,
+  size_t max_len,
+  size_t *out_len,
+  int is_demand
+) {
+  if (read_verified_block_from_disk(st->srv->blocks_dir, digest_hex, out_buf, max_len, out_len) == PUDN_PLAYER_OK) {
+    atomic_fetch_add(&st->disk_hits, 1u);
+    (void)pudn_stream_mark_block_verified(st->stream, block_index);
+    return PUDN_PLAYER_OK;
+  }
+
+  int claim = try_claim_block(st, block_index, is_demand);
+  if (claim == 0) {
+    return PUDN_PLAYER_ERR_NET; /* Background prefetcher skips already in-flight block */
+  }
+  if (claim == 2 && read_verified_block_from_disk(st->srv->blocks_dir, digest_hex, out_buf, max_len, out_len) == PUDN_PLAYER_OK) {
+    atomic_fetch_add(&st->disk_hits, 1u);
+    (void)pudn_stream_mark_block_verified(st->stream, block_index);
+    return PUDN_PLAYER_OK;
+  }
+
+  uint32_t pcount = st->peer_count;
+  if (pcount == 0u) {
+    release_block_claim(st, block_index);
+    return PUDN_PLAYER_ERR_NET;
+  }
+  uint32_t start_idx = block_index % pcount;
+
+  for (uint32_t attempt = 0; attempt < pcount; ++attempt) {
+    uint32_t pidx = (start_idx + attempt) % pcount;
+    peer_endpoint *ep = &st->peers[pidx];
+    pthread_mutex_lock(&ep->io_lock);
+
+    if (ensure_peer_connected(ep, st->srv->self_port) != PUDN_PLAYER_OK) {
+      ep->failures++;
+      pthread_mutex_unlock(&ep->io_lock);
+      atomic_fetch_add(&st->failovers, 1u);
+      continue;
+    }
+    if (pudn_secure_send_frame(&ep->conn, PUDN_WIRE_GETB, (const uint8_t *)digest_hex, 64u) != PUDN_PLAYER_OK) {
+      disconnect_peer(ep);
+      ep->failures++;
+      pthread_mutex_unlock(&ep->io_lock);
+      atomic_fetch_add(&st->failovers, 1u);
+      continue;
+    }
+    uint8_t mtype = 0u;
+    size_t got = 0u;
+    int32_t r_rc = pudn_secure_recv_frame(&ep->conn, &mtype, out_buf, max_len, &got);
+    if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got > 0u) {
+      if (store_verified_block(st->srv->blocks_dir, digest_hex, out_buf, got) == PUDN_PLAYER_OK) {
+        ep->blocks_served++;
+        pthread_mutex_unlock(&ep->io_lock);
+        release_block_claim(st, block_index);
+        *out_len = got;
+        if (is_demand) {
+          atomic_fetch_add(&st->demand_fetches, 1u);
+        } else {
+          atomic_fetch_add(&st->prefetch_fetches, 1u);
+        }
+        (void)pudn_stream_mark_block_verified(st->stream, block_index);
+        return PUDN_PLAYER_OK;
+      }
+      /* Poisoned block from peer: reject, drop socket, and fail over */
+      disconnect_peer(ep);
+      ep->failures++;
+      pthread_mutex_unlock(&ep->io_lock);
+      atomic_fetch_add(&st->bad_blocks_rejected, 1u);
+      atomic_fetch_add(&st->failovers, 1u);
+      continue;
+    }
+    if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got == 0u) {
+      /* Peer lacks this block; remain connected and try next peer */
+      pthread_mutex_unlock(&ep->io_lock);
+      continue;
+    }
+    disconnect_peer(ep);
+    ep->failures++;
+    pthread_mutex_unlock(&ep->io_lock);
+    atomic_fetch_add(&st->failovers, 1u);
+  }
+  release_block_claim(st, block_index);
+  return PUDN_PLAYER_ERR_NET;
+}
+
+static int32_t stream_demand_provider(
+  void *user_ctx,
+  uint32_t block_index,
+  const char digest_hex[65],
+  uint8_t *out_buf,
+  size_t max_len,
+  size_t *out_len
+) {
+  p2p_stream_state *st = (p2p_stream_state *)user_ctx;
+  /* Redirect background prefetcher immediately ahead of the playhead/seek */
+  atomic_store(&st->priority_cursor, block_index);
+  return fetch_block_from_peers(st, block_index, digest_hex, out_buf, max_len, out_len, 1);
+}
+
+static void *stream_http_worker(void *arg) {
+  stream_http_worker_args *wa = (stream_http_worker_args *)arg;
+  (void)pudn_http_serve_fd(wa->cfd, wa->st->stream);
+  atomic_fetch_sub(&wa->st->http_active, 1u);
+  free(wa);
+  return NULL;
+}
+
+static void reconstruct_from_store(p2p_stream_state *st) {
+  if (st->out_path[0] == '\0' || st->out_written) {
+    return;
+  }
+  char tmp_out[NODE_MAX_PATH + 32];
+  snprintf(tmp_out, sizeof(tmp_out), "%s.tmp.%ld", st->out_path, (long)getpid());
+  FILE *ofp = fopen(tmp_out, "wb");
+  if (ofp == NULL) {
+    return;
+  }
+  uint8_t *buf = (uint8_t *)malloc(st->block_size);
+  if (buf == NULL) {
+    fclose(ofp);
+    (void)remove(tmp_out);
+    return;
+  }
+  for (uint32_t i = 0; i < st->block_count; ++i) {
+    size_t rd = 0u;
+    if (read_verified_block_from_disk(st->srv->blocks_dir, st->blocks[i].digest_hex, buf, st->block_size, &rd) != PUDN_PLAYER_OK ||
+        (rd > 0u && fwrite(buf, 1u, rd, ofp) != rd)) {
+      free(buf);
+      fclose(ofp);
+      (void)remove(tmp_out);
+      return;
+    }
+  }
+  free(buf);
+  if (fflush(ofp) == 0 && fclose(ofp) == 0 && rename(tmp_out, st->out_path) == 0) {
+    st->out_written = 1;
+    printf("[STREAM:%u] ALL %u/%u blocks verified; reconstructed %s\n",
+           (unsigned)st->srv->self_port, st->block_count, st->block_count, st->out_path);
+    fflush(stdout);
+  } else {
+    (void)remove(tmp_out);
+  }
+}
+
+static void *stream_prefetch_worker(void *arg) {
+  p2p_stream_state *st = (p2p_stream_state *)arg;
+  uint8_t *buf = (uint8_t *)malloc(st->block_size);
+  if (buf == NULL) {
+    return NULL;
+  }
+  while (atomic_load(&st->running) && !g_stop) {
+    uint32_t cursor = atomic_load(&st->priority_cursor);
+    if (cursor >= st->block_count) {
+      cursor = 0u;
+    }
+    uint32_t found_missing = st->block_count;
+    for (uint32_t off = 0u; off < st->block_count; ++off) {
+      uint32_t idx = (cursor + off) % st->block_count;
+      if (pudn_stream_is_block_verified(st->stream, idx) == 0) {
+        found_missing = idx;
+        break;
+      }
+    }
+    if (found_missing >= st->block_count) {
+      reconstruct_from_store(st);
+      usleep(50000);
+      continue;
+    }
+    size_t got = 0u;
+    int32_t rc = fetch_block_from_peers(
+      st,
+      found_missing,
+      st->blocks[found_missing].digest_hex,
+      buf,
+      st->block_size,
+      &got,
+      0
+    );
+    if (rc != PUDN_PLAYER_OK) {
+      usleep(25000);
+    }
+  }
+  free(buf);
+  return NULL;
+}
+
 int main(int argc, char **argv) {
   signal(SIGINT, handle_sigterm);
   signal(SIGTERM, handle_sigterm);
@@ -478,29 +772,34 @@ int main(int argc, char **argv) {
       stderr,
       "Usage:\n"
       "  %s seed --data-dir <dir> --peer-port <port> --input <file> --out-pudn <file.pudn> [--announce]\n"
-      "  %s sync --data-dir <dir> --peer-port <port> --pudn <file.pudn> --peers <h:p[,h:p]> --out <file> [--max-blocks N] [--hold-serve] [--step-ms MS]\n",
-      argv[0], argv[0]
+      "  %s sync --data-dir <dir> --peer-port <port> --pudn <file.pudn> --peers <h:p[,h:p]> --out <file> [--max-blocks N] [--hold-serve] [--step-ms MS]\n"
+      "  %s stream --data-dir <dir> --peer-port <port> --pudn <file.pudn> --peers <h:p[,h:p]> --http-port <8765> [--out <file>] [--sub <subs.srt|vtt>] [--lan]\n",
+      argv[0], argv[0], argv[0]
     );
     return 1;
   }
 
   const char *mode = argv[1];
-  const char *data_dir = NULL, *input_path = NULL, *pudn_path = NULL, *peers_csv = NULL, *out_path = NULL;
+  const char *data_dir = NULL, *input_path = NULL, *pudn_path = NULL, *peers_csv = NULL, *out_path = NULL, *sub_path = NULL;
   uint16_t peer_port = 7001u;
+  uint16_t http_port = PUDN_PLAYER_DEFAULT_HTTP_PORT;
   uint32_t max_blocks = 0u;
-  int announce = 0, hold_serve = 0, step_ms = 0;
+  int announce = 0, hold_serve = 0, step_ms = 0, allow_lan = 0;
 
   for (int i = 2; i < argc; ++i) {
     if (strcmp(argv[i], "--data-dir") == 0 && i + 1 < argc) data_dir = argv[++i];
     else if (strcmp(argv[i], "--peer-port") == 0 && i + 1 < argc) peer_port = (uint16_t)atoi(argv[++i]);
+    else if (strcmp(argv[i], "--http-port") == 0 && i + 1 < argc) http_port = (uint16_t)atoi(argv[++i]);
     else if (strcmp(argv[i], "--input") == 0 && i + 1 < argc) input_path = argv[++i];
     else if ((strcmp(argv[i], "--out-pudn") == 0 || strcmp(argv[i], "--pudn") == 0) && i + 1 < argc) pudn_path = argv[++i];
     else if (strcmp(argv[i], "--peers") == 0 && i + 1 < argc) peers_csv = argv[++i];
     else if (strcmp(argv[i], "--out") == 0 && i + 1 < argc) out_path = argv[++i];
+    else if (strcmp(argv[i], "--sub") == 0 && i + 1 < argc) sub_path = argv[++i];
     else if (strcmp(argv[i], "--max-blocks") == 0 && i + 1 < argc) max_blocks = (uint32_t)atoi(argv[++i]);
     else if (strcmp(argv[i], "--step-ms") == 0 && i + 1 < argc) step_ms = atoi(argv[++i]);
     else if (strcmp(argv[i], "--announce") == 0) announce = 1;
     else if (strcmp(argv[i], "--hold-serve") == 0) hold_serve = 1;
+    else if (strcmp(argv[i], "--lan") == 0) allow_lan = 1;
   }
 
   if (data_dir == NULL || pudn_path == NULL) {
@@ -709,6 +1008,170 @@ int main(int argc, char **argv) {
     close(srv.listen_fd);
     pthread_join(accept_thread, NULL);
     free(blocks);
+    return 0;
+  }
+
+  if (strcmp(mode, "stream") == 0) {
+    p2p_stream_state st;
+    memset(&st, 0, sizeof(st));
+    st.srv = &srv;
+    pthread_mutex_init(&st.pool_lock, NULL);
+    atomic_store(&st.priority_cursor, 0u);
+    atomic_store(&st.running, 1);
+    if (out_path != NULL) {
+      snprintf(st.out_path, sizeof(st.out_path), "%s", out_path);
+    }
+
+    if (load_descriptor_blocks(pudn_path, &st.blocks, &st.block_count) != PUDN_PLAYER_OK) {
+      fprintf(stderr, "[STREAM:%u] Failed loading descriptor: %s\n", (unsigned)bound, pudn_path);
+      return 1;
+    }
+    st.in_flight = (uint8_t *)calloc(st.block_count, 1u);
+    if (st.in_flight == NULL) {
+      free(st.blocks);
+      return 1;
+    }
+    st.stream = pudn_stream_open_descriptor(pudn_path, stream_demand_provider, &st);
+    if (st.stream == NULL) {
+      free(st.blocks);
+      return 1;
+    }
+    pudn_stream_stats sstats;
+    (void)pudn_stream_get_stats(st.stream, &sstats);
+    st.block_size = sstats.block_size;
+
+    if (sub_path != NULL && pudn_stream_attach_subtitle_file(st.stream, sub_path) != PUDN_PLAYER_OK) {
+      fprintf(stderr, "[STREAM:%u] Warning: failed attaching subtitle: %s\n", (unsigned)bound, sub_path);
+    }
+
+    if (peers_csv != NULL) {
+      char copy[1024];
+      snprintf(copy, sizeof(copy), "%s", peers_csv);
+      char *tok = strtok(copy, ",");
+      while (tok != NULL) {
+        char *colon = strchr(tok, ':');
+        if (colon != NULL) {
+          *colon = '\0';
+          add_unique_peer(st.peers, &st.peer_count, tok, (uint16_t)atoi(colon + 1), bound);
+        }
+        tok = strtok(NULL, ",");
+      }
+    }
+    for (uint32_t i = 0; i < st.peer_count; ++i) {
+      pthread_mutex_init(&st.peers[i].io_lock, NULL);
+    }
+    if (st.peer_count == 0u) {
+      fprintf(stderr, "[STREAM:%u] At least one --peers host:port is required.\n", (unsigned)bound);
+      pudn_stream_close(st.stream);
+      free(st.blocks);
+      return 1;
+    }
+
+    uint32_t before_pex = st.peer_count;
+    discover_via_pex(st.peers, &st.peer_count, bound);
+    for (uint32_t i = before_pex; i < st.peer_count; ++i) {
+      pthread_mutex_init(&st.peers[i].io_lock, NULL);
+    }
+    if (st.peer_count > before_pex) {
+      printf("[STREAM:%u] PEX DISCOVERED %u additional peer(s) automatically!\n",
+             (unsigned)bound, st.peer_count - before_pex);
+      fflush(stdout);
+    }
+
+    uint16_t bound_http = 0u;
+    int32_t hfd = pudn_http_listen_addr(http_port, allow_lan, &bound_http);
+    if (hfd < 0) {
+      fprintf(stderr, "[STREAM:%u] Failed binding HTTP listener on port %u\n", (unsigned)bound, (unsigned)http_port);
+      pudn_stream_close(st.stream);
+      free(st.blocks);
+      return 1;
+    }
+
+    pthread_t prefetch_thread;
+    if (pthread_create(&prefetch_thread, NULL, stream_prefetch_worker, &st) != 0) {
+      close(hfd);
+      pudn_stream_close(st.stream);
+      free(st.blocks);
+      return 1;
+    }
+
+    pudn_media_info minfo;
+    (void)pudn_stream_get_media_info(st.stream, &minfo);
+    const char *http_host = allow_lan ? PUDN_PLAYER_LAN_HOST : PUDN_PLAYER_LOOPBACK_HOST;
+    printf("[STREAM:%u] LIVE P2P STREAMING on http://%s:%u/\n", (unsigned)bound, http_host, (unsigned)bound_http);
+    printf("  Media      : %s (%s, %llu bytes, %u blocks, peers=%u)\n",
+           minfo.filename, minfo.mime_type, (unsigned long long)sstats.total_bytes,
+           st.block_count, st.peer_count);
+    printf("  Stream URL : http://%s:%u%s%s\n", http_host, (unsigned)bound_http, PUDN_PLAYER_ROUTE_STREAM, minfo.filename);
+    fflush(stdout);
+
+    while (!g_stop) {
+      struct timeval tv = { 0, 200000 };
+      fd_set rfds;
+      FD_ZERO(&rfds);
+      FD_SET(hfd, &rfds);
+      int sel = select(hfd + 1, &rfds, NULL, NULL, &tv);
+      if (sel <= 0) {
+        continue;
+      }
+      int cfd = accept(hfd, NULL, NULL);
+      if (cfd < 0) {
+        continue;
+      }
+      if (atomic_load(&st.http_active) >= STREAM_MAX_HTTP_CONNS) {
+        close(cfd);
+        continue;
+      }
+      stream_http_worker_args *wa = (stream_http_worker_args *)malloc(sizeof(*wa));
+      if (wa == NULL) {
+        close(cfd);
+        continue;
+      }
+      wa->st = &st;
+      wa->cfd = cfd;
+      atomic_fetch_add(&st.http_active, 1u);
+      pthread_t wt;
+      if (pthread_create(&wt, NULL, stream_http_worker, wa) == 0) {
+        pthread_detach(wt);
+      } else {
+        atomic_fetch_sub(&st.http_active, 1u);
+        close(cfd);
+        free(wa);
+      }
+    }
+
+    atomic_store(&st.running, 0);
+    close(hfd);
+    pthread_join(prefetch_thread, NULL);
+    /* Wait briefly for any in-flight HTTP 206 workers to drain cleanly */
+    for (int wait_i = 0; wait_i < 50 && atomic_load(&st.http_active) > 0u; ++wait_i) {
+      usleep(20000);
+    }
+
+    printf("[STREAM:%u] Stopped (demand=%u, prefetch=%u, disk_hits=%u, dup_avoided=%u, failovers=%u, bad_rejected=%u)",
+           (unsigned)bound,
+           atomic_load(&st.demand_fetches),
+           atomic_load(&st.prefetch_fetches),
+           atomic_load(&st.disk_hits),
+           atomic_load(&st.dup_avoided),
+           atomic_load(&st.failovers),
+           atomic_load(&st.bad_blocks_rejected));
+    for (uint32_t i = 0; i < st.peer_count; ++i) {
+      printf(" | %s:%u=%u", st.peers[i].host, (unsigned)st.peers[i].port, st.peers[i].blocks_served);
+      disconnect_peer(&st.peers[i]);
+      pthread_mutex_destroy(&st.peers[i].io_lock);
+    }
+    printf("\n");
+    fflush(stdout);
+
+    srv.running = 0;
+    shutdown(srv.listen_fd, SHUT_RDWR);
+    close(srv.listen_fd);
+    pthread_join(accept_thread, NULL);
+    pthread_mutex_destroy(&st.pool_lock);
+    pudn_stream_close(st.stream);
+    free(st.in_flight);
+    free(st.blocks);
     return 0;
   }
 

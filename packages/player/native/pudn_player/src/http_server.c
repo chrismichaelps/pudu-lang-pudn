@@ -320,7 +320,12 @@ static int32_t handle_payload(const http_request_ctx *h) {
     return PUDN_PLAYER_OK;
   }
   int is_range = (range_rc == 1);
-  size_t want = (size_t)(end - start + 1u);
+  uint64_t total_want = (st.total_bytes > 0u) ? (end - start + 1u) : 0u;
+  /* Cap single 206 Range responses to 1 MiB for instant seeks and bounded RAM */
+  if (is_range && total_want > (uint64_t)PUDN_HTTP_OPEN_RANGE_CAP_BYTES) {
+    total_want = (uint64_t)PUDN_HTTP_OPEN_RANGE_CAP_BYTES;
+    end = start + total_want - 1u;
+  }
   int is_head = strcmp(h->method, "HEAD") == 0;
 
   char safe_fname[256];
@@ -333,9 +338,9 @@ static int32_t handle_payload(const http_request_ctx *h) {
       "HTTP/1.1 206 Partial Content\r\nContent-Type: %s\r\n"
       "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
       "Content-Range: bytes %llu-%llu/%llu\r\n"
-      "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+      "Content-Length: %llu\r\nConnection: close\r\n\r\n",
       h->media->mime_type, (unsigned long long)start, (unsigned long long)end,
-      (unsigned long long)st.total_bytes, want
+      (unsigned long long)st.total_bytes, (unsigned long long)total_want
     );
   } else if (is_download) {
     hlen = snprintf(
@@ -343,38 +348,56 @@ static int32_t handle_payload(const http_request_ctx *h) {
       "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
       "Content-Disposition: attachment; filename=\"%s\"\r\n"
       "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
-      "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-      h->media->mime_type, safe_fname, want
+      "Content-Length: %llu\r\nConnection: close\r\n\r\n",
+      h->media->mime_type, safe_fname, (unsigned long long)total_want
     );
   } else {
     hlen = snprintf(
       hdr, sizeof(hdr),
       "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
       "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
-      "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-      h->media->mime_type, want
+      "Content-Length: %llu\r\nConnection: close\r\n\r\n",
+      h->media->mime_type, (unsigned long long)total_want
     );
   }
 
-  if (is_head) {
+  if (is_head || total_want == 0u) {
     write_all(h->cfd, hdr, (size_t)hlen);
     return PUDN_PLAYER_OK;
   }
 
-  uint8_t *buf = (uint8_t *)malloc(want);
+  /* Stream payload in fixed 256 KiB slices so RAM stays O(1) for huge files */
+  size_t slice_cap = (total_want < (uint64_t)PUDN_HTTP_STREAM_SLICE_BYTES)
+    ? (size_t)total_want
+    : (size_t)PUDN_HTTP_STREAM_SLICE_BYTES;
+  uint8_t *buf = (uint8_t *)malloc(slice_cap);
   if (buf == NULL) {
     return PUDN_PLAYER_ERR_OOM;
   }
-  size_t got = 0u;
-  int32_t rc = pudn_stream_read_range(h->ctx, start, want, buf, &got);
-  if (rc != PUDN_PLAYER_OK) {
-    const char *err = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    write_all(h->cfd, err, strlen(err));
-    free(buf);
-    return rc;
+
+  uint64_t cursor = start;
+  uint64_t remaining = total_want;
+  int header_sent = 0;
+  while (remaining > 0u) {
+    size_t chunk = (remaining < (uint64_t)slice_cap) ? (size_t)remaining : slice_cap;
+    size_t got = 0u;
+    int32_t rc = pudn_stream_read_range(h->ctx, cursor, chunk, buf, &got);
+    if (rc != PUDN_PLAYER_OK || got == 0u) {
+      if (!header_sent) {
+        const char *err = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        write_all(h->cfd, err, strlen(err));
+      }
+      free(buf);
+      return (rc != PUDN_PLAYER_OK) ? rc : PUDN_PLAYER_ERR_IO;
+    }
+    if (!header_sent) {
+      write_all(h->cfd, hdr, (size_t)hlen);
+      header_sent = 1;
+    }
+    write_all(h->cfd, buf, got);
+    cursor += got;
+    remaining -= got;
   }
-  write_all(h->cfd, hdr, (size_t)hlen);
-  write_all(h->cfd, buf, got);
   free(buf);
   return PUDN_PLAYER_OK;
 }
@@ -543,14 +566,26 @@ int32_t pudn_http_listen(uint16_t port, uint16_t *bound_port) {
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK after handling the connection, or an error code.
  */
-int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
-  if (listen_fd < 0 || ctx == NULL) {
+/*
+ * NAME
+ *      pudn_http_serve_fd - handle one HTTP/1.1 request on an accepted socket
+ *
+ * SYNOPSIS
+ *      int32_t pudn_http_serve_fd(int32_t client_fd, pudn_stream_ctx *ctx);
+ *
+ * DESCRIPTION
+ *      Applies socket deadlines, validates framing and path safety, dispatches
+ *      the request through HTTP_ROUTE_TABLE, and closes client_fd on return.
+ *      Suitable for multi-threaded concurrent HTTP 206 streaming servers.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_PLAYER_OK after handling the connection, or an error code.
+ */
+int32_t pudn_http_serve_fd(int32_t client_fd, pudn_stream_ctx *ctx) {
+  if (client_fd < 0 || ctx == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
-  int cfd = accept(listen_fd, NULL, NULL);
-  if (cfd < 0) {
-    return PUDN_PLAYER_ERR_NET;
-  }
+  int cfd = (int)client_fd;
   struct timeval tv = { HTTP_SOCKET_TIMEOUT_SEC, 0 };
   (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
@@ -605,6 +640,17 @@ int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   }
   close(cfd);
   return rc;
+}
+
+int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
+  if (listen_fd < 0 || ctx == NULL) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  int cfd = accept(listen_fd, NULL, NULL);
+  if (cfd < 0) {
+    return PUDN_PLAYER_ERR_NET;
+  }
+  return pudn_http_serve_fd(cfd, ctx);
 }
 
 /*

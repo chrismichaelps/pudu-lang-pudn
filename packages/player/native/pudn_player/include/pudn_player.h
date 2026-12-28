@@ -17,11 +17,13 @@
 extern "C" {
 #endif
 
-#define PUDN_PLAYER_ABI_VERSION 4
+#define PUDN_PLAYER_ABI_VERSION 5
 #define PUDN_PLAYER_MAX_BLOCKS 65536u
 #define PUDN_PLAYER_MAX_BUNDLE_FILES 512u
 #define PUDN_PLAYER_DEFAULT_BLOCK_BYTES 16384u
 #define PUDN_PLAYER_DEFAULT_HTTP_PORT 8765u
+#define PUDN_HTTP_OPEN_RANGE_CAP_BYTES (1024u * 1024u)
+#define PUDN_HTTP_STREAM_SLICE_BYTES (256u * 1024u)
 #define PUDN_PLAYER_LOOPBACK_IPV4 0x7F000001u
 #define PUDN_PLAYER_LOOPBACK_HOST "127.0.0.1"
 #define PUDN_PLAYER_LAN_HOST "0.0.0.0"
@@ -118,6 +120,23 @@ typedef struct {
 
 typedef struct pudn_stream_ctx pudn_stream_ctx;
 
+/*
+ * On-demand remote block provider callback invoked by stream_engine when a
+ * requested block is absent from the bounded LRU cache and no local backing
+ * file descriptor is attached. Implementations must fill up to max_len bytes
+ * into out_buf, store the byte count in *out_len, and return PUDN_PLAYER_OK.
+ * stream_engine unconditionally verifies SHA-256 against the descriptor
+ * digest before exposing any byte to callers.
+ */
+typedef int32_t (*pudn_block_provider_fn)(
+  void *user_ctx,
+  uint32_t block_index,
+  const char digest_hex[65],
+  uint8_t *out_buf,
+  size_t max_len,
+  size_t *out_len
+);
+
 int32_t pudn_player_abi_version(void);
 const char *pudn_media_kind_name(int32_t kind);
 
@@ -151,12 +170,23 @@ int32_t pudn_publish_path(
   pudn_publish_result *out
 );
 
-/* Verified on-demand block streamer (single file or folder bundle) */
+/* Verified on-demand block streamer (single file, folder bundle, or remote P2P descriptor) */
 pudn_stream_ctx *pudn_stream_open_file(
   const char *media_path,
   const char *pudn_path,
   uint32_t block_size
 );
+pudn_stream_ctx *pudn_stream_open_descriptor(
+  const char *pudn_path,
+  pudn_block_provider_fn provider,
+  void *provider_ctx
+);
+void pudn_stream_set_block_provider(
+  pudn_stream_ctx *ctx,
+  pudn_block_provider_fn provider,
+  void *provider_ctx
+);
+int32_t pudn_stream_mark_block_verified(pudn_stream_ctx *ctx, uint32_t index);
 void pudn_stream_close(pudn_stream_ctx *ctx);
 int32_t pudn_stream_attach_subtitle_file(pudn_stream_ctx *ctx, const char *sub_path);
 const char *pudn_stream_subtitle_vtt(const pudn_stream_ctx *ctx);
@@ -184,6 +214,7 @@ int32_t pudn_stream_corrupt_source_block_for_test(pudn_stream_ctx *ctx, uint32_t
 /* POSIX TCP HTTP/1.1 206 Partial Content Range streaming server + signaling */
 int32_t pudn_http_listen(uint16_t port, uint16_t *bound_port);
 int32_t pudn_http_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_port);
+int32_t pudn_http_serve_fd(int32_t client_fd, pudn_stream_ctx *ctx);
 int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx);
 int32_t pudn_http_run_loop(int32_t listen_fd, pudn_stream_ctx *ctx);
 

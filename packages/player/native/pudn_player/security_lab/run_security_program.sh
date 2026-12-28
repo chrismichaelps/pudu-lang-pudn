@@ -78,15 +78,20 @@ run_suite "p4_realworld" "${LAB_DIR}/p4_realworld_stress.c" "undefined"
 echo "=== PUDN SECURITY LAB: P5 DEEP ADVERSARIAL, HTTP & SIDE-CHANNEL ==="
 run_suite "p5_deep"      "${LAB_DIR}/p5_deep_adversarial.c" "undefined"
 
+echo "=== PUDN SECURITY LAB: P6 LIVE P2P DEMAND-STREAMING & SEEK STRESS ==="
+run_suite "p6_stream"    "${LAB_DIR}/p6_live_p2p_stream.c"  "undefined"
+bash "${LAB_DIR}/p6_live_stream_e2e.sh"
+
 # Probe host TSan runtime support (runs automatically on Linux CI & compatible macOS toolchains)
 if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=thread - -o /tmp/pudn_tsan_probe 2>/dev/null && /tmp/pudn_tsan_probe 2>/dev/null; then
   rm -f /tmp/pudn_tsan_probe
   echo "=== PUDN SECURITY LAB: ThreadSanitizer (TSan) ==="
   run_suite "p1_dist" "${LAB_DIR}/p1_distributed_adversarial.c" "thread"
-  run_suite "p1_net"  "${LAB_DIR}/p1_network_faults.c"          "thread"
+  run_suite "p1_net"    "${LAB_DIR}/p1_network_faults.c"          "thread"
+  run_suite "p6_stream" "${LAB_DIR}/p6_live_p2p_stream.c"         "thread"
 else
   rm -f /tmp/pudn_tsan_probe
   echo "=== [SKIP] Host TSan runtime unavailable on this OS toolchain (UBSan + 8-thread concurrency passed) ==="
 fi
 
-echo "ALL PUDN SECURITY LAB P0/P1/P2/P3/P4/P5 SUITES PASSED!"
+echo "ALL PUDN SECURITY LAB P0/P1/P2/P3/P4/P5/P6 SUITES PASSED!"
