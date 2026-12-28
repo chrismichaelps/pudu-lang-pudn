@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Security.Constants.SecurityLimits — cryptographic profile bounds and validation codes */
+@since("0.1.0")
+module Pudn.Security.Constants.SecurityLimits
+
+/// Authenticated end-to-end envelope cipher suite identifier (pure-Pudu fallback).
+@since("0.1.0")
+export const CIPHER_SUITE_V1: Str = "pudn-stream-sha256-etm-v1"
+
+/// Authenticated end-to-end envelope cipher suite identifier (RFC 8439 ChaCha20-Poly1305).
+@since("0.1.0")
+export const CIPHER_SUITE_AEAD_V1: Str = "pudn-chacha20-poly1305-v1"
+
+/// Required hexadecimal length of a stream envelope nonce (16 bytes = 32 hex chars).
+@since("0.1.0")
+export const NONCE_HEX_LENGTH: Int = 32
+
+/// Required hexadecimal length of a ChaCha20-Poly1305 AEAD nonce (12 bytes = 24 hex chars).
+@since("0.1.0")
+export const AEAD_NONCE_HEX_LENGTH: Int = 24
+
+/// Length in bytes of a Poly1305 authentication tag.
+@since("0.1.0")
+export const AEAD_TAG_BYTES: Int = 16
+
+/// Maximum permitted lifetime for a delegated capability token in milliseconds (30 days).
+@since("0.1.0")
+export const MAX_CAPABILITY_TTL_MS: Int = 2592000000
+
+/// Validation code: identity identifier must be non-empty.
+@since("0.1.0")
+export const CODE_EMPTY_IDENTITY: Str = "PUDN1001"
+
+/// Validation code: public key must be 64 hexadecimal characters.
+@since("0.1.0")
+export const CODE_BAD_PUBLIC_KEY: Str = "PUDN1002"
+
+/// Validation code: tenant identifier must be non-empty.
+@since("0.1.0")
+export const CODE_EMPTY_TENANT: Str = "PUDN1003"
+
+/// Validation code: capability expiration must exceed issuance within max TTL.
+@since("0.1.0")
+export const CODE_BAD_TTL: Str = "PUDN1004"
+
+/// Validation code: Ed25519 signature must be 128 hexadecimal characters.
+@since("0.1.0")
+export const CODE_BAD_SIGNATURE: Str = "PUDN1005"
+
+/// Validation code: bandwidth or retention policy parameter out of bounds.
+@since("0.1.0")
+export const CODE_BAD_POLICY_LIMIT: Str = "PUDN1006"

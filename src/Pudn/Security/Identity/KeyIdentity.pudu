@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Security.Identity.KeyIdentity — peer/publisher identities, trust roles, rotation, revocation, and rollback protection */
+@since("0.1.0")
+module Pudn.Security.Identity.KeyIdentity
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Types.Profile {NodeRole}
+
+/** @Pudn.Security.Identity.KeyIdentity.TrustRole — supply-chain metadata trust role */
+@since("0.1.0")
+export type TrustRole =
+  | Root
+  | Targets
+  | Snapshot
+  | Timestamp
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.TrustRoleSpec — authorization properties of a trust role */
+@since("0.1.0")
+export type TrustRoleSpec = {
+  name: Str,
+  thresholdRequired: Int,
+  canRotateKeys: Bool,
+  signsTargets: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.SignatureAlgorithm — versioned signature suite supporting post-quantum migration */
+@since("0.1.0")
+export type SignatureAlgorithm =
+  | Ed25519
+  | MlDsa65
+  | SlhDsa128
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.SignatureAlgoSpec — dimensions and runtime status of a signature algorithm */
+@since("0.1.0")
+export type SignatureAlgoSpec = {
+  id: Str,
+  postQuantum: Bool,
+  available: Bool,
+  publicKeyBytes: Int,
+  signatureBytes: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.PrincipalKind — distinct participant class for governance and rate limiting */
+@since("0.1.0")
+export type PrincipalKind =
+  | Human
+  | Device
+  | Organization
+  | AutonomousAgent
+  | PublicInstitution
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.PrincipalSpec — sponsorship and default throttling policy per principal kind */
+@since("0.1.0")
+export type PrincipalSpec = {
+  name: Str,
+  requiresHumanSponsor: Bool,
+  rateLimitedByDefault: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.PeerIdentity — cryptographic identity and roles of a network peer */
+@since("0.1.0")
+export type PeerIdentity = {
+  peerId: Str,
+  publicKeyHex: Str,
+  tenantId: Str,
+  roles: Array[NodeRole]
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.PublisherIdentity — versioned software/data publisher identity */
+@since("0.1.0")
+export type PublisherIdentity = {
+  publisherId: Str,
+  publicKeyHex: Str,
+  role: TrustRole,
+  keyVersion: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Identity.KeyIdentity.TrustRoot — trusted keys, explicit revocations, and monotonic version floor */
+@since("0.1.0")
+export type TrustRoot = {
+  trustedKeys: Array[Str],
+  revokedKeys: Array[Str],
+  minVersions: Map[Str, Int]
+}
+
+const TRUST_ROLES: Map[TrustRole, TrustRoleSpec] = mapOf([
+    (Root, TrustRoleSpec{name: "root", thresholdRequired: 2, canRotateKeys: true, signsTargets: false}),
+    (Targets, TrustRoleSpec{name: "targets", thresholdRequired: 1, canRotateKeys: false, signsTargets: true}),
+    (Snapshot, TrustRoleSpec{name: "snapshot", thresholdRequired: 1, canRotateKeys: false, signsTargets: false}),
+    (Timestamp, TrustRoleSpec{name: "timestamp", thresholdRequired: 1, canRotateKeys: false, signsTargets: false})
+  ])
+
+const DEFAULT_TRUST_ROLE: TrustRoleSpec = TrustRoleSpec{name: "targets", thresholdRequired: 1, canRotateKeys: false, signsTargets: true}
+
+const SIG_ALGOS: Map[SignatureAlgorithm, SignatureAlgoSpec] = mapOf([
+    (Ed25519, SignatureAlgoSpec{id: "ed25519-v1", postQuantum: false, available: true, publicKeyBytes: 32, signatureBytes: 64}),
+    (MlDsa65, SignatureAlgoSpec{id: "ml-dsa-65-v1", postQuantum: true, available: false, publicKeyBytes: 1952, signatureBytes: 3309}),
+    (SlhDsa128, SignatureAlgoSpec{id: "slh-dsa-128-v1", postQuantum: true, available: false, publicKeyBytes: 32, signatureBytes: 7856})
+  ])
+
+const PRINCIPALS: Map[PrincipalKind, PrincipalSpec] = mapOf([
+    (Human, PrincipalSpec{name: "human", requiresHumanSponsor: false, rateLimitedByDefault: false}),
+    (Device, PrincipalSpec{name: "device", requiresHumanSponsor: false, rateLimitedByDefault: false}),
+    (Organization, PrincipalSpec{name: "organization", requiresHumanSponsor: false, rateLimitedByDefault: false}),
+    (AutonomousAgent, PrincipalSpec{name: "autonomous-agent", requiresHumanSponsor: true, rateLimitedByDefault: true}),
+    (PublicInstitution, PrincipalSpec{name: "public-institution", requiresHumanSponsor: false, rateLimitedByDefault: false})
+  ])
+
+const DEFAULT_SIG_ALGO: SignatureAlgoSpec = SignatureAlgoSpec{id: "ed25519-v1", postQuantum: false, available: true, publicKeyBytes: 32, signatureBytes: 64}
+const DEFAULT_PRINCIPAL: PrincipalSpec = PrincipalSpec{name: "device", requiresHumanSponsor: false, rateLimitedByDefault: false}
+
+/**
+ * Resolves the factory specification for `algo`.
+ *
+ * @param algo signature algorithm kind
+ * @returns `SignatureAlgoSpec`
+ */
+
+@since("0.1.0")
+export fn signatureAlgoSpec(algo: SignatureAlgorithm) -> SignatureAlgoSpec {
+  Option.unwrapOr(SIG_ALGOS.get(algo), DEFAULT_SIG_ALGO)
+}
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind participant principal kind
+ * @returns `PrincipalSpec`
+ */
+
+@since("0.1.0")
+export fn principalSpec(kind: PrincipalKind) -> PrincipalSpec { Option.unwrapOr(PRINCIPALS.get(kind), DEFAULT_PRINCIPAL) }
+
+/**
+ * Resolves the factory specification for `role`.
+ *
+ * @param role supply-chain trust role
+ * @returns `TrustRoleSpec`
+ */
+
+@since("0.1.0")
+export fn roleSpec(role: TrustRole) -> TrustRoleSpec { Option.unwrapOr(TRUST_ROLES.get(role), DEFAULT_TRUST_ROLE) }
+
+/**
+ * Initializes a `TrustRoot` trusting `initialKeys` with no revocations or version floors.
+ *
+ * @param initialKeys initial trusted Ed25519 public keys in lowercase hex
+ * @returns fresh `TrustRoot`
+ */
+
+@since("0.1.0")
+export fn createTrustRoot(initialKeys: Array[Str]) -> TrustRoot {
+  TrustRoot{trustedKeys: initialKeys, revokedKeys: [], minVersions: mapOf([])}
+}
+
+/**
+ * Checks whether `publicKeyHex` is trusted and not revoked under `root`.
+ *
+ * @param root trust root state
+ * @param publicKeyHex candidate Ed25519 public key in hex
+ * @returns `Ok(true)` if trusted, `Err(Revoked)` if revoked, or `Err(Unauthorized)` if untrusted
+ */
+
+@since("0.1.0")
+export fn isKeyTrusted(root: &TrustRoot, publicKeyHex: Str) -> Fallible[Bool] {
+  if containsKey(&root.revokedKeys, publicKeyHex) {
+    return Error.fail(Error.Revoked, "signing key has been revoked")
+  }
+
+  if !containsKey(&root.trustedKeys, publicKeyHex) {
+    return Error.fail(Error.Unauthorized, "signing key is not present in trust root")
+  }
+
+  Ok(true)
+}
+
+/**
+ * Explicitly revokes `publicKeyHex` in `root`.
+ *
+ * @param root current trust root
+ * @param publicKeyHex key to revoke
+ * @returns updated `TrustRoot`
+ */
+
+@since("0.1.0")
+export fn revokeKey(root: &TrustRoot, publicKeyHex: Str) -> TrustRoot {
+  let kept = root.trustedKeys.filter(|k: Str| k != publicKeyHex)
+  let revoked = if containsKey(&root.revokedKeys, publicKeyHex) { root.revokedKeys } else { root.revokedKeys.push(publicKeyHex) }
+
+  TrustRoot{..*root, trustedKeys: kept, revokedKeys: revoked}
+}
+
+/**
+ * Atomically rotates `oldKeyHex` out (revoking it) and trusts `newKeyHex`.
+ *
+ * @param root current trust root
+ * @param oldKeyHex retiring public key
+ * @param newKeyHex replacement public key
+ * @returns updated `TrustRoot`
+ */
+
+@since("0.1.0")
+export fn rotateKey(root: &TrustRoot, oldKeyHex: Str, newKeyHex: Str) -> TrustRoot {
+  let afterRevoke = revokeKey(root, oldKeyHex)
+  let nextTrusted = if containsKey(&afterRevoke.trustedKeys, newKeyHex) {
+    afterRevoke.trustedKeys
+  } else {
+    afterRevoke.trustedKeys.push(newKeyHex)
+  }
+
+  TrustRoot{..afterRevoke, trustedKeys: nextTrusted}
+}
+
+/**
+ * Enforces monotonic version progression for `subjectId`, refusing rollbacks.
+ *
+ * @param root current trust root
+ * @param subjectId logical object or release channel identifier
+ * @param version observed metadata version
+ * @returns updated `TrustRoot` with advanced version floor, or `Err(RollbackDetected)`
+ */
+
+@since("0.1.0")
+export fn checkAndAdvanceVersion(root: &TrustRoot, subjectId: Str, version: Int) -> Fallible[TrustRoot] {
+  let currentFloor = Option.unwrapOr(root.minVersions.get(subjectId), 0)
+
+  if version < currentFloor {
+    return Error.fail(Error.RollbackDetected, "version " + version.toText() + " regresses below floor " + currentFloor.toText())
+  }
+
+  let nextFloors = root.minVersions.insert(subjectId, version)
+
+  Ok(TrustRoot{..*root, minVersions: nextFloors})
+}
+
+fn containsKey(keys: &Array[Str], target: Str) -> Bool {
+  for k in *keys {
+    if k == target { return true }
+  }
+
+  false
+}

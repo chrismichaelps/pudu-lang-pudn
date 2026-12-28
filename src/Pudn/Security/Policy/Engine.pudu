@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Security.Policy.Engine — RBAC/ABAC authorization, tenant isolation, region/device rules, and audit trail */
+@since("0.1.0")
+module Pudn.Security.Policy.Engine
+
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Types.Profile {DataClassification}
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Security.Capability.Token {CapabilityAction}
+import Pudn.Security.Capability.Token as Tokens
+
+/** @Pudn.Security.Policy.Engine.PolicyContext — runtime attributes of an access request */
+@since("0.1.0")
+export type PolicyContext = {
+  tenantId: Str,
+  subjectId: Str,
+  targetTenantId: Str,
+  region: Str,
+  deviceManaged: Bool,
+  classification: DataClassification,
+  requestedAction: CapabilityAction,
+  nowMs: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Policy.Engine.TenantPolicy — enterprise governance constraints for one tenant */
+@since("0.1.0")
+export type TenantPolicy = {
+  tenantId: Str,
+  allowedRegions: Array[Str],
+  requireManagedDeviceForSensitive: Bool,
+  maxBandwidthBps: Int,
+  retentionTtlMs: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Policy.Engine.AuditEntry — immutable administrative and access-decision audit record */
+@since("0.1.0")
+export type AuditEntry = {
+  tenantId: Str,
+  subjectId: Str,
+  action: Str,
+  allowed: Bool,
+  reason: Str,
+  timestampMs: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Policy.Engine.PolicyDecision — authorization outcome paired with its audit entry */
+@since("0.1.0")
+export type PolicyDecision = { allowed: Bool, reason: Str, audit: AuditEntry } derives Show, Ord, Encode, Decode
+
+/**
+ * Evaluates `ctx` against `policy` without throwing, returning a `PolicyDecision` and `AuditEntry`.
+ *
+ * @param policy tenant governance policy
+ * @param ctx contextual request attributes
+ * @returns `PolicyDecision` carrying explicit allow/deny reason and audit record
+ */
+
+@since("0.1.0")
+export fn decide(policy: &TenantPolicy, ctx: &PolicyContext) -> PolicyDecision {
+  let actionName = Tokens.actionSpec(ctx.requestedAction).name
+
+  if ctx.tenantId != policy.tenantId || ctx.targetTenantId != policy.tenantId {
+    return makeDecision(policy.tenantId, ctx.subjectId, actionName, false, "cross-tenant access denied", ctx.nowMs)
+  }
+
+  if !policy.allowedRegions.isEmpty() && !containsRegion(&policy.allowedRegions, ctx.region) {
+    return makeDecision(policy.tenantId, ctx.subjectId, actionName, false, "region not permitted by tenant policy", ctx.nowMs)
+  }
+
+  let clsSpec = Profiles.classificationSpec(ctx.classification)
+
+  if policy.requireManagedDeviceForSensitive && clsSpec.failClosed && !ctx.deviceManaged {
+    return makeDecision(policy.tenantId, ctx.subjectId, actionName, false, "managed device required for sensitive classification", ctx.nowMs)
+  }
+
+  makeDecision(policy.tenantId, ctx.subjectId, actionName, true, "authorized", ctx.nowMs)
+}
+
+/**
+ * Enforces `policy` on `ctx` at a unit boundary, returning `Err(TenantIsolation)` or `Err(PolicyDenied)` on refusal.
+ *
+ * @param policy tenant governance policy
+ * @param ctx contextual request attributes
+ * @returns `Ok(PolicyDecision)` when allowed
+ */
+
+@since("0.1.0")
+export fn evaluate(policy: &TenantPolicy, ctx: &PolicyContext) -> Fallible[PolicyDecision] {
+  if ctx.tenantId != policy.tenantId || ctx.targetTenantId != policy.tenantId {
+    return Error.fail(Error.TenantIsolation, "cross-tenant access denied")
+  }
+
+  let decision = decide(policy, ctx)
+
+  if !decision.allowed { return Error.fail(Error.PolicyDenied, decision.reason) }
+
+  Ok(decision)
+}
+
+fn makeDecision(tenantId: Str, subjectId: Str, action: Str, allowed: Bool, reason: Str, nowMs: Int) -> PolicyDecision {
+  let entry = AuditEntry{tenantId: tenantId, subjectId: subjectId, action: action, allowed: allowed, reason: reason, timestampMs: nowMs}
+
+  PolicyDecision{allowed: allowed, reason: reason, audit: entry}
+}
+
+fn containsRegion(regions: &Array[Str], target: Str) -> Bool {
+  for r in *regions {
+    if r == target { return true }
+  }
+
+  false
+}

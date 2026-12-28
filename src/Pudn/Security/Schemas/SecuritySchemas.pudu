@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Security.Schemas.SecuritySchemas — fluent validation schemas for identities, capabilities, and tenant policies */
+@since("0.1.0")
+module Pudn.Security.Schemas.SecuritySchemas
+
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Provider as Provider
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Security.Capability.Token {CapabilityToken}
+import Pudn.Security.Constants.SecurityLimits as SecLimits
+import Pudn.Security.Identity.KeyIdentity {PeerIdentity}
+import Pudn.Security.Policy.Engine {TenantPolicy}
+import PuduLangValidator.Result as Validation
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `PeerIdentity`. */
+@since("0.1.0")
+export fn peerIdentitySchema() -> Validator.Validator[PeerIdentity] {
+  Rules.schema([
+      Rules.check("peerId", |id: PeerIdentity| id.peerId, Predicates.isNonEmptyText, SecLimits.CODE_EMPTY_IDENTITY, "peerId must be non-empty."),
+      Rules.check("publicKeyHex", |id: PeerIdentity| id.publicKeyHex, |k: Str| Predicates.isHexOfLength(k, Limits.ED25519_KEY_HEX_LENGTH), SecLimits.CODE_BAD_PUBLIC_KEY, "publicKeyHex must be 64 hex chars."),
+      Rules.check("tenantId", |id: PeerIdentity| id.tenantId, Predicates.isNonEmptyText, SecLimits.CODE_EMPTY_TENANT, "tenantId must be non-empty.")
+    ])
+}
+
+/** Builds the fluent validator schema for `CapabilityToken`. */
+@since("0.1.0")
+export fn capabilitySchema() -> Validator.Validator[CapabilityToken] {
+  Rules.schema([
+      Rules.check("tokenId", |t: CapabilityToken| t.tokenId, Predicates.isNonEmptyText, SecLimits.CODE_EMPTY_IDENTITY, "tokenId must be non-empty."),
+      Rules.check("tenantId", |t: CapabilityToken| t.tenantId, Predicates.isNonEmptyText, SecLimits.CODE_EMPTY_TENANT, "tenantId must be non-empty."),
+      Rules.check("ttl", |t: CapabilityToken| t.expiresAtMs - t.issuedAtMs, |ttl: Int| Predicates.isWithin(ttl, 1, SecLimits.MAX_CAPABILITY_TTL_MS), SecLimits.CODE_BAD_TTL, "capability TTL must be positive and bounded."),
+      Rules.check("signatureHex", |t: CapabilityToken| t.signatureHex, |s: Str| Predicates.isHexOfLength(s, Limits.ED25519_SIGNATURE_HEX_LENGTH), SecLimits.CODE_BAD_SIGNATURE, "signatureHex must be 128 hex chars.")
+    ])
+}
+
+/** Builds the fluent validator schema for `TenantPolicy`. */
+@since("0.1.0")
+export fn tenantPolicySchema() -> Validator.Validator[TenantPolicy] {
+  Rules.schema([
+      Rules.check("tenantId", |p: TenantPolicy| p.tenantId, Predicates.isNonEmptyText, SecLimits.CODE_EMPTY_TENANT, "tenantId must be non-empty."),
+      Rules.check("maxBandwidthBps", |p: TenantPolicy| p.maxBandwidthBps, Predicates.isPositive, SecLimits.CODE_BAD_POLICY_LIMIT, "maxBandwidthBps must be positive."),
+      Rules.check("retentionTtlMs", |p: TenantPolicy| p.retentionTtlMs, Predicates.isNonNegative, SecLimits.CODE_BAD_POLICY_LIMIT, "retentionTtlMs must be non-negative.")
+    ])
+}
+
+/** Validates `id` and returns the full validation result. */
+@since("0.1.0")
+export fn validatePeerIdentity(id: &PeerIdentity) -> Validation.ValidationResult { Provider.run(&peerIdentitySchema(), *id) }
+
+/** Enforces `peerIdentitySchema` at a boundary. */
+@since("0.1.0")
+export fn enforcePeerIdentity(id: &PeerIdentity) -> Fallible[PeerIdentity] { Rules.enforce(&peerIdentitySchema(), *id) }
+
+/** Enforces `tenantPolicySchema` at a boundary. */
+@since("0.1.0")
+export fn enforceTenantPolicy(policy: &TenantPolicy) -> Fallible[TenantPolicy] { Rules.enforce(&tenantPolicySchema(), *policy) }

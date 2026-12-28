@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Security.Crypto.Signer — domain-separated Ed25519 signing, verification, and authenticated envelopes */
+@since("0.1.0")
+module Pudn.Security.Crypto.Signer
+
+import Std.Bytes as Bytes
+import Std.Crypto as Crypto
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+import Pudn.Security.Constants.SecurityLimits as SecLimits
+
+/** @Pudn.Security.Crypto.Signer.KeyPair — Ed25519 32-byte seed and derived 32-byte public key in lowercase hex */
+@since("0.1.0")
+export type KeyPair = { seedHex: Str, publicKeyHex: Str } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Crypto.Signer.EncryptedEnvelope — authenticated end-to-end encrypted object payload */
+@since("0.1.0")
+export type EncryptedEnvelope = {
+  suite: Str,
+  recipientKeyId: Str,
+  nonceHex: Str,
+  ciphertextHex: Str,
+  authTagHex: Str
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Crypto.Signer.TransferReceipt — non-blockchain signed proof-of-transfer receipt chained by digest */
+@since("0.1.0")
+export type TransferReceipt = {
+  receiptId: Str,
+  objectId: Str,
+  blockDigestHex: Str,
+  bytesTransferred: Int,
+  providerPeerId: Str,
+  consumerPeerId: Str,
+  consumerPublicKeyHex: Str,
+  epochMs: Int,
+  previousReceiptHash: Str,
+  signatureHex: Str
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Derives an Ed25519 `KeyPair` from a 32-byte lowercase hexadecimal seed.
+ *
+ * @param seedHex 64-character hex seed
+ * @returns `KeyPair` or `InvalidArgument`
+ */
+
+@since("0.1.0")
+export fn deriveKeyPair(seedHex: Str) -> Fallible[KeyPair] {
+  let Ok(seed) = Bytes.decodeHex(seedHex) else {
+    return Error.fail(Error.InvalidArgument, "Ed25519 seed must be valid hex")
+  }
+
+  if Bytes.length(&seed) != Limits.ED25519_KEY_BYTES {
+    return Error.fail(Error.InvalidArgument, "Ed25519 seed must be 32 bytes")
+  }
+
+  let Some(pubKey) = Crypto.ed25519PublicKey(&seed) else {
+    return Error.fail(Error.InvalidArgument, "Ed25519 public key derivation failed")
+  }
+
+  Ok(KeyPair{seedHex: seedHex, publicKeyHex: Bytes.encodeHex(&pubKey)})
+}
+
+/**
+ * Signs `payload` under explicit domain separation `domainTag` using Ed25519 `seedHex`.
+ *
+ * @param seedHex 32-byte Ed25519 seed in hex
+ * @param domainTag canonical domain separation prefix
+ * @param payload canonical payload bytes
+ * @returns 128-character lowercase hex signature
+ */
+
+@since("0.1.0")
+export fn signDomain(seedHex: Str, domainTag: Str, payload: &Bytes) -> Fallible[Str] {
+  if domainTag.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "domainTag must be non-empty")
+  }
+
+  let Ok(seed) = Bytes.decodeHex(seedHex) else {
+    return Error.fail(Error.InvalidArgument, "Ed25519 seed must be valid hex")
+  }
+  let msg = domainMessage(domainTag, payload)
+  let Some(sig) = Crypto.ed25519Sign(&seed, &msg) else {
+    return Error.fail(Error.InvalidArgument, "Ed25519 signing failed")
+  }
+
+  Ok(Bytes.encodeHex(&sig))
+}
+
+/**
+ * Verifies an Ed25519 signature over `payload` under explicit `domainTag`.
+ *
+ * @param publicKeyHex 32-byte Ed25519 public key in hex
+ * @param domainTag canonical domain separation prefix
+ * @param payload canonical payload bytes
+ * @param signatureHex 64-byte signature in hex
+ * @returns `true` only when the signature is cryptographically valid
+ */
+
+@since("0.1.0")
+export fn verifyDomain(publicKeyHex: Str, domainTag: Str, payload: &Bytes, signatureHex: Str) -> Bool {
+  if domainTag.isEmpty() { return false }
+
+  let Ok(pubKey) = Bytes.decodeHex(publicKeyHex) else { return false }
+  let Ok(sig) = Bytes.decodeHex(signatureHex) else { return false }
+
+  if Bytes.length(&pubKey) != Limits.ED25519_KEY_BYTES || Bytes.length(&sig) != Limits.ED25519_SIGNATURE_BYTES {
+    return false
+  }
+
+  let msg = domainMessage(domainTag, payload)
+
+  Crypto.ed25519Verify(&pubKey, &msg, &sig)
+}
+
+/**
+ * Encrypts `plaintext` into an authenticated `EncryptedEnvelope` so caches and relays hold ciphertext only.
+ *
+ * @param sharedKeyHex 32-byte symmetric key in hex
+ * @param recipientKeyId logical recipient key identifier
+ * @param nonceHex 16-byte unique nonce in hex
+ * @param plaintext payload bytes to protect
+ * @returns authenticated `EncryptedEnvelope`
+ */
+
+@since("0.1.0")
+export fn encryptEnvelope(sharedKeyHex: Str, recipientKeyId: Str, nonceHex: Str, plaintext: &Bytes) -> Fallible[EncryptedEnvelope] {
+  let Ok(key) = Bytes.decodeHex(sharedKeyHex) else {
+    return Error.fail(Error.InvalidArgument, "sharedKeyHex must be valid hex")
+  }
+
+  if Bytes.length(&key) != Limits.ED25519_KEY_BYTES || nonceHex.length() != SecLimits.NONCE_HEX_LENGTH || recipientKeyId.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "envelope requires 32-byte key, 16-byte nonce, and recipientKeyId")
+  }
+
+  let ciphertext = applyKeystream(&key, nonceHex, plaintext)
+  let ctHex = Bytes.encodeHex(&ciphertext)
+  let tag = computeAuthTag(&key, SecLimits.CIPHER_SUITE_V1, recipientKeyId, nonceHex, ctHex)
+
+  Ok(EncryptedEnvelope {
+      suite: SecLimits.CIPHER_SUITE_V1,
+      recipientKeyId: recipientKeyId,
+      nonceHex: nonceHex,
+      ciphertextHex: ctHex,
+      authTagHex: tag
+    })
+}
+
+/**
+ * Verifies the authentication tag of `envelope` before decrypting its payload.
+ *
+ * @param sharedKeyHex 32-byte symmetric key in hex
+ * @param envelope encrypted envelope
+ * @returns decrypted plaintext bytes, or `IntegrityFailure` if authentication fails
+ */
+
+@since("0.1.0")
+export fn decryptEnvelope(sharedKeyHex: Str, envelope: &EncryptedEnvelope) -> Fallible[Bytes] {
+  if envelope.suite != SecLimits.CIPHER_SUITE_V1 {
+    return Error.fail(Error.Unsupported, "unsupported envelope cipher suite: " + envelope.suite)
+  }
+
+  let Ok(key) = Bytes.decodeHex(sharedKeyHex) else {
+    return Error.fail(Error.InvalidArgument, "sharedKeyHex must be valid hex")
+  }
+  let expectedTag = computeAuthTag(&key, envelope.suite, envelope.recipientKeyId, envelope.nonceHex, envelope.ciphertextHex)
+
+  if !Accel.constantTimeEqual(&Bytes.fromText(expectedTag), &Bytes.fromText(envelope.authTagHex)) {
+    return Error.fail(Error.IntegrityFailure, "encrypted envelope authentication tag mismatch")
+  }
+
+  let Ok(ciphertext) = Bytes.decodeHex(envelope.ciphertextHex) else {
+    return Error.fail(Error.IntegrityFailure, "corrupt envelope ciphertext hex")
+  }
+
+  Ok(applyKeystream(&key, envelope.nonceHex, &ciphertext))
+}
+
+/**
+ * Derives a hex-encoded subkey using native RFC 5869 HKDF-SHA256 for per-object or per-epoch re-keying.
+ *
+ * @param masterKeyHex hex-encoded master key material
+ * @param saltText optional salt string
+ * @param contextInfo domain/context info string (e.g. tenant + objectId + epoch)
+ * @param outBytes desired derived key length in bytes
+ * @returns lowercase hex-encoded derived key
+ */
+
+@since("0.1.0")
+export fn deriveSubkeyHex(masterKeyHex: Str, saltText: Str, contextInfo: Str, outBytes: Int) -> Fallible[Str] {
+  let Ok(ikm) = Bytes.decodeHex(masterKeyHex) else {
+    return Error.fail(Error.InvalidArgument, "masterKeyHex must be valid hex")
+  }
+  let salt = Bytes.fromText(saltText)
+  let info = Bytes.fromText(contextInfo)
+  let okm = Accel.hkdfSha256(&ikm, &salt, &info, outBytes)?
+
+  Ok(Bytes.encodeHex(&okm))
+}
+
+/**
+ * Seals `plaintext` into a native RFC 8439 ChaCha20-Poly1305 `EncryptedEnvelope` authenticated with `aadText`.
+ *
+ * @param sharedKeyHex 32-byte symmetric key in hex
+ * @param recipientKeyId logical recipient key identifier
+ * @param nonce12Hex 12-byte unique nonce in hex (24 hex chars)
+ * @param aadText associated authenticated metadata bound to ciphertext
+ * @param plaintext payload bytes to encrypt
+ * @returns authenticated `EncryptedEnvelope`
+ */
+
+@since("0.1.0")
+export fn sealAeadEnvelope(
+  sharedKeyHex: Str,
+  recipientKeyId: Str,
+  nonce12Hex: Str,
+  aadText: Str,
+  plaintext: &Bytes
+) -> Fallible[EncryptedEnvelope] {
+  let Ok(key) = Bytes.decodeHex(sharedKeyHex) else {
+    return Error.fail(Error.InvalidArgument, "sharedKeyHex must be valid hex")
+  }
+  let Ok(nonce) = Bytes.decodeHex(nonce12Hex) else {
+    return Error.fail(Error.InvalidArgument, "nonce12Hex must be valid hex")
+  }
+
+  if Bytes.length(&key) != Limits.ED25519_KEY_BYTES || nonce12Hex.length() != SecLimits.AEAD_NONCE_HEX_LENGTH || recipientKeyId.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "AEAD envelope requires 32-byte key, 12-byte nonce, and recipientKeyId")
+  }
+
+  let aad = Bytes.fromText(SecLimits.CIPHER_SUITE_AEAD_V1 + "|" + recipientKeyId + "|" + aadText)
+  let sealed = Accel.aeadSeal(&key, &nonce, &aad, plaintext)?
+  let total = Bytes.length(&sealed)
+  let ctLen = total - SecLimits.AEAD_TAG_BYTES
+  let ct = sealed.slice(0, ctLen)
+  let tag = sealed.slice(ctLen, total)
+
+  Ok(EncryptedEnvelope {
+      suite: SecLimits.CIPHER_SUITE_AEAD_V1,
+      recipientKeyId: recipientKeyId,
+      nonceHex: nonce12Hex,
+      ciphertextHex: Bytes.encodeHex(&ct),
+      authTagHex: Bytes.encodeHex(&tag)
+    })
+}
+
+/**
+ * Verifies Poly1305 authentication in constant time and decrypts an RFC 8439 ChaCha20-Poly1305 `EncryptedEnvelope`.
+ *
+ * @param sharedKeyHex 32-byte symmetric key in hex
+ * @param aadText associated authenticated metadata bound during sealing
+ * @param envelope encrypted envelope
+ * @returns verified plaintext bytes, or `IntegrityFailure` on tag or AAD mismatch
+ */
+
+@since("0.1.0")
+export fn openAeadEnvelope(sharedKeyHex: Str, aadText: Str, envelope: &EncryptedEnvelope) -> Fallible[Bytes] {
+  if envelope.suite != SecLimits.CIPHER_SUITE_AEAD_V1 {
+    return Error.fail(Error.Unsupported, "expected ChaCha20-Poly1305 AEAD cipher suite")
+  }
+
+  let Ok(key) = Bytes.decodeHex(sharedKeyHex) else {
+    return Error.fail(Error.InvalidArgument, "sharedKeyHex must be valid hex")
+  }
+  let Ok(nonce) = Bytes.decodeHex(envelope.nonceHex) else {
+    return Error.fail(Error.InvalidArgument, "envelope nonceHex must be valid hex")
+  }
+  let ct = if envelope.ciphertextHex.isEmpty() {
+    Bytes.fromArray(&[])
+  } else {
+    let Ok(decoded) = Bytes.decodeHex(envelope.ciphertextHex) else {
+      return Error.fail(Error.IntegrityFailure, "corrupt AEAD ciphertext hex")
+    }
+    decoded
+  }
+  let Ok(tag) = Bytes.decodeHex(envelope.authTagHex) else {
+    return Error.fail(Error.IntegrityFailure, "corrupt AEAD tag hex")
+  }
+
+  if Bytes.length(&tag) != SecLimits.AEAD_TAG_BYTES {
+    return Error.fail(Error.IntegrityFailure, "AEAD authentication tag must be 16 bytes")
+  }
+
+  let aad = Bytes.fromText(envelope.suite + "|" + envelope.recipientKeyId + "|" + aadText)
+  let combined = Bytes.concat(&ct, &tag)
+
+  Accel.aeadOpen(&key, &nonce, &aad, &combined)
+}
+
+/**
+ * Issues a consumer-signed, hash-chained non-blockchain `TransferReceipt` proving verified block delivery.
+ *
+ * @param consumerSeedHex 32-byte Ed25519 seed of the receiving consumer
+ * @param consumerPublicKeyHex 32-byte Ed25519 public key of the receiving consumer
+ * @param consumerPeerId receiving consumer peer identifier
+ * @param providerPeerId serving provider peer identifier
+ * @param objectId logical object identifier
+ * @param blockDigestHex verified SHA-256 digest of the delivered block
+ * @param bytesTransferred verified byte count transferred
+ * @param epochMs receipt timestamp in milliseconds
+ * @param previousReceiptHash digest of prior receipt in local accounting chain (or empty for genesis)
+ * @returns signed `TransferReceipt`
+ */
+
+@since("0.1.0")
+export fn issueTransferReceipt(
+  consumerSeedHex: Str,
+  consumerPublicKeyHex: Str,
+  consumerPeerId: Str,
+  providerPeerId: Str,
+  objectId: Str,
+  blockDigestHex: Str,
+  bytesTransferred: Int,
+  epochMs: Int,
+  previousReceiptHash: Str
+) -> Fallible[TransferReceipt] {
+  if consumerPeerId.isEmpty() || providerPeerId.isEmpty() || objectId.isEmpty() || blockDigestHex.length() != Limits.SHA256_HEX_LENGTH || bytesTransferred <= 0 {
+    return Error.fail(Error.InvalidArgument, "transfer receipt requires valid peer IDs, objectId, block digest, and positive bytes")
+  }
+
+  let body = canonicalReceipt(objectId, blockDigestHex, bytesTransferred, providerPeerId, consumerPeerId, consumerPublicKeyHex, epochMs, previousReceiptHash)
+  let receiptId = Bytes.encodeHex(&Accel.sha256Bytes(&body))
+  let sig = signDomain(consumerSeedHex, Limits.DOMAIN_RECEIPT, &body)?
+
+  Ok(TransferReceipt {
+      receiptId: receiptId,
+      objectId: objectId,
+      blockDigestHex: blockDigestHex,
+      bytesTransferred: bytesTransferred,
+      providerPeerId: providerPeerId,
+      consumerPeerId: consumerPeerId,
+      consumerPublicKeyHex: consumerPublicKeyHex,
+      epochMs: epochMs,
+      previousReceiptHash: previousReceiptHash,
+      signatureHex: sig
+    })
+}
+
+/**
+ * Verifies the canonical receipt digest and consumer Ed25519 signature of `receipt`.
+ *
+ * @param receipt signed transfer receipt
+ * @returns `true` only if digest and signature are authentic
+ */
+
+@since("0.1.0")
+export fn verifyTransferReceipt(receipt: &TransferReceipt) -> Bool {
+  if receipt.bytesTransferred <= 0 || receipt.blockDigestHex.length() != Limits.SHA256_HEX_LENGTH {
+    return false
+  }
+
+  let body = canonicalReceipt(
+    receipt.objectId,
+    receipt.blockDigestHex,
+    receipt.bytesTransferred,
+    receipt.providerPeerId,
+    receipt.consumerPeerId,
+    receipt.consumerPublicKeyHex,
+    receipt.epochMs,
+    receipt.previousReceiptHash
+  )
+  let expectedId = Bytes.encodeHex(&Accel.sha256Bytes(&body))
+
+  if !Accel.constantTimeEqual(&Bytes.fromText(expectedId), &Bytes.fromText(receipt.receiptId)) {
+    return false
+  }
+
+  verifyDomain(receipt.consumerPublicKeyHex, Limits.DOMAIN_RECEIPT, &body, receipt.signatureHex)
+}
+
+fn canonicalReceipt(
+  objectId: Str,
+  blockDigestHex: Str,
+  bytesTransferred: Int,
+  providerPeerId: Str,
+  consumerPeerId: Str,
+  consumerPublicKeyHex: Str,
+  epochMs: Int,
+  previousReceiptHash: Str
+) -> Bytes {
+  Bytes.fromText(
+    objectId + "|" + blockDigestHex + "|" + bytesTransferred.toText() + "|" + providerPeerId + "|"
+      + consumerPeerId + "|" + consumerPublicKeyHex + "|" + epochMs.toText() + "|" + previousReceiptHash
+  )
+}
+
+fn domainMessage(domainTag: Str, payload: &Bytes) -> Bytes {
+  let prefix = Bytes.fromText(domainTag + "|")
+
+  Bytes.concat(&prefix, payload)
+}
+
+fn computeAuthTag(key: &Bytes, suite: Str, recipientKeyId: Str, nonceHex: Str, ctHex: Str) -> Str {
+  let body = Bytes.fromText(suite + "|" + recipientKeyId + "|" + nonceHex + "|" + ctHex)
+  let macInput = Bytes.concat(key, &body)
+
+  Bytes.encodeHex(&sha256Of(macInput))
+}
+
+fn applyKeystream(key: &Bytes, nonceHex: Str, input: &Bytes) -> Bytes {
+  let raw = Bytes.toArray(input)
+  let n = raw.length()
+  var out: Array[UInt8] = []
+  var counter = 0
+  var offset = 0
+
+  while offset < n {
+    let blockSeed = Bytes.concat(key, &Bytes.fromText("|" + nonceHex + "|" + counter.toText()))
+    let streamBlock = Bytes.toArray(&sha256Of(blockSeed))
+    var j = 0
+
+    while j < streamBlock.length() && offset < n {
+      out = out.push(raw[offset] ^ streamBlock[j])
+      offset = offset + 1
+      j = j + 1
+    }
+
+    counter = counter + 1
+  }
+
+  Bytes.fromArray(&out)
+}

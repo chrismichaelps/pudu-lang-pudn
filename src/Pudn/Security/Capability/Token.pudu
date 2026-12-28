@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Security.Capability.Token — tenant-scoped, expiring, signed object capability tokens */
+@since("0.1.0")
+module Pudn.Security.Capability.Token
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Security.Constants.SecurityLimits as SecLimits
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+
+const WILDCARD_OBJECT: Str = "*"
+
+/** @Pudn.Security.Capability.Token.CapabilityAction — closed set of delegated object operations */
+@since("0.1.0")
+export type CapabilityAction =
+  | Read
+  | Write
+  | Publish
+  | Stream
+  | Sync
+  | Admin
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Capability.Token.ActionSpec — behavioral classification of a capability action */
+@since("0.1.0")
+export type ActionSpec = { name: Str, mutatesState: Bool, requiresAdmin: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Security.Capability.Token.CapabilityToken — signed, expiring, tenant-bound object capability */
+@since("0.1.0")
+export type CapabilityToken = {
+  tokenId: Str,
+  tenantId: Str,
+  objectId: Str,
+  subjectId: Str,
+  actions: Array[CapabilityAction],
+  issuedAtMs: Int,
+  expiresAtMs: Int,
+  issuerKeyHex: Str,
+  signatureHex: Str
+} derives Show, Ord, Encode, Decode
+
+const ACTIONS: Map[CapabilityAction, ActionSpec] = mapOf([
+    (Read, ActionSpec{name: "read", mutatesState: false, requiresAdmin: false}),
+    (Write, ActionSpec{name: "write", mutatesState: true, requiresAdmin: false}),
+    (Publish, ActionSpec{name: "publish", mutatesState: true, requiresAdmin: false}),
+    (Stream, ActionSpec{name: "stream", mutatesState: false, requiresAdmin: false}),
+    (Sync, ActionSpec{name: "sync", mutatesState: true, requiresAdmin: false}),
+    (Admin, ActionSpec{name: "admin", mutatesState: true, requiresAdmin: true})
+  ])
+
+const DEFAULT_ACTION: ActionSpec = ActionSpec{name: "read", mutatesState: false, requiresAdmin: false}
+
+/**
+ * Resolves the factory specification for `action`.
+ *
+ * @param action capability action kind
+ * @returns `ActionSpec`
+ */
+
+@since("0.1.0")
+export fn actionSpec(action: CapabilityAction) -> ActionSpec { Option.unwrapOr(ACTIONS.get(action), DEFAULT_ACTION) }
+
+/**
+ * Issues a signed, tenant-scoped `CapabilityToken`.
+ *
+ * @param seedHex 32-byte issuer Ed25519 seed in hex
+ * @param issuerKeyHex 32-byte issuer public key in hex
+ * @param tokenId unique token identifier
+ * @param tenantId owning tenant identifier
+ * @param objectId target object identifier or `*`
+ * @param subjectId authorized peer or principal identifier
+ * @param actions granted actions
+ * @param issuedAtMs issuance timestamp in milliseconds
+ * @param expiresAtMs expiration timestamp in milliseconds
+ * @returns signed `CapabilityToken`
+ */
+
+@since("0.1.0")
+export fn issue(
+  seedHex: Str,
+  issuerKeyHex: Str,
+  tokenId: Str,
+  tenantId: Str,
+  objectId: Str,
+  subjectId: Str,
+  actions: Array[CapabilityAction],
+  issuedAtMs: Int,
+  expiresAtMs: Int
+) -> Fallible[CapabilityToken] {
+  let ttl = expiresAtMs - issuedAtMs
+
+  if tokenId.isEmpty() || tenantId.isEmpty() || objectId.isEmpty() || subjectId.isEmpty() || actions.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "capability token requires non-empty ids and at least one action")
+  }
+
+  if ttl <= 0 || ttl > SecLimits.MAX_CAPABILITY_TTL_MS {
+    return Error.fail(Error.InvalidArgument, "capability TTL out of allowed bounds")
+  }
+
+  let payload = canonicalPayload(tokenId, tenantId, objectId, subjectId, &actions, issuedAtMs, expiresAtMs, issuerKeyHex)
+  let sig = Signer.signDomain(seedHex, Limits.DOMAIN_CAPABILITY, &payload)?
+
+  Ok(CapabilityToken {
+      tokenId: tokenId,
+      tenantId: tenantId,
+      objectId: objectId,
+      subjectId: subjectId,
+      actions: actions,
+      issuedAtMs: issuedAtMs,
+      expiresAtMs: expiresAtMs,
+      issuerKeyHex: issuerKeyHex,
+      signatureHex: sig
+    })
+}
+
+/**
+ * Verifies issuer trust, tenant isolation, object scope, expiration, granted action, and Ed25519 signature.
+ *
+ * @param token capability token to verify
+ * @param root active trust root
+ * @param expectedTenantId tenant context of the operation
+ * @param expectedObjectId object being accessed
+ * @param requiredAction action being attempted
+ * @param nowMs current timestamp in milliseconds
+ * @returns `Ok(true)` if authorized, else categorized `PudnError`
+ */
+
+@since("0.1.0")
+export fn verify(
+  token: &CapabilityToken,
+  root: &TrustRoot,
+  expectedTenantId: Str,
+  expectedObjectId: Str,
+  requiredAction: CapabilityAction,
+  nowMs: Int
+) -> Fallible[Bool] {
+  Identities.isKeyTrusted(root, token.issuerKeyHex)?
+
+  if token.tenantId != expectedTenantId {
+    return Error.fail(Error.TenantIsolation, "capability tenant does not match active security domain")
+  }
+
+  if token.objectId != WILDCARD_OBJECT && token.objectId != expectedObjectId {
+    return Error.fail(Error.Unauthorized, "capability does not cover requested object")
+  }
+
+  if nowMs < token.issuedAtMs || nowMs >= token.expiresAtMs {
+    return Error.fail(Error.Expired, "capability token is expired or not yet valid")
+  }
+
+  if !hasAction(&token.actions, requiredAction) {
+    return Error.fail(Error.Unauthorized, "capability does not grant action " + actionSpec(requiredAction).name)
+  }
+
+  let payload = canonicalPayload(
+    token.tokenId,
+    token.tenantId,
+    token.objectId,
+    token.subjectId,
+      &token.actions,
+    token.issuedAtMs,
+    token.expiresAtMs,
+    token.issuerKeyHex
+  )
+
+  if !Signer.verifyDomain(token.issuerKeyHex, Limits.DOMAIN_CAPABILITY, &payload, token.signatureHex) {
+    return Error.fail(Error.SignatureInvalid, "capability signature verification failed")
+  }
+
+  Ok(true)
+}
+
+fn hasAction(actions: &Array[CapabilityAction], required: CapabilityAction) -> Bool {
+  for a in *actions {
+    if a == required || a == Admin { return true }
+  }
+
+  false
+}
+
+fn canonicalPayload(
+  tokenId: Str,
+  tenantId: Str,
+  objectId: Str,
+  subjectId: Str,
+  actions: &Array[CapabilityAction],
+  issuedAtMs: Int,
+  expiresAtMs: Int,
+  issuerKeyHex: Str
+) -> Bytes {
+  var actStr = ""
+
+  for a in *actions {
+    actStr = if actStr.isEmpty() { actionSpec(a).name } else { actStr + "," + actionSpec(a).name }
+  }
+
+  Bytes.fromText(tokenId + "|" + tenantId + "|" + objectId + "|" + subjectId + "|" + actStr + "|" + issuedAtMs.toText() + "|" + expiresAtMs.toText() + "|" + issuerKeyHex)
+}
