@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Test.Pudn.AdversarialAudit — adversarial negative-path and mathematical-invariant audit across native FFI and Pudu protocol layers */
+module Pudn.AdversarialAuditTest
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Result as Result
+import Std.Test as Test
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Coding.Compression.Codec as Codec
+import Pudn.Coding.Erasure.Parity as Parity
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Discovery.Topology.Hierarchy as Topologies
+import Pudn.Native.Bridge.Accel as Accel
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Sync.Reconcile.Diff as SyncDiff
+import Pudn.Sync.Revision.History as Revisions
+import Pudn.Transport.Dtn.Bundle as Dtn
+import PuduLangValidator.Validator as Validator
+
+const AUDIT_SEED: Str = "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90"
+const MASTER_KEY: Str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const EMPTY_SHA256_HEX: Str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+/** @Test.Pudn.CryptoCodingAuditFacts — adversarial crypto, AEAD, receipt, Reed-Solomon, and compression invariants */
+type CryptoCodingAuditFacts = {
+  emptySha256MatchesFips: Bool,
+  emptyPlaintextAeadRoundTripOk: Bool,
+  aeadRejectsWrongKeyAndBadNonce: Bool,
+  hkdfContextSeparationOk: Bool,
+  receiptRejectsChainAndIdForgery: Bool,
+  rsRejectsCorruptShardAndBadParams: Bool,
+  autoCompressionSkipsHighEntropy: Bool,
+  lzRejectsBombAndCorruptStream: Bool
+}
+
+/** @Test.Pudn.DtnGeoSyncAuditFacts — adversarial DTN queue, geo bounds, CRDT algebraic laws, and Bloom sync edge cases */
+type DtnGeoSyncAuditFacts = {
+  dtnRejectsPoisonedAndDuplicateBundle: Bool,
+  dtnRejectsInvertedWindowsAndMaxHops: Bool,
+  dtnOrdersForwardableByPriorityDesc: Bool,
+  geoRejectsOutOfRangeLatAndSymmetricNeg: Bool,
+  residencyMatrixEnforcesBorders: Bool,
+  crdtSatisfiesCommutativeIdempotentLaws: Bool,
+  bloomPrefilterHandlesEmptyAndIdentical: Bool
+}
+
+fn cryptoCodingAuditFacts() -> CryptoCodingAuditFacts {
+  let emptyBytes = Bytes.fromArray(&[])
+  let emptyShaOk = Bytes.encodeHex(&Accel.sha256Bytes(&emptyBytes)) == EMPTY_SHA256_HEX
+  let emptyAeadOk = checkEmptyPlaintextAead(&emptyBytes)
+  let badAeadOk = checkAeadWrongKeyAndNonce()
+  let hkdfOk = checkHkdfDomainSeparation()
+  let receiptOk = checkReceiptAdversarial()
+  let rsOk = checkReedSolomonAdversarial()
+  let autoSkipOk = checkAutoCompressionSkipsHighEntropy()
+  let lzBadOk = checkLzBombAndCorruptStream()
+
+  CryptoCodingAuditFacts {
+    emptySha256MatchesFips: emptyShaOk,
+    emptyPlaintextAeadRoundTripOk: emptyAeadOk,
+    aeadRejectsWrongKeyAndBadNonce: badAeadOk,
+    hkdfContextSeparationOk: hkdfOk,
+    receiptRejectsChainAndIdForgery: receiptOk,
+    rsRejectsCorruptShardAndBadParams: rsOk,
+    autoCompressionSkipsHighEntropy: autoSkipOk,
+    lzRejectsBombAndCorruptStream: lzBadOk
+  }
+}
+
+fn checkEmptyPlaintextAead(emptyBytes: &Bytes) -> Bool {
+  let Ok(env) = Signer.sealAeadEnvelope(MASTER_KEY, "rcpt-aad", "0102030405060708090a0b0c", "header-only-aad", emptyBytes) else {
+    return false
+  }
+  let Ok(plain) = Signer.openAeadEnvelope(MASTER_KEY, "header-only-aad", &env) else { return false }
+  let aadTampered = Result.isErr(&Signer.openAeadEnvelope(MASTER_KEY, "header-tampered", &env))
+
+  Bytes.length(&plain) == 0 && aadTampered
+}
+
+fn checkAeadWrongKeyAndNonce() -> Bool {
+  let payload = Bytes.fromText("sensitive-payload")
+  let badNonce = Result.isErr(&Signer.sealAeadEnvelope(MASTER_KEY, "rcpt-1", "short-nonce", "aad", &payload))
+  let Ok(env) = Signer.sealAeadEnvelope(MASTER_KEY, "rcpt-1", "0102030405060708090a0b0c", "aad", &payload) else {
+    return false
+  }
+  let wrongKey = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let wrongKeyRejected = Result.isErr(&Signer.openAeadEnvelope(wrongKey, "aad", &env))
+  let badTagRejected = Result.isErr(&Signer.openAeadEnvelope(MASTER_KEY, "aad", &Signer.EncryptedEnvelope{..env, authTagHex: "0011"}))
+
+  badNonce && wrongKeyRejected && badTagRejected
+}
+
+fn checkHkdfDomainSeparation() -> Bool {
+  let Ok(k1) = Signer.deriveSubkeyHex(MASTER_KEY, "salt-1", "tenant-a|obj-1|epoch-1", 32) else { return false }
+  let Ok(k2) = Signer.deriveSubkeyHex(MASTER_KEY, "salt-1", "tenant-a|obj-1|epoch-2", 32) else { return false }
+  let Ok(k3) = Signer.deriveSubkeyHex(MASTER_KEY, "salt-1", "tenant-b|obj-1|epoch-1", 32) else { return false }
+
+  k1.length() == 64 && k1 != k2 && k1 != k3 && k2 != k3
+}
+
+fn checkReceiptAdversarial() -> Bool {
+  let Ok(kp) = Signer.deriveKeyPair(AUDIT_SEED) else { return false }
+  let blk = Bytes.fromText("verified-block-content")
+  let dig = Chunker.digestBlock(&blk)
+  let zeroRejected = Result.isErr(&Signer.issueTransferReceipt(kp.seedHex, kp.publicKeyHex, "c1", "p1", "obj-1", dig, 0, 1000, ""))
+  let Ok(r1) = Signer.issueTransferReceipt(kp.seedHex, kp.publicKeyHex, "c1", "p1", "obj-1", dig, 22, 1000, "") else {
+    return false
+  }
+  let forgedId = Signer.TransferReceipt{..r1, receiptId: EMPTY_SHA256_HEX}
+  let forgedPrev = Signer.TransferReceipt{..r1, previousReceiptHash: "deadbeef"}
+  let forgedProvider = Signer.TransferReceipt{..r1, providerPeerId: "impostor-peer"}
+
+  zeroRejected && Signer.verifyTransferReceipt(&r1) && !Signer.verifyTransferReceipt(&forgedId) && !Signer.verifyTransferReceipt(&forgedPrev) && !Signer.verifyTransferReceipt(&forgedProvider)
+}
+
+fn checkReedSolomonAdversarial() -> Bool {
+  let d0 = Bytes.fromText("AUDIT-SHARD-00-16")
+  let d1 = Bytes.fromText("AUDIT-SHARD-01-16")
+  let d2 = Bytes.fromText("AUDIT-SHARD-02-16")
+  let d3 = Bytes.fromText("AUDIT-SHARD-03-16")
+  let evil = Bytes.fromText("EVIL!-SHARD-XX-16")
+  let digests = [Chunker.digestBlock(&d0), Chunker.digestBlock(&d1), Chunker.digestBlock(&d2), Chunker.digestBlock(&d3)]
+  let Ok(parity) = Parity.encodeReedSolomon(&[d0, d1, d2, d3], 2) else { return false }
+
+  // Corrupted surviving shard MUST be rejected by Merkle digest verification inside recoverReedSolomon.
+  let corruptRejected = Result.isErr(&Parity.recoverReedSolomon(&[evil, d2, parity[0], parity[1]], &[0, 2, 4, 5], &digests, 2))
+  let dupIdxRejected = Result.isErr(&Parity.recoverReedSolomon(&[d0, d0, parity[0], parity[1]], &[0, 0, 4, 5], &digests, 2))
+  let badParityCount = Result.isErr(&Parity.encodeReedSolomon(&[d0, d1], 0))
+
+  corruptRejected && dupIdxRejected && badParityCount
+}
+
+fn checkAutoCompressionSkipsHighEntropy() -> Bool {
+  // All 256 distinct byte values yield exact 8.0 bits/byte (entropy = 1000/1000).
+  var allBytes: Array[UInt8] = []
+
+  for i in 0..256 {
+    if let Some(u) = convertInteger[UInt8](i) { allBytes = allBytes.push(u) }
+  }
+
+  let highEntropy = Bytes.fromArray(&allBytes)
+  let Ok(res) = Codec.compressBlock(Codec.AutoAdaptive, &highEntropy) else { return false }
+  let Ok(dec) = Codec.decompressBlock(&res, 256) else { return false }
+
+  !res.compressed && res.entropyPermille >= 990 && Bytes.encodeHex(&dec) == Bytes.encodeHex(&highEntropy)
+}
+
+fn checkLzBombAndCorruptStream() -> Bool {
+  let bogus = Bytes.fromArray(&[10u8, 0u8, 0u8, 0u8, 0u8, 88u8, 130u8, 0u8, 0u8])
+  let corruptRejected = Result.isErr(&Accel.lzDecompress(&bogus, 64))
+  let badBlock = Codec.CompressedBlock{algorithm: Codec.LzFast, compressed: true, originalLength: 10000, entropyPermille: 100, payload: bogus}
+  let bombRejected = Result.isErr(&Codec.decompressBlock(&badBlock, 128))
+
+  corruptRejected && bombRejected
+}
+
+fn cryptoCodingAuditSchema() -> Validator.Validator[CryptoCodingAuditFacts] {
+  Rules.schema([
+      Rules.check("emptySha256MatchesFips", |f: CryptoCodingAuditFacts| f.emptySha256MatchesFips, Rules.isTrue, "AudSha0", "Empty SHA-256 matches FIPS 180-4 empty vector."),
+      Rules.check("emptyPlaintextAeadRoundTripOk", |f: CryptoCodingAuditFacts| f.emptyPlaintextAeadRoundTripOk, Rules.isTrue, "AudAead0", "Empty-plaintext AEAD authenticates AAD and rejects AAD tampering."),
+      Rules.check("aeadRejectsWrongKeyAndBadNonce", |f: CryptoCodingAuditFacts| f.aeadRejectsWrongKeyAndBadNonce, Rules.isTrue, "AudAead1", "AEAD rejects wrong keys, short nonces, and short tags."),
+      Rules.check("hkdfContextSeparationOk", |f: CryptoCodingAuditFacts| f.hkdfContextSeparationOk, Rules.isTrue, "AudHkdf1", "HKDF-SHA256 isolates derived subkeys across epochs and tenants."),
+      Rules.check("receiptRejectsChainAndIdForgery", |f: CryptoCodingAuditFacts| f.receiptRejectsChainAndIdForgery, Rules.isTrue, "AudRcpt1", "Non-blockchain receipts reject zero-byte, forged-ID, forged-chain, and impostor-provider tampering."),
+      Rules.check("rsRejectsCorruptShardAndBadParams", |f: CryptoCodingAuditFacts| f.rsRejectsCorruptShardAndBadParams, Rules.isTrue, "AudRs1", "Reed-Solomon rejects corrupted reconstructions via Merkle digest check and rejects duplicate indices."),
+      Rules.check("autoCompressionSkipsHighEntropy", |f: CryptoCodingAuditFacts| f.autoCompressionSkipsHighEntropy, Rules.isTrue, "AudLz1", "AutoAdaptive compression skips incompressible 8-bit/byte data without expanding it."),
+      Rules.check("lzRejectsBombAndCorruptStream", |f: CryptoCodingAuditFacts| f.lzRejectsBombAndCorruptStream, Rules.isTrue, "AudLz2", "LZ decompressor rejects dist=0 corrupt streams and oversized decompression bombs.")
+    ])
+}
+
+fn dtnGeoSyncAuditFacts() -> DtnGeoSyncAuditFacts {
+  let payload = Bytes.fromText("DTN-AUDIT-PAYLOAD")
+  let digest = Chunker.digestBlock(&payload)
+  let q0 = Dtn.createQueue(2)
+  let poisoned = Dtn.DtnBundle{bundleId: "b-bad", objectId: "o1", blockDigestHex: EMPTY_SHA256_HEX, payload: payload, delayProfile: Profiles.Orbital, createdAtMs: 100, deliveryWindowStartMs: 200, deliveryWindowEndMs: 500, expiresAtMs: 1000, custodyPeerId: "p1", hopCount: 0, maxHops: 2, priority: 5, state: Dtn.Queued}
+  let goodLow = Dtn.DtnBundle{bundleId: "b-low", objectId: "o1", blockDigestHex: digest, payload: payload, delayProfile: Profiles.Orbital, createdAtMs: 100, deliveryWindowStartMs: 200, deliveryWindowEndMs: 800, expiresAtMs: 1000, custodyPeerId: "p1", hopCount: 0, maxHops: 1, priority: 5, state: Dtn.Queued}
+  let goodHigh = Dtn.DtnBundle{bundleId: "b-high", objectId: "o1", blockDigestHex: digest, payload: payload, delayProfile: Profiles.Orbital, createdAtMs: 100, deliveryWindowStartMs: 200, deliveryWindowEndMs: 800, expiresAtMs: 1000, custodyPeerId: "p1", hopCount: 0, maxHops: 3, priority: 50, state: Dtn.Queued}
+  let invertedWin = Dtn.DtnBundle{..goodLow, bundleId: "b-inv", deliveryWindowStartMs: 900, deliveryWindowEndMs: 200}
+  let invertedTtl = Dtn.DtnBundle{..goodLow, bundleId: "b-ttl", createdAtMs: 500, expiresAtMs: 100}
+
+  let poisonRej = Result.isErr(&Dtn.enqueue(&q0, poisoned, 150))
+  let Ok(q1) = Dtn.enqueue(&q0, goodLow, 150) else {
+    return DtnGeoSyncAuditFacts{dtnRejectsPoisonedAndDuplicateBundle: false, dtnRejectsInvertedWindowsAndMaxHops: false, dtnOrdersForwardableByPriorityDesc: false, geoRejectsOutOfRangeLatAndSymmetricNeg: false, residencyMatrixEnforcesBorders: false, crdtSatisfiesCommutativeIdempotentLaws: false, bloomPrefilterHandlesEmptyAndIdentical: false}
+  }
+  let dupRej = Result.isErr(&Dtn.enqueue(&q1, goodLow, 150))
+  let invWinRej = Result.isErr(&Dtn.enqueue(&q1, invertedWin, 150))
+  let invTtlRej = Result.isErr(&Dtn.enqueue(&q1, invertedTtl, 150))
+  let Ok(q2) = Dtn.enqueue(&q1, goodHigh, 150) else {
+    return DtnGeoSyncAuditFacts{dtnRejectsPoisonedAndDuplicateBundle: false, dtnRejectsInvertedWindowsAndMaxHops: false, dtnOrdersForwardableByPriorityDesc: false, geoRejectsOutOfRangeLatAndSymmetricNeg: false, residencyMatrixEnforcesBorders: false, crdtSatisfiesCommutativeIdempotentLaws: false, bloomPrefilterHandlesEmptyAndIdentical: false}
+  }
+  let capRej = Result.isErr(&Dtn.enqueue(&q2, Dtn.DtnBundle{..goodHigh, bundleId: "b-3"}, 150))
+  let Ok(q3) = Dtn.transferCustody(&q2, "b-low", "p2", 250) else {
+    return DtnGeoSyncAuditFacts{dtnRejectsPoisonedAndDuplicateBundle: false, dtnRejectsInvertedWindowsAndMaxHops: false, dtnOrdersForwardableByPriorityDesc: false, geoRejectsOutOfRangeLatAndSymmetricNeg: false, residencyMatrixEnforcesBorders: false, crdtSatisfiesCommutativeIdempotentLaws: false, bloomPrefilterHandlesEmptyAndIdentical: false}
+  }
+  let hopLimitRej = Result.isErr(&Dtn.transferCustody(&q3, "b-low", "p3", 300))
+  let ordered = Dtn.selectForwardable(&q3, 300)
+  let prioOk = ordered.length() == 2 && ordered[0].bundleId == "b-high" && ordered[1].bundleId == "b-low"
+
+  let geoBadLat = Result.isErr(&Topologies.quantizeLocation(&Topologies.GeoPoint{latE6: 95000000, lonE6: 0}, 1000000))
+  let geoNegOk = match Topologies.quantizeLocation(&Topologies.GeoPoint{latE6: -100000, lonE6: -100000}, 1000000) {
+    case Ok(p) => p.latE6 == -500000 && p.lonE6 == -500000
+    case Err(_) => false
+  }
+  let globalPol = Topologies.ResidencyPolicy{allowedRegions: [], denyCrossBorder: false, privacyGridE6: 1000000}
+  let strictPol = Topologies.ResidencyPolicy{allowedRegions: ["eu-west", "eu-central"], denyCrossBorder: false, privacyGridE6: 1000000}
+  let resOk = Topologies.isResidencyAllowed(&globalPol, "us-east", "ap-south") && Topologies.isResidencyAllowed(&strictPol, "eu-west", "eu-central") && !Topologies.isResidencyAllowed(&strictPol, "eu-west", "us-east")
+
+  let crdtLawsOk = checkCrdtAlgebraicLaws()
+  let bloomOk = checkBloomEdgeCases()
+
+  DtnGeoSyncAuditFacts {
+    dtnRejectsPoisonedAndDuplicateBundle: poisonRej && dupRej && capRej,
+    dtnRejectsInvertedWindowsAndMaxHops: invWinRej && invTtlRej && hopLimitRej,
+    dtnOrdersForwardableByPriorityDesc: prioOk,
+    geoRejectsOutOfRangeLatAndSymmetricNeg: geoBadLat && geoNegOk,
+    residencyMatrixEnforcesBorders: resOk,
+    crdtSatisfiesCommutativeIdempotentLaws: crdtLawsOk,
+    bloomPrefilterHandlesEmptyAndIdentical: bloomOk
+  }
+}
+
+fn checkCrdtAlgebraicLaws() -> Bool {
+  let a = Revisions.LwwValue{key: "k", value: "v1", timestampMs: 100, authorId: "a"}
+  let b = Revisions.LwwValue{key: "k", value: "v2", timestampMs: 200, authorId: "b"}
+  let c = Revisions.LwwValue{key: "k", value: "v3", timestampMs: 200, authorId: "c"}
+  let lwwAssoc = Revisions.mergeLww(&Revisions.mergeLww(&a, &b), &c) == Revisions.mergeLww(&a, &Revisions.mergeLww(&b, &c))
+  let lwwIdemp = Revisions.mergeLww(&b, &b) == b
+
+  // Sequential remove after observing tag deletes element cleanly.
+  let s1 = Revisions.orAdd(&Revisions.createOrSet(), "item-1", "node-a:1")
+  let s2 = Revisions.orRemove(&s1, "item-1")
+  let removedOk = !Revisions.orContains(&s2, "item-1")
+  let idempMerge = !Revisions.orContains(&Revisions.orMerge(&s2, &s2), "item-1")
+
+  lwwAssoc && lwwIdemp && removedOk && idempMerge
+}
+
+fn checkBloomEdgeCases() -> Bool {
+  let Ok(allMissing) = SyncDiff.bloomPrefilterMissing(&[], &["e1", "e2"], 1024) else { return false }
+  let Ok(noneMissing) = SyncDiff.bloomPrefilterMissing(&["e1", "e2"], &["e1", "e2"], 1024) else { return false }
+  let badBitsRejected = Result.isErr(&SyncDiff.bloomPrefilterMissing(&["e1"], &["e2"], 8))
+
+  allMissing == ["e1", "e2"] && noneMissing.isEmpty() && badBitsRejected
+}
+
+fn dtnGeoSyncAuditSchema() -> Validator.Validator[DtnGeoSyncAuditFacts] {
+  Rules.schema([
+      Rules.check("dtnRejectsPoisonedAndDuplicateBundle", |f: DtnGeoSyncAuditFacts| f.dtnRejectsPoisonedAndDuplicateBundle, Rules.isTrue, "AudDtn1", "DTN queue rejects poisoned payloads, duplicate bundleIds, and overflow."),
+      Rules.check("dtnRejectsInvertedWindowsAndMaxHops", |f: DtnGeoSyncAuditFacts| f.dtnRejectsInvertedWindowsAndMaxHops, Rules.isTrue, "AudDtn2", "DTN queue rejects inverted windows/TTLs and enforces maxHops on custody transfer."),
+      Rules.check("dtnOrdersForwardableByPriorityDesc", |f: DtnGeoSyncAuditFacts| f.dtnOrdersForwardableByPriorityDesc, Rules.isTrue, "AudDtn3", "DTN selectForwardable orders ready bundles descending by mission priority."),
+      Rules.check("geoRejectsOutOfRangeLatAndSymmetricNeg", |f: DtnGeoSyncAuditFacts| f.geoRejectsOutOfRangeLatAndSymmetricNeg, Rules.isTrue, "AudGeo1", "Geo quantization rejects out-of-range latitudes and quantizes negative hemispheres symmetrically."),
+      Rules.check("residencyMatrixEnforcesBorders", |f: DtnGeoSyncAuditFacts| f.residencyMatrixEnforcesBorders, Rules.isTrue, "AudGeo2", "Residency policy permits global/allowed regions and denies unauthorized regions."),
+      Rules.check("crdtSatisfiesCommutativeIdempotentLaws", |f: DtnGeoSyncAuditFacts| f.crdtSatisfiesCommutativeIdempotentLaws, Rules.isTrue, "AudCrdt1", "LWW-Register and OR-Set satisfy associativity, idempotence, and observed-remove deletion."),
+      Rules.check("bloomPrefilterHandlesEmptyAndIdentical", |f: DtnGeoSyncAuditFacts| f.bloomPrefilterHandlesEmptyAndIdentical, Rules.isTrue, "AudBloom1", "Bloom prefilter handles empty local set, identical sets, and invalid bitCount bounds.")
+    ])
+}
+
+fn main() -> Int {
+  let checks = Test.suite("AdversarialAudit", &[
+      Test.that("adversarial crypto, AEAD, HKDF, receipt, Reed-Solomon, and LZ compression audits hold", Rules.holds(&cryptoCodingAuditSchema(), cryptoCodingAuditFacts())),
+      Test.that("adversarial DTN queue, geo sovereignty, CRDT algebraic laws, and Bloom sync audits hold", Rules.holds(&dtnGeoSyncAuditSchema(), dtnGeoSyncAuditFacts()))
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

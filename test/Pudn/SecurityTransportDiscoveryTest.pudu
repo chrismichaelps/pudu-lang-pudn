@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Test.Pudn.SecurityTransportDiscovery — Appendix B security matrix, wire framing, replay protection, discovery, and fail-closed leases */
+module Pudn.SecurityTransportDiscoveryTest
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Result as Result
+import Std.Test as Test
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Control.Lease.PolicyLease as Leases
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Discovery.Pipeline.Resolver as Discovery
+import Pudn.Discovery.Record.PeerRecord as Records
+import Pudn.Discovery.Topology.Hierarchy as Topologies
+import Pudn.Security.Capability.Token as Tokens
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Security.Policy.Engine as PolicyEngine
+import Pudn.Transport.Channel.Transport as Transports
+import Pudn.Transport.Dtn.Bundle as Dtn
+import Pudn.Transport.Handshake.Session as Handshake
+import Pudn.Transport.Wire.Frame as Frames
+import PuduLangValidator.Validator as Validator
+
+const SEED_A: Str = "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30"
+const SEED_B: Str = "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50"
+const SYM_KEY: Str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const NONCE_16: Str = "00112233445566778899aabbccddeeff"
+
+/** @Test.Pudn.SecurityMatrixFacts — trust rotation/revocation, rollback, envelopes, capabilities, RBAC/ABAC, and leases */
+type SecurityMatrixFacts = {
+  revokedKeyRejected: Bool,
+  rollbackRejected: Bool,
+  envelopeRoundTripOk: Bool,
+  tamperedEnvelopeRejected: Bool,
+  validCapabilityAccepted: Bool,
+  crossTenantCapRejected: Bool,
+  expiredCapRejected: Bool,
+  unmanagedSensitiveDenied: Bool,
+  outageGraceAllowsExistingInternal: Bool,
+  outageFailsClosedNewConfidential: Bool
+}
+
+/** @Test.Pudn.TransportDiscoveryFacts — wire frames, handshake replay/downgrade/critical-ext, and tenant-isolated discovery */
+type TransportDiscoveryFacts = {
+  frameRoundTripOk: Bool,
+  badMagicRejected: Bool,
+  handshakeAcceptedOnce: Bool,
+  handshakeReplayRejected: Bool,
+  unknownCriticalExtRejected: Bool,
+  discoveryRespectsTenantAndLocality: Bool,
+  privateProfileSkipsPublicStage: Bool,
+  deepSpaceHandshakeAccepted: Bool,
+  pqAgilityAndAgentGovernanceOk: Bool,
+  aeadEnvelopeAndReceiptChainOk: Bool,
+  dtnBundleWindowAndCustodyOk: Bool,
+  geoResidencySovereigntyOk: Bool
+}
+
+fn securityMatrixFacts() -> SecurityMatrixFacts {
+  let Ok(kpA) = Signer.deriveKeyPair(SEED_A) else {
+    return SecurityMatrixFacts{revokedKeyRejected: false, rollbackRejected: false, envelopeRoundTripOk: false, tamperedEnvelopeRejected: false, validCapabilityAccepted: false, crossTenantCapRejected: false, expiredCapRejected: false, unmanagedSensitiveDenied: false, outageGraceAllowsExistingInternal: false, outageFailsClosedNewConfidential: false}
+  }
+  let Ok(kpB) = Signer.deriveKeyPair(SEED_B) else {
+    return SecurityMatrixFacts{revokedKeyRejected: false, rollbackRejected: false, envelopeRoundTripOk: false, tamperedEnvelopeRejected: false, validCapabilityAccepted: false, crossTenantCapRejected: false, expiredCapRejected: false, unmanagedSensitiveDenied: false, outageGraceAllowsExistingInternal: false, outageFailsClosedNewConfidential: false}
+  }
+  let root0 = Identities.createTrustRoot([kpA.publicKeyHex])
+  let root1 = Identities.rotateKey(&root0, kpA.publicKeyHex, kpB.publicKeyHex)
+  let revokedRejected = Result.isErr(&Identities.isKeyTrusted(&root1, kpA.publicKeyHex))
+  let rootV2 = Result.unwrapOr(Identities.checkAndAdvanceVersion(&root1, "release-chan", 2), root1)
+  let rollbackRejected = Result.isErr(&Identities.checkAndAdvanceVersion(&rootV2, "release-chan", 1))
+  let secret = Bytes.fromText("confidential-model-weights-chunk")
+  let envOk = checkEnvelopeRoundTrip(&secret)
+  let tamperEnvRejected = checkTamperedEnvelopeRejected(&secret)
+  let capRes = Tokens.issue(kpB.seedHex, kpB.publicKeyHex, "tok-1", "tenant-1", "obj-1", "peer-1", [Tokens.Read, Tokens.Stream], 1000, 5000)
+  let capValid = match capRes {
+    case Ok(tok) => Result.isOk(&Tokens.verify(&tok, &root1, "tenant-1", "obj-1", Tokens.Read, 2000))
+    case Err(_) => false
+  }
+  let capCrossTenant = match capRes {
+    case Ok(tok) => Result.isErr(&Tokens.verify(&tok, &root1, "tenant-2", "obj-1", Tokens.Read, 2000))
+    case Err(_) => false
+  }
+  let capExpired = match capRes {
+    case Ok(tok) => Result.isErr(&Tokens.verify(&tok, &root1, "tenant-1", "obj-1", Tokens.Read, 6000))
+    case Err(_) => false
+  }
+  let policy = PolicyEngine.TenantPolicy{tenantId: "tenant-1", allowedRegions: ["us-east"], requireManagedDeviceForSensitive: true, maxBandwidthBps: 10000000, retentionTtlMs: 60000}
+  let badCtx = PolicyEngine.PolicyContext{tenantId: "tenant-1", subjectId: "u1", targetTenantId: "tenant-1", region: "us-east", deviceManaged: false, classification: Profiles.Confidential, requestedAction: Tokens.Read, nowMs: 2000}
+  let lease0 = Leases.issueLease("tenant-1", 1000, 5000, 3000)
+  let leaseOutage = Leases.markOutage(&lease0)
+
+  SecurityMatrixFacts {
+    revokedKeyRejected: revokedRejected,
+    rollbackRejected: rollbackRejected,
+    envelopeRoundTripOk: envOk,
+    tamperedEnvelopeRejected: tamperEnvRejected,
+    validCapabilityAccepted: capValid,
+    crossTenantCapRejected: capCrossTenant,
+    expiredCapRejected: capExpired,
+    unmanagedSensitiveDenied: Result.isErr(&PolicyEngine.evaluate(&policy, &badCtx)),
+    outageGraceAllowsExistingInternal: Result.isOk(&Leases.authorize(&leaseOutage, Profiles.Internal, true, 7000)),
+    outageFailsClosedNewConfidential: Result.isErr(&Leases.authorize(&leaseOutage, Profiles.Confidential, false, 2000))
+  }
+}
+
+fn securityMatrixSchema() -> Validator.Validator[SecurityMatrixFacts] {
+  Rules.schema([
+      Rules.check("revokedKeyRejected", |f: SecurityMatrixFacts| f.revokedKeyRejected, Rules.isTrue, "SecRevoke", "Rotated/revoked signing key is refused."),
+      Rules.check("rollbackRejected", |f: SecurityMatrixFacts| f.rollbackRejected, Rules.isTrue, "SecRollback", "Version regression is refused with RollbackDetected."),
+      Rules.check("envelopeRoundTripOk", |f: SecurityMatrixFacts| f.envelopeRoundTripOk, Rules.isTrue, "SecEnv1", "Authenticated envelope encrypts and decrypts cleanly."),
+      Rules.check("tamperedEnvelopeRejected", |f: SecurityMatrixFacts| f.tamperedEnvelopeRejected, Rules.isTrue, "SecEnv2", "Tampered envelope auth tag fails integrity check."),
+      Rules.check("validCapabilityAccepted", |f: SecurityMatrixFacts| f.validCapabilityAccepted, Rules.isTrue, "SecCap1", "Valid scoped capability authorizes matching request."),
+      Rules.check("crossTenantCapRejected", |f: SecurityMatrixFacts| f.crossTenantCapRejected, Rules.isTrue, "SecCap2", "Cross-tenant capability is refused."),
+      Rules.check("expiredCapRejected", |f: SecurityMatrixFacts| f.expiredCapRejected, Rules.isTrue, "SecCap3", "Expired capability is refused."),
+      Rules.check("unmanagedSensitiveDenied", |f: SecurityMatrixFacts| f.unmanagedSensitiveDenied, Rules.isTrue, "SecPol1", "Unmanaged device cannot access Confidential object."),
+      Rules.check("outageGraceAllowsExistingInternal", |f: SecurityMatrixFacts| f.outageGraceAllowsExistingInternal, Rules.isTrue, "SecLease1", "Existing internal transfer continues during outage grace."),
+      Rules.check("outageFailsClosedNewConfidential", |f: SecurityMatrixFacts| f.outageFailsClosedNewConfidential, Rules.isTrue, "SecLease2", "New Confidential access fails closed during control-plane outage.")
+    ])
+}
+
+fn transportDiscoveryFacts() -> TransportDiscoveryFacts {
+  let Ok(kpA) = Signer.deriveKeyPair(SEED_A) else {
+    return TransportDiscoveryFacts{frameRoundTripOk: false, badMagicRejected: false, handshakeAcceptedOnce: false, handshakeReplayRejected: false, unknownCriticalExtRejected: false, discoveryRespectsTenantAndLocality: false, privateProfileSkipsPublicStage: false, deepSpaceHandshakeAccepted: false, pqAgilityAndAgentGovernanceOk: false, aeadEnvelopeAndReceiptChainOk: false, dtnBundleWindowAndCustodyOk: false, geoResidencySovereigntyOk: false}
+  }
+  let root = Identities.createTrustRoot([kpA.publicKeyHex])
+  let frame = Frames.makeFrame(Frames.BlockPayload, 1, Frames.BlockResponse, "req-1", "abcd", &Bytes.fromText("hello"), "")
+  let frameOk = checkFrameRoundTrip(&frame)
+  let badMagic = Result.isErr(&Frames.decodeFrame(&Bytes.fromText("\{\"magic\":\"NOPE\"\}")))
+  let guard0 = Handshake.createReplayGuard()
+  let (acceptedOnce, replayRejected) = checkHandshakeReplay(kpA.seedHex, kpA.publicKeyHex, &root, &guard0)
+  let critRejected = match Handshake.createHello(kpA.seedHex, "peer-a", "tenant-1", kpA.publicKeyHex, "nonce-002", 10000, [], ["future-critical-v9"]) {
+    case Ok(h) => Result.isErr(&Handshake.verifyAndNegotiate(&h, &root, &guard0, "tenant-1", &["merkle-v1"], 10500))
+    case Err(_) => false
+  }
+  let epLan = Transports.Endpoint{kind: Transports.LanLocal, address: "10.0.0.5:4433", region: "us-east"}
+  let epOrig = Transports.Endpoint{kind: Transports.OriginHttp, address: "https://origin.example", region: "us-east"}
+  let rLan = Result.unwrapOr(Records.signRecord(kpA.seedHex, "peer-lan", "tenant-1", "obj-9", kpA.publicKeyHex, [epLan], "site-1", "us-east", 1000, 90000), Records.ProviderRecord{peerId: "", tenantId: "", objectId: "", publicKeyHex: "", endpoints: [], siteId: "", region: "", issuedAtMs: 0, expiresAtMs: 0, signatureHex: ""})
+  let rOrig = Result.unwrapOr(Records.signRecord(kpA.seedHex, "origin-1", "tenant-1", "obj-9", kpA.publicKeyHex, [epOrig], "site-1", "us-east", 1000, 90000), Records.ProviderRecord{peerId: "", tenantId: "", objectId: "", publicKeyHex: "", endpoints: [], siteId: "", region: "", issuedAtMs: 0, expiresAtMs: 0, signatureHex: ""})
+  let rPub = Result.unwrapOr(Records.signRecord(kpA.seedHex, "pub-1", "tenant-1", "obj-9", kpA.publicKeyHex, [epLan], "site-2", "us-east", 1000, 90000), Records.ProviderRecord{peerId: "", tenantId: "", objectId: "", publicKeyHex: "", endpoints: [], siteId: "", region: "", issuedAtMs: 0, expiresAtMs: 0, signatureHex: ""})
+  let d0 = Discovery.createDirectory()
+  let d1 = Result.unwrapOr(Discovery.publish(&d0, Discovery.OriginFallback, Topologies.ApprovedOrigin, &rOrig, &root, 2000), d0)
+  let d2 = Result.unwrapOr(Discovery.publish(&d1, Discovery.LanDiscovery, Topologies.SameSegmentPeer, &rLan, &root, 2000), d1)
+  let d3 = Result.unwrapOr(Discovery.publish(&d2, Discovery.DistributedDirectory, Topologies.EnterprisePeer, &rPub, &root, 2000), d2)
+  let foundPriv = Discovery.lookup(&d3, "tenant-1", "obj-9", Profiles.PrivateEnterprise, 2500)
+  let foundOtherTenant = Discovery.lookup(&d3, "tenant-other", "obj-9", Profiles.PrivateEnterprise, 2500)
+  let deepSpaceOk = checkDeepSpaceHandshake(kpA.seedHex, kpA.publicKeyHex, &root, &guard0)
+  let pqAndAgentOk =
+  Identities.signatureAlgoSpec(Identities.MlDsa65).postQuantum
+    && !Identities.signatureAlgoSpec(Identities.MlDsa65).available
+    && Identities.principalSpec(Identities.AutonomousAgent).requiresHumanSponsor
+    && !Profiles.energySpec(Profiles.SolarHarvest).allowBackgroundServing
+    && !Profiles.defaultConsent().shareOptIn
+  let aeadAndReceiptOk = checkAeadEnvelopeAndReceipt(kpA.seedHex, kpA.publicKeyHex)
+  let dtnOk = checkDtnBundleCustody()
+  let geoResOk = checkGeoResidencySovereignty()
+
+  TransportDiscoveryFacts {
+    frameRoundTripOk: frameOk,
+    badMagicRejected: badMagic,
+    handshakeAcceptedOnce: acceptedOnce,
+    handshakeReplayRejected: replayRejected,
+    unknownCriticalExtRejected: critRejected,
+    discoveryRespectsTenantAndLocality: foundPriv.length() == 2 && foundPriv[0].record.peerId == "peer-lan" && foundOtherTenant.isEmpty(),
+    privateProfileSkipsPublicStage: foundPriv.length() == 2,
+    deepSpaceHandshakeAccepted: deepSpaceOk,
+    pqAgilityAndAgentGovernanceOk: pqAndAgentOk,
+    aeadEnvelopeAndReceiptChainOk: aeadAndReceiptOk,
+    dtnBundleWindowAndCustodyOk: dtnOk,
+    geoResidencySovereigntyOk: geoResOk
+  }
+}
+
+fn checkAeadEnvelopeAndReceipt(seedHex: Str, pubKeyHex: Str) -> Bool {
+  let Ok(subKey) = Signer.deriveSubkeyHex(SYM_KEY, "epoch-1", "tenant-1|obj-42", 32) else { return false }
+  let payload = Bytes.fromText("Authenticated planetary science payload")
+  let Ok(env) = Signer.sealAeadEnvelope(subKey, "rcpt-mars", "00112233445566778899aabb", "obj-42", &payload) else { return false }
+  let Ok(plain) = Signer.openAeadEnvelope(subKey, "obj-42", &env) else { return false }
+  let aadMismatch = Result.isErr(&Signer.openAeadEnvelope(subKey, "wrong-obj", &env))
+  let digest = Chunker.digestBlock(&payload)
+  let Ok(r1) = Signer.issueTransferReceipt(seedHex, pubKeyHex, "cons-1", "prov-1", "obj-42", digest, Bytes.length(&payload), 1000, "") else {
+    return false
+  }
+  let Ok(r2) = Signer.issueTransferReceipt(seedHex, pubKeyHex, "cons-1", "prov-2", "obj-42", digest, Bytes.length(&payload), 2000, r1.receiptId) else {
+    return false
+  }
+  let tampered = Signer.TransferReceipt{..r2, bytesTransferred: 999999}
+
+  Bytes.encodeHex(&plain) == Bytes.encodeHex(&payload) && aadMismatch && Signer.verifyTransferReceipt(&r1) && Signer.verifyTransferReceipt(&r2) && !Signer.verifyTransferReceipt(&tampered)
+}
+
+fn checkDtnBundleCustody() -> Bool {
+  let payload = Bytes.fromText("LUNAR-ORBITER-TELEMETRY-BLOCK")
+  let digest = Chunker.digestBlock(&payload)
+  let q0 = Dtn.createQueue(8)
+  let b1 = Dtn.DtnBundle {
+    bundleId: "bnd-1",
+    objectId: "obj-lunar",
+    blockDigestHex: digest,
+    payload: payload,
+    delayProfile: Profiles.DeepSpace,
+    createdAtMs: 1000,
+    deliveryWindowStartMs: 5000,
+    deliveryWindowEndMs: 9000,
+    expiresAtMs: 12000,
+    custodyPeerId: "rover-1",
+    hopCount: 0,
+    maxHops: 4,
+    priority: 10,
+    state: Dtn.Queued
+  }
+  let Ok(q1) = Dtn.enqueue(&q0, b1, 1500) else { return false }
+  let earlyWindow = Dtn.selectForwardable(&q1, 2000)
+  let Ok(q2) = Dtn.transferCustody(&q1, "bnd-1", "orbiter-relay", 5500) else { return false }
+  let openWindow = Dtn.selectForwardable(&q2, 6000)
+  let qPurged = Dtn.purgeExpired(&q2, 13000)
+
+  earlyWindow.isEmpty() && openWindow.length() == 1 && openWindow[0].custodyPeerId == "orbiter-relay" && openWindow[0].hopCount == 1 && qPurged.bundles.isEmpty()
+}
+
+fn checkGeoResidencySovereignty() -> Bool {
+  let nyc = Topologies.GeoPoint{latE6: 40712800, lonE6: -74006000}
+  let london = Topologies.GeoPoint{latE6: 51507400, lonE6: -127800}
+  let Ok(km) = Topologies.distanceKm(&nyc, &london) else { return false }
+  let Ok(qNyc) = Topologies.quantizeLocation(&nyc, 1000000) else { return false }
+  let sovereignEu = Topologies.ResidencyPolicy{allowedRegions: ["eu-central", "eu-west"], denyCrossBorder: true, privacyGridE6: 1000000}
+
+  km > 5550.0 && km < 5600.0 && qNyc.latE6 == 40500000 && Topologies.isResidencyAllowed(&sovereignEu, "eu-central", "eu-central") && !Topologies.isResidencyAllowed(&sovereignEu, "eu-central", "us-east")
+}
+
+fn checkDeepSpaceHandshake(seedHex: Str, pubKeyHex: Str, root: &Identities.TrustRoot, guard0: &Handshake.ReplayGuard) -> Bool {
+  let Ok(h) = Handshake.createHello(seedHex, "mars-relay-1", "tenant-1", pubKeyHex, "nonce-mars-01", 10000, ["custody-v1"], []) else {
+    return false
+  }
+  // 20-minute light-time delay (1,200,000 ms): rejected on Terrestrial, accepted on DeepSpace.
+  let terrestrialRefused = Result.isErr(&Handshake.verifyAndNegotiate(&h, root, guard0, "tenant-1", &["custody-v1"], 1210000))
+  let deepSpaceAccepted = Result.isOk(&Handshake.verifyAndNegotiateWithProfile(&h, root, guard0, "tenant-1", &["custody-v1"], Profiles.DeepSpace, 1210000))
+
+  terrestrialRefused && deepSpaceAccepted
+}
+
+fn transportDiscoverySchema() -> Validator.Validator[TransportDiscoveryFacts] {
+  Rules.schema([
+      Rules.check("frameRoundTripOk", |f: TransportDiscoveryFacts| f.frameRoundTripOk, Rules.isTrue, "Wire1", "WireFrame encodes and decodes deterministically."),
+      Rules.check("badMagicRejected", |f: TransportDiscoveryFacts| f.badMagicRejected, Rules.isTrue, "Wire2", "Invalid frame magic is rejected."),
+      Rules.check("handshakeAcceptedOnce", |f: TransportDiscoveryFacts| f.handshakeAcceptedOnce, Rules.isTrue, "Hsk1", "Signed handshake succeeds once."),
+      Rules.check("handshakeReplayRejected", |f: TransportDiscoveryFacts| f.handshakeReplayRejected, Rules.isTrue, "Hsk2", "Replayed handshake nonce is rejected."),
+      Rules.check("unknownCriticalExtRejected", |f: TransportDiscoveryFacts| f.unknownCriticalExtRejected, Rules.isTrue, "Hsk3", "Unknown critical extension is rejected."),
+      Rules.check("discoveryRespectsTenantAndLocality", |f: TransportDiscoveryFacts| f.discoveryRespectsTenantAndLocality, Rules.isTrue, "Disc1", "Discovery isolates tenants and ranks LAN peer ahead of origin."),
+      Rules.check("privateProfileSkipsPublicStage", |f: TransportDiscoveryFacts| f.privateProfileSkipsPublicStage, Rules.isTrue, "Disc2", "PrivateEnterprise profile excludes DistributedDirectory records."),
+      Rules.check("deepSpaceHandshakeAccepted", |f: TransportDiscoveryFacts| f.deepSpaceHandshakeAccepted, Rules.isTrue, "Delay1", "DeepSpace delay profile accepts 20-minute light-time handshakes rejected by Terrestrial."),
+      Rules.check("pqAgilityAndAgentGovernanceOk", |f: TransportDiscoveryFacts| f.pqAgilityAndAgentGovernanceOk, Rules.isTrue, "Global1", "Post-quantum agility, autonomous agent sponsorship, solar energy mode, and opt-in consent hold."),
+      Rules.check("aeadEnvelopeAndReceiptChainOk", |f: TransportDiscoveryFacts| f.aeadEnvelopeAndReceiptChainOk, Rules.isTrue, "SecAead1", "HKDF subkey derivation, ChaCha20-Poly1305 AEAD envelope, and hash-chained non-blockchain receipts verify and reject tampering."),
+      Rules.check("dtnBundleWindowAndCustodyOk", |f: TransportDiscoveryFacts| f.dtnBundleWindowAndCustodyOk, Rules.isTrue, "Dtn1", "DTN store-carry-forward bundles enforce mission windows, custody transfer hops, and TTL expiration purge."),
+      Rules.check("geoResidencySovereigntyOk", |f: TransportDiscoveryFacts| f.geoResidencySovereigntyOk, Rules.isTrue, "Geo1", "WGS-84 distance, privacy grid quantization, and regional data sovereignty residency checks hold.")
+    ])
+}
+
+fn checkEnvelopeRoundTrip(secret: &Bytes) -> Bool {
+  let Ok(env) = Signer.encryptEnvelope(SYM_KEY, "rcpt-1", NONCE_16, secret) else { return false }
+  let Ok(plain) = Signer.decryptEnvelope(SYM_KEY, &env) else { return false }
+
+  Bytes.encodeHex(&plain) == Bytes.encodeHex(secret)
+}
+
+fn checkTamperedEnvelopeRejected(secret: &Bytes) -> Bool {
+  let Ok(env) = Signer.encryptEnvelope(SYM_KEY, "rcpt-1", NONCE_16, secret) else { return false }
+
+  Result.isErr(&Signer.decryptEnvelope(SYM_KEY, &Signer.EncryptedEnvelope{..env, authTagHex: "0000"}))
+}
+
+fn checkFrameRoundTrip(frame: &Frames.WireFrame) -> Bool {
+  let Ok(raw) = Frames.encodeFrame(frame) else { return false }
+  let Ok(dec) = Frames.decodeFrame(&raw) else { return false }
+
+  dec.requestId == "req-1" && dec.streamId == 1
+}
+
+fn checkHandshakeReplay(seedHex: Str, pubKeyHex: Str, root: &Identities.TrustRoot, guard0: &Handshake.ReplayGuard) -> (Bool, Bool) {
+  let Ok(h) = Handshake.createHello(seedHex, "peer-a", "tenant-1", pubKeyHex, "nonce-001", 10000, ["merkle-v1", "stream-v1"], []) else {
+    return (false, false)
+  }
+  let Ok((guard1, _sess)) = Handshake.verifyAndNegotiate(&h, root, guard0, "tenant-1", &["merkle-v1"], 10500) else {
+    return (false, false)
+  }
+
+  (true, Result.isErr(&Handshake.verifyAndNegotiate(&h, root, &guard1, "tenant-1", &["merkle-v1"], 10600)))
+}
+
+fn main() -> Int {
+  let checks = Test.suite("SecurityTransportDiscovery", &[
+      Test.that("Appendix B security matrix, trust rotation, capabilities, and leases hold", Rules.holds(&securityMatrixSchema(), securityMatrixFacts())),
+      Test.that("wire framing, replay-protected handshake, and tenant-isolated discovery hold", Rules.holds(&transportDiscoverySchema(), transportDiscoveryFacts()))
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

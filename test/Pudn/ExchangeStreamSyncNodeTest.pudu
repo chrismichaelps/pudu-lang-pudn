@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Test.Pudn.ExchangeStreamSyncNode — end-to-end vertical slice, multi-provider quarantine, resume, progressive streaming, and causal sync */
+module Pudn.ExchangeStreamSyncNodeTest
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Result as Result
+import Std.Test as Test
+import Pudn
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Discovery.Topology.Hierarchy as Topologies
+import Pudn.Exchange.Engine.Session {ProviderSource}
+import Pudn.Exchange.Scheduler.Workload as Workloads
+import Pudn.Exchange.Scoring.ProviderScore {ProviderMetrics}
+import Pudn.Exchange.Scoring.ProviderScore as Scoring
+import Pudn.Node.Runtime as Runtime
+import Pudn.Object.Manifest.Document as Manifests
+import Pudn.Object.PudnFile.Descriptor {PudnDescriptor}
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Storage.Cache.TenantCache as Caches
+import Pudn.Storage.Policy.CachePolicy as CachePolicies
+import Pudn.Storage.Replication.Planner as Replicator
+import Pudn.Stream.Range.SpanMap {ByteRange}
+import Pudn.Stream.Reader.ProgressiveReader as Readers
+import Pudn.Sync.Feed.EventLog as Feeds
+import Pudn.Sync.Reconcile.Diff as SyncDiff
+import Pudn.Sync.Revision.History as Revisions
+import Pudn.Transport.Gateway.Origin as Origins
+import PuduLangValidator.Validator as Validator
+
+const PUB_SEED: Str = "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
+const CONS_SEED: Str = "6162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f80"
+
+/** @Test.Pudn.VerticalSliceFacts — two-node exchange, corruption quarantine, resume, origin fallback, and progressive streaming */
+type VerticalSliceFacts = {
+  twoNodeVerifiedExchangeOk: Bool,
+  consumerPinAndReseedOk: Bool,
+  maliciousPeerRejectedAndQuarantined: Bool,
+  resumeReusesRetainedBlocks: Bool,
+  progressivePartialReadOk: Bool,
+  seekCancelsObsoletePrefetch: Bool,
+  originRangeFallbackVerified: Bool,
+  tenantCacheIsolatesAndRespectsPin: Bool,
+  replicationSpansDistinctDomains: Bool
+}
+
+/** @Test.Pudn.LivingDataFacts — signed causal feeds, idempotency, rollback rejection, gap detection, and Merkle diffing */
+type LivingDataFacts = {
+  idempotentDuplicateOk: Bool,
+  authorRollbackRejected: Bool,
+  missingParentGapDetected: Bool,
+  merkleDiffFindsOnlyMissing: Bool,
+  revisionTombstonePreservedOnCompact: Bool,
+  bloomPrefilterFindsMissing: Bool,
+  crdtLwwAndOrSetConverge: Bool
+}
+
+fn verticalSliceFacts() -> VerticalSliceFacts {
+  let Ok(pubKp) = Signer.deriveKeyPair(PUB_SEED) else {
+    return VerticalSliceFacts{twoNodeVerifiedExchangeOk: false, consumerPinAndReseedOk: false, maliciousPeerRejectedAndQuarantined: false, resumeReusesRetainedBlocks: false, progressivePartialReadOk: false, seekCancelsObsoletePrefetch: false, originRangeFallbackVerified: false, tenantCacheIsolatesAndRespectsPin: false, replicationSpansDistinctDomains: false}
+  }
+  let Ok(pubNode0) = Pudn.start(Pudn.defaultConfig("publisher-1", "tenant-prod", PUB_SEED), [], 1000) else {
+    return VerticalSliceFacts{twoNodeVerifiedExchangeOk: false, consumerPinAndReseedOk: false, maliciousPeerRejectedAndQuarantined: false, resumeReusesRetainedBlocks: false, progressivePartialReadOk: false, seekCancelsObsoletePrefetch: false, originRangeFallbackVerified: false, tenantCacheIsolatesAndRespectsPin: false, replicationSpansDistinctDomains: false}
+  }
+  let Ok(consNode0) = Pudn.start(Pudn.defaultConfig("consumer-1", "tenant-prod", CONS_SEED), [pubKp.publicKeyHex], 1000) else {
+    return VerticalSliceFacts{twoNodeVerifiedExchangeOk: false, consumerPinAndReseedOk: false, maliciousPeerRejectedAndQuarantined: false, resumeReusesRetainedBlocks: false, progressivePartialReadOk: false, seekCancelsObsoletePrefetch: false, originRangeFallbackVerified: false, tenantCacheIsolatesAndRespectsPin: false, replicationSpansDistinctDomains: false}
+  }
+  // 4 blocks x 64 bytes = 256 bytes payload
+  let payload = Bytes.fromText(
+    "BLOCK0-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      + "BLOCK1-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      + "BLOCK2-CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+      + "BLOCK3-DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+  )
+  let Ok((pubNode1, published)) = Runtime.publish(&pubNode0, Manifests.Progressive, "model.bin", Profiles.Internal, &payload, &Chunker.defaultFixed(64), ["https://origin.example/model.bin"], [], 1100) else {
+    return VerticalSliceFacts{twoNodeVerifiedExchangeOk: false, consumerPinAndReseedOk: false, maliciousPeerRejectedAndQuarantined: false, resumeReusesRetainedBlocks: false, progressivePartialReadOk: false, seekCancelsObsoletePrefetch: false, originRangeFallbackVerified: false, tenantCacheIsolatesAndRespectsPin: false, replicationSpansDistinctDomains: false}
+  }
+
+  // Construct one malicious peer (serving corrupt bytes for all 4 blocks with lowest RTT) + honest publisher peer.
+  let honestSrc = Runtime.asProviderSource(&pubNode1, Topologies.SiteCache, 10.0, 100000000.0, 1.0)
+  var badBlocks: Map[Str, Bytes] = mapOf([])
+
+  for b in published.descriptor.manifest.blocks {
+    badBlocks = badBlocks.insert(b.digestHex, Bytes.fromText("CORRUPT-DATA-SERVED-BY-MALICIOUS-PEER-00000000000000000000000000"))
+  }
+
+  let badMetrics = ProviderMetrics{peerId: "evil-peer", tier: Topologies.SameSegmentPeer, rttMs: 1.0, throughputBps: 1000000000.0, queueDepth: 0, failureRate: 0.0, corruptStrikes: 0, sourceCostTier: 0.0, authorized: true}
+  let evilSrc = ProviderSource{metrics: badMetrics, blocks: badBlocks}
+  let exOpts = Workloads.defaultOptions(Workloads.PopularStatic)
+  let Ok((consNode1, exRes1)) = Runtime.retrieve(&consNode0, &published.descriptor, &[evilSrc, honestSrc], &exOpts, 1200) else {
+    return VerticalSliceFacts{twoNodeVerifiedExchangeOk: false, consumerPinAndReseedOk: false, maliciousPeerRejectedAndQuarantined: false, resumeReusesRetainedBlocks: false, progressivePartialReadOk: false, seekCancelsObsoletePrefetch: false, originRangeFallbackVerified: false, tenantCacheIsolatesAndRespectsPin: false, replicationSpansDistinctDomains: false}
+  }
+  let pinnedOk = Result.isOk(&Runtime.pinObject(&consNode1, &published.descriptor))
+  // Second retrieve on consNode1 should resume all 4 blocks from local retained store with zero re-download!
+  let Ok((_, exRes2)) = Runtime.retrieve(&consNode1, &published.descriptor, &[], &exOpts, 1300) else {
+    return VerticalSliceFacts{twoNodeVerifiedExchangeOk: false, consumerPinAndReseedOk: false, maliciousPeerRejectedAndQuarantined: false, resumeReusesRetainedBlocks: false, progressivePartialReadOk: false, seekCancelsObsoletePrefetch: false, originRangeFallbackVerified: false, tenantCacheIsolatesAndRespectsPin: false, replicationSpansDistinctDomains: false}
+  }
+
+  // Progressive streaming on a fresh consumer node: read ONLY block 2 (bytes 128..192) before full object exists!
+  let streamOkAndSeek = checkProgressiveStream(&consNode0, &published.descriptor, &payload, &honestSrc)
+
+  // Origin HTTP fallback verification
+  let originOk = checkOriginFallback(&payload, published.descriptor.manifest.blocks[0].digestHex)
+
+  // Tenant-isolated bounded cache with pin protection
+  let b0Bytes = payload.slice(0, 64)
+  let b1Bytes = payload.slice(64, 128)
+  let b0Dig = published.descriptor.manifest.blocks[0].digestHex
+  let b1Dig = published.descriptor.manifest.blocks[1].digestHex
+  let cacheOk = checkTenantCacheIsolation(&b0Bytes, &b1Bytes, b0Dig, b1Dig)
+
+  // Failure-domain replication planner
+  let repPol = Replicator.ReplicationPolicy{desiredReplicas: 2, minDistinctDomains: 2, requiredDomainKind: CachePolicies.Site, allowedRegions: ["us-east"]}
+  let repPlan = Replicator.planPlacement(&repPol, "tenant-prod", 256, &[
+      Replicator.ReplicaTarget{peerId: "p1", tenantId: "tenant-prod", domain: CachePolicies.Site, domainId: "site-a", region: "us-east", availableBytes: 1024},
+      Replicator.ReplicaTarget{peerId: "p2", tenantId: "tenant-prod", domain: CachePolicies.Site, domainId: "site-a", region: "us-east", availableBytes: 1024},
+      Replicator.ReplicaTarget{peerId: "p3", tenantId: "tenant-prod", domain: CachePolicies.Site, domainId: "site-b", region: "us-east", availableBytes: 1024}
+    ])
+
+  VerticalSliceFacts {
+    twoNodeVerifiedExchangeOk: Bytes.encodeHex(&exRes1.assembledPayload) == Bytes.encodeHex(&payload) && exRes1.verifiedBlocks == 4,
+    consumerPinAndReseedOk: pinnedOk,
+    maliciousPeerRejectedAndQuarantined: exRes1.rejectedAttempts == 1 && Scoring.isQuarantined(&ProviderMetrics{..badMetrics, corruptStrikes: 3}) && Scoring.rankEligible(&[ProviderMetrics{..badMetrics, corruptStrikes: 3}], 64).isEmpty(),
+    resumeReusesRetainedBlocks: exRes2.resumedBlocks == 4 && exRes2.verifiedBlocks == 4,
+    progressivePartialReadOk: streamOkAndSeek[0],
+    seekCancelsObsoletePrefetch: streamOkAndSeek[1],
+    originRangeFallbackVerified: originOk,
+    tenantCacheIsolatesAndRespectsPin: cacheOk,
+    replicationSpansDistinctDomains: repPlan.distinctDomains == 2 && !repPlan.repairNeeded
+  }
+}
+
+fn verticalSliceSchema() -> Validator.Validator[VerticalSliceFacts] {
+  Rules.schema([
+      Rules.check("twoNodeVerifiedExchangeOk", |f: VerticalSliceFacts| f.twoNodeVerifiedExchangeOk, Rules.isTrue, "Slice1", "Two nodes exchange and verify signed object bit-for-bit."),
+      Rules.check("consumerPinAndReseedOk", |f: VerticalSliceFacts| f.consumerPinAndReseedOk, Rules.isTrue, "Slice1b", "Retrieved blocks synchronize cache metadata so consumer can immediately pin and re-serve."),
+      Rules.check("maliciousPeerRejectedAndQuarantined", |f: VerticalSliceFacts| f.maliciousPeerRejectedAndQuarantined, Rules.isTrue, "Slice2", "Corrupt peer is rejected, quarantined after 3 strikes, and failed over."),
+      Rules.check("resumeReusesRetainedBlocks", |f: VerticalSliceFacts| f.resumeReusesRetainedBlocks, Rules.isTrue, "Slice3", "Interrupted/repeated transfer resumes all retained verified blocks."),
+      Rules.check("progressivePartialReadOk", |f: VerticalSliceFacts| f.progressivePartialReadOk, Rules.isTrue, "Slice4", "Progressive stream reads verified partial range without downloading full object."),
+      Rules.check("seekCancelsObsoletePrefetch", |f: VerticalSliceFacts| f.seekCancelsObsoletePrefetch, Rules.isTrue, "Slice5", "Seek cancels obsolete queued prefetch blocks."),
+      Rules.check("originRangeFallbackVerified", |f: VerticalSliceFacts| f.originRangeFallbackVerified, Rules.isTrue, "Slice6", "Origin range fallback verifies every fetched block."),
+      Rules.check("tenantCacheIsolatesAndRespectsPin", |f: VerticalSliceFacts| f.tenantCacheIsolatesAndRespectsPin, Rules.isTrue, "Slice7", "TenantCache blocks cross-tenant reads and refuses evicting pinned blocks."),
+      Rules.check("replicationSpansDistinctDomains", |f: VerticalSliceFacts| f.replicationSpansDistinctDomains, Rules.isTrue, "Slice8", "Replication planner maximizes distinct failure domains.")
+    ])
+}
+
+fn livingDataFacts() -> LivingDataFacts {
+  let Ok(kp) = Signer.deriveKeyPair(PUB_SEED) else {
+    return LivingDataFacts{idempotentDuplicateOk: false, authorRollbackRejected: false, missingParentGapDetected: false, merkleDiffFindsOnlyMissing: false, revisionTombstonePreservedOnCompact: false, bloomPrefilterFindsMissing: false, crdtLwwAndOrSetConverge: false}
+  }
+  let root = Identities.createTrustRoot([kp.publicKeyHex])
+  let log0 = Feeds.createFeed("feed-releases", Feeds.Causal, Feeds.CausalMerge, 100)
+  let Ok(ev1) = Feeds.signEvent(kp.seedHex, "feed-releases", "author-1", kp.publicKeyHex, 1, 1, [], 1, &Bytes.fromText("v1"), false) else {
+    return LivingDataFacts{idempotentDuplicateOk: false, authorRollbackRejected: false, missingParentGapDetected: false, merkleDiffFindsOnlyMissing: false, revisionTombstonePreservedOnCompact: false, bloomPrefilterFindsMissing: false, crdtLwwAndOrSetConverge: false}
+  }
+  let Ok(ev2) = Feeds.signEvent(kp.seedHex, "feed-releases", "author-1", kp.publicKeyHex, 2, 2, [ev1.eventId], 1, &Bytes.fromText("v2"), false) else {
+    return LivingDataFacts{idempotentDuplicateOk: false, authorRollbackRejected: false, missingParentGapDetected: false, merkleDiffFindsOnlyMissing: false, revisionTombstonePreservedOnCompact: false, bloomPrefilterFindsMissing: false, crdtLwwAndOrSetConverge: false}
+  }
+  let Ok(ev3Gap) = Feeds.signEvent(kp.seedHex, "feed-releases", "author-1", kp.publicKeyHex, 3, 3, ["missing-parent-hash"], 1, &Bytes.fromText("v3"), false) else {
+    return LivingDataFacts{idempotentDuplicateOk: false, authorRollbackRejected: false, missingParentGapDetected: false, merkleDiffFindsOnlyMissing: false, revisionTombstonePreservedOnCompact: false, bloomPrefilterFindsMissing: false, crdtLwwAndOrSetConverge: false}
+  }
+  let Ok(evRollback) = Feeds.signEvent(kp.seedHex, "feed-releases", "author-1", kp.publicKeyHex, 1, 4, [], 1, &Bytes.fromText("v1-alt"), false) else {
+    return LivingDataFacts{idempotentDuplicateOk: false, authorRollbackRejected: false, missingParentGapDetected: false, merkleDiffFindsOnlyMissing: false, revisionTombstonePreservedOnCompact: false, bloomPrefilterFindsMissing: false, crdtLwwAndOrSetConverge: false}
+  }
+  let log1 = Result.unwrapOr(Feeds.applyEvent(&log0, &ev1, &root), log0)
+  let log1Dup = Result.unwrapOr(Feeds.applyEvent(&log1, &ev1, &root), log0)
+  let log2 = Result.unwrapOr(Feeds.applyEvent(&log1, &ev2, &root), log1)
+  let log3 = Result.unwrapOr(Feeds.applyEvent(&log2, &ev3Gap, &root), log2)
+  let delta = SyncDiff.diff(&SyncDiff.summarize(&log1), &SyncDiff.summarize(&log2))
+  let h0 = Revisions.create("doc-1")
+  let h1 = Result.unwrapOr(Revisions.append(&h0, Revisions.RevisionEntry{revisionId: "r1", objectId: "o1", parentRevisionId: None, version: 1, tombstone: false, createdAtMs: 100}), h0)
+  let h2 = Result.unwrapOr(Revisions.append(&h1, Revisions.RevisionEntry{revisionId: "r2", objectId: "o2", parentRevisionId: Some("r1"), version: 2, tombstone: true, createdAtMs: 200}), h1)
+  let hComp = Revisions.compact(&h2, 1)
+
+  let bloomMissing = Result.unwrapOr(SyncDiff.bloomPrefilterMissing(&[ev1.eventId], &[ev1.eventId, ev2.eventId], 4096), [])
+  let crdtOk = checkCrdtConvergence()
+
+  LivingDataFacts {
+    idempotentDuplicateOk: log1Dup.events.length() == 1,
+    authorRollbackRejected: Result.isErr(&Feeds.applyEvent(&log2, &evRollback, &root)),
+    missingParentGapDetected: Feeds.detectMissingParents(&log3) == ["missing-parent-hash"],
+    merkleDiffFindsOnlyMissing: !delta.inSync && delta.missingLocally == [ev2.eventId] && delta.syncLag == 1,
+    revisionTombstonePreservedOnCompact: hComp.revisions.length() == 1 && hComp.deleted,
+    bloomPrefilterFindsMissing: bloomMissing == [ev2.eventId],
+    crdtLwwAndOrSetConverge: crdtOk
+  }
+}
+
+fn checkCrdtConvergence() -> Bool {
+  let l1 = Revisions.LwwValue{key: "cfg", value: "alpha", timestampMs: 1000, authorId: "node-a"}
+  let l2 = Revisions.LwwValue{key: "cfg", value: "beta", timestampMs: 1000, authorId: "node-b"}
+  let m12 = Revisions.mergeLww(&l1, &l2)
+  let m21 = Revisions.mergeLww(&l2, &l1)
+  let base = Revisions.orAdd(&Revisions.createOrSet(), "doc-1", "a:1")
+  let repA = Revisions.orRemove(&base, "doc-1")
+  let repB = Revisions.orAdd(&base, "doc-1", "b:2")
+  let mergedAB = Revisions.orMerge(&repA, &repB)
+  let mergedBA = Revisions.orMerge(&repB, &repA)
+
+  m12.value == "beta" && m12 == m21 && Revisions.orContains(&mergedAB, "doc-1") && Revisions.orContains(&mergedBA, "doc-1")
+}
+
+fn livingDataSchema() -> Validator.Validator[LivingDataFacts] {
+  Rules.schema([
+      Rules.check("idempotentDuplicateOk", |f: LivingDataFacts| f.idempotentDuplicateOk, Rules.isTrue, "Sync1", "Duplicate eventId delivery is idempotent."),
+      Rules.check("authorRollbackRejected", |f: LivingDataFacts| f.authorRollbackRejected, Rules.isTrue, "Sync2", "Per-author sequence regression is rejected."),
+      Rules.check("missingParentGapDetected", |f: LivingDataFacts| f.missingParentGapDetected, Rules.isTrue, "Sync3", "Missing causal parent triggers gap detection."),
+      Rules.check("merkleDiffFindsOnlyMissing", |f: LivingDataFacts| f.merkleDiffFindsOnlyMissing, Rules.isTrue, "Sync4", "Merkleized summary diff transfers only missing event IDs."),
+      Rules.check("revisionTombstonePreservedOnCompact", |f: LivingDataFacts| f.revisionTombstonePreservedOnCompact, Rules.isTrue, "Sync5", "Compaction preserves revision tombstone deletion state."),
+      Rules.check("bloomPrefilterFindsMissing", |f: LivingDataFacts| f.bloomPrefilterFindsMissing, Rules.isTrue, "Sync6", "Native C11 Bloom prefilter identifies missing remote event IDs."),
+      Rules.check("crdtLwwAndOrSetConverge", |f: LivingDataFacts| f.crdtLwwAndOrSetConverge, Rules.isTrue, "Sync7", "LWW-Register and add-wins OR-Set CRDTs converge commutatively across partitions.")
+    ])
+}
+
+fn checkProgressiveStream(consNode: &Runtime.PudnNode, desc: &PudnDescriptor, payload: &Bytes, honestSrc: &ProviderSource) -> (Bool, Bool) {
+  let Ok(r0) = Runtime.openStream(consNode, desc, Readers.StreamOptions{lookaheadBlocks: 2, maxBufferBytes: 1024}, 1200) else {
+    return (false, false)
+  }
+  let Ok(rSeek) = Readers.seek(&r0, 128) else { return (false, false) }
+  let Ok((rAfter, slice)) = Readers.readRange(&rSeek, &ByteRange{offset: 128, length: 64}, &[*honestSrc]) else {
+    return (false, false)
+  }
+
+  (Bytes.encodeHex(&slice) == Bytes.encodeHex(&payload.slice(128, 192)) && rAfter.store.totalBytes == 64, !rSeek.cancelledBlocks.isEmpty())
+}
+
+fn checkOriginFallback(payload: &Bytes, expectedDigest: Str) -> Bool {
+  let Ok(b0) = Origins.fetchVerifiedRange(payload, 0, 64, expectedDigest) else { return false }
+
+  Bytes.length(&b0) == 64 && Result.isOk(&Origins.buildRangeHeader(0, 64))
+}
+
+fn checkTenantCacheIsolation(b0Bytes: &Bytes, b1Bytes: &Bytes, b0Dig: Str, b1Dig: Str) -> Bool {
+  let Ok(c0) = Caches.create(64, CachePolicies.Lru) else { return false }
+  let Ok(c1) = Caches.put(&c0, "tenant-a", b0Dig, b0Bytes, 100, None, true) else { return false }
+
+  Result.isErr(&Caches.get(&c1, "tenant-b", b0Dig, 200)) && Result.isErr(&Caches.put(&c1, "tenant-a", b1Dig, b1Bytes, 200, None, false))
+}
+
+fn main() -> Int {
+  let checks = Test.suite("ExchangeStreamSyncNode", &[
+      Test.that("full vertical slice: two-node exchange, quarantine, resume, streaming, origin fallback, cache, and replication hold", Rules.holds(&verticalSliceSchema(), verticalSliceFacts())),
+      Test.that("living data: causal feeds, rollback defense, gap repair, Merkle diff, and tombstones hold", Rules.holds(&livingDataSchema(), livingDataFacts()))
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

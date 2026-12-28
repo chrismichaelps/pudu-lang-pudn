@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Test.Pudn.CoreAndNative — verifies Layer 0 Core factories, generic fluent validation root, C11 native accelerator, erasure coding, and telemetry */
+module Pudn.CoreAndNativeTest
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Math.Float as F
+import Std.Result as Result
+import Std.Test as Test
+import Pudn
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Block.Merkle.Tree as Tree
+import Pudn.Coding.Compression.Codec as Codec
+import Pudn.Coding.Erasure.Parity as Parity
+import Pudn.Core.Constants.Codes as Codes
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Provider {HasValidator}
+import Pudn.Core.Validation.Provider as Provider
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Native.Bridge.Accel as Accel
+import Pudn.Native.Constants.Abi as Abi
+import Pudn.Observability.Metrics.Registry as Metrics
+import Pudn.Observability.Trace.Span as Spans
+import PuduLangValidator.Validator as Validator
+
+/** @Test.Pudn.SampleConfig — nominal type demonstrating generic HasValidator trait root */
+type SampleConfig = { name: Str, count: Int }
+
+impl HasValidator for SampleConfig {
+  fn validator(self: &Self) -> Validator.Validator[SampleConfig] {
+    Rules.schema([
+        Rules.check("name", |c: SampleConfig| c.name, Predicates.isNonEmptyText, "TEST001", "name required."),
+        Rules.check("count", |c: SampleConfig| c.count, Predicates.isPositive, "TEST002", "count positive.")
+      ])
+  }
+}
+
+/** @Test.Pudn.CoreFacts — core error, profile, validation, and observability facts */
+type CoreFacts = {
+  errorCode: Str,
+  retryableTransport: Bool,
+  retryableIntegrity: Bool,
+  hybridRequiresAuth: Bool,
+  enterpriseFailClosed: Bool,
+  blake3Unavailable: Bool,
+  genericValidOk: Bool,
+  genericInvalidCount: Int,
+  originSavedRatio: Float64,
+  peerContribRatio: Float64,
+  cacheHitByteRatio: Float64,
+  netSavingsPositive: Bool,
+  spanDurationMs: Int
+}
+
+/** @Test.Pudn.NativeFacts — C11 native accelerator ABI, SHA-256 parity, FastCDC, XOR parity, and GF(2^8) facts */
+type NativeFacts = {
+  accelAvailable: Bool,
+  abiVersion: Int,
+  sha256MatchesBuiltIn: Bool,
+  fastCdcCutInBounds: Bool,
+  parityRecoversMissing: Bool,
+  gf256RoundTrip: Bool,
+  gf256InverseOk: Bool,
+  merkleBatchMatchesTree: Bool,
+  ctEqualWorks: Bool,
+  bloomFilterWorks: Bool,
+  hwProbeValid: Bool,
+  edgeTierStrictBounds: Bool,
+  custodyBitmapWorks: Bool,
+  rsDualErasureRecoveryOk: Bool,
+  lzCompressionAndBombGuardOk: Bool,
+  aeadAndHkdfNativeOk: Bool,
+  geoHaversineAndPrivacyOk: Bool
+}
+
+fn coreFacts() -> CoreFacts {
+  let err = Error.raise(Error.IntegrityFailure, "digest mismatch")
+  let tErr = Error.raise(Error.TransportFailure, "reset")
+  let validCfg = SampleConfig{name: "alpha", count: 4}
+  let badCfg = SampleConfig{name: "   ", count: 0}
+  let m0 = Metrics.create()
+  let m1 = Metrics.recordTransfer(&m0, 800, 200, 1000)
+  let m2 = Metrics.recordCacheAccess(&m1, true, 750)
+  let m3 = Metrics.recordCacheAccess(&m2, false, 250)
+  let econ = Metrics.economics(&m3, 10737418240, 0.05, 0.10)
+  let s0 = Spans.start("tr-1", "sp-1", None, Spans.BlockVerify, 1000)
+  let s1 = Spans.finish(&s0, 1012, true, "verified")
+
+  CoreFacts {
+    errorCode: Error.code(&err),
+    retryableTransport: Error.isRetryable(&tErr),
+    retryableIntegrity: Error.isRetryable(&err),
+    hybridRequiresAuth: Profiles.profileSpec(Profiles.ManagedHybrid).requiresTenantAuth,
+    enterpriseFailClosed: Profiles.profileSpec(Profiles.PrivateEnterprise).failClosedOnOutage,
+    blake3Unavailable: !Profiles.hashSpec(Profiles.Blake3).available,
+    genericValidOk: Provider.isValid(&validCfg),
+    genericInvalidCount: Provider.failures(&badCfg).length(),
+    originSavedRatio: Metrics.originBytesSavedRatio(1000, 200),
+    peerContribRatio: Metrics.peerContributionRatio(&m3),
+    cacheHitByteRatio: Metrics.cacheHitRatio(&m3, Metrics.ByteWeighted),
+    netSavingsPositive: econ.netSavings > 0.0,
+    spanDurationMs: s1.durationMs
+  }
+}
+
+fn coreSchema() -> Validator.Validator[CoreFacts] {
+  Rules.schema([
+      Rules.check("errorCode", |f: CoreFacts| f.errorCode, |v: Str| v == Codes.ERR_INTEGRITY_FAILURE, "CoreErrCode", "IntegrityFailure resolves to PUDN0201."),
+      Rules.check("retryableTransport", |f: CoreFacts| f.retryableTransport, Rules.isTrue, "CoreRetry1", "TransportFailure is retryable."),
+      Rules.check("retryableIntegrity", |f: CoreFacts| f.retryableIntegrity, Rules.isFalse, "CoreRetry2", "IntegrityFailure is not retryable."),
+      Rules.check("hybridRequiresAuth", |f: CoreFacts| f.hybridRequiresAuth, Rules.isTrue, "CoreProfile1", "ManagedHybrid requires tenant auth."),
+      Rules.check("enterpriseFailClosed", |f: CoreFacts| f.enterpriseFailClosed, Rules.isTrue, "CoreProfile2", "PrivateEnterprise fails closed on outage."),
+      Rules.check("blake3Unavailable", |f: CoreFacts| f.blake3Unavailable, Rules.isTrue, "CoreHash", "Algorithm agility marks unimplemented Blake3 unavailable."),
+      Rules.check("genericValidOk", |f: CoreFacts| f.genericValidOk, Rules.isTrue, "CoreVal1", "Generic HasValidator accepts valid config."),
+      Rules.check("genericInvalidCount", |f: CoreFacts| f.genericInvalidCount, |n: Int| n == 2, "CoreVal2", "Generic HasValidator collects all broken rules."),
+      Rules.check("originSavedRatio", |f: CoreFacts| f.originSavedRatio, |v: Float64| F.abs(v - 0.8) < 1e-9, "CoreEcon1", "Origin bytes saved ratio equals 0.8."),
+      Rules.check("peerContribRatio", |f: CoreFacts| f.peerContribRatio, |v: Float64| F.abs(v - 0.8) < 1e-9, "CoreEcon2", "Peer contribution ratio equals 0.8."),
+      Rules.check("cacheHitByteRatio", |f: CoreFacts| f.cacheHitByteRatio, |v: Float64| F.abs(v - 0.75) < 1e-9, "CoreCache", "Byte-weighted cache hit ratio equals 0.75."),
+      Rules.check("netSavingsPositive", |f: CoreFacts| f.netSavingsPositive, Rules.isTrue, "CoreEcon3", "Net savings positive when avoided origin cost exceeds operating cost."),
+      Rules.check("spanDurationMs", |f: CoreFacts| f.spanDurationMs, |v: Int| v == 12, "CoreSpan", "Trace span records exact elapsed milliseconds.")
+    ])
+}
+
+fn nativeFacts() -> NativeFacts {
+  let info = Pudn.accelInfo()
+  let sample = Bytes.fromText("PUDN C11 native accelerator FIPS 180-4 SHA-256 and FastCDC test vector payload!")
+  let nativeSha = Bytes.encodeHex(&Accel.sha256Bytes(&sample))
+  let builtinSha = Bytes.encodeHex(&sha256Of(sample))
+  var bigText = ""
+
+  for _ in 0..40 { bigText = bigText + "0123456789abcdef-PUDN-FASTCDC-PAYLOAD-BLOCK-" }
+
+  let bigBytes = Bytes.fromText(bigText)
+  let cut = Accel.fastCdcCut(&bigBytes, 0, 128, 256, 512)
+  let b0 = Bytes.fromText("BLOCK-00-DATA-16")
+  let b1 = Bytes.fromText("BLOCK-01-DATA-16")
+  let b2 = Bytes.fromText("BLOCK-02-DATA-16")
+  let recoveredOk = checkParityRecovery(&b0, &b1, &b2)
+  let gfOk = checkGf256RoundTrip()
+  let inv7 = Accel.gf256Inv(7)
+  let gfInvOk = checkGf256Inverse(inv7)
+  let digests = [Chunker.digestBlock(&b0), Chunker.digestBlock(&b1), Chunker.digestBlock(&b2)]
+  let merkleBatchOk = match Accel.merkleRootBatch(&digests) {
+    case Ok(rootHex) => rootHex == Tree.buildRoot(&digests)
+    case Err(_) => false
+  }
+  let ctOk = Accel.constantTimeEqual(&b0, &b0) && !Accel.constantTimeEqual(&b0, &b1)
+  let bloomOk = checkBloomFilter(&b0, &b1, &b2)
+  let hw = Accel.hostHardware()
+  let edgeSpec = Accel.hardwareTierSpec(Accel.ConstrainedEdge)
+  let custodyOk = checkCustodyBitmap()
+  let rsOk = checkReedSolomonDualLoss()
+  let lzOk = checkLzCompressionAndBombGuard()
+  let aeadOk = checkNativeAeadAndHkdf()
+  let geoOk = checkNativeGeoHaversine()
+
+  NativeFacts {
+    accelAvailable: info.available,
+    abiVersion: info.abiVersion,
+    sha256MatchesBuiltIn: nativeSha == builtinSha,
+    fastCdcCutInBounds: cut >= 128 && cut <= 512,
+    parityRecoversMissing: recoveredOk,
+    gf256RoundTrip: gfOk,
+    gf256InverseOk: gfInvOk,
+    merkleBatchMatchesTree: merkleBatchOk,
+    ctEqualWorks: ctOk,
+    bloomFilterWorks: bloomOk,
+    hwProbeValid: hw.cpuCores >= 1 && hw.ramBytes > 0,
+    edgeTierStrictBounds: edgeSpec.maxConcurrentRequests == 2 && edgeSpec.lookaheadBlocks == 1 && edgeSpec.maxBufferBytes == 262144,
+    custodyBitmapWorks: custodyOk,
+    rsDualErasureRecoveryOk: rsOk,
+    lzCompressionAndBombGuardOk: lzOk,
+    aeadAndHkdfNativeOk: aeadOk,
+    geoHaversineAndPrivacyOk: geoOk
+  }
+}
+
+fn checkReedSolomonDualLoss() -> Bool {
+  let d0 = Bytes.fromText("SHARD-00-DEEP-SPACE-TELEMETRY-32")
+  let d1 = Bytes.fromText("SHARD-01-DEEP-SPACE-TELEMETRY-32")
+  let d2 = Bytes.fromText("SHARD-02-DEEP-SPACE-TELEMETRY-32")
+  let d3 = Bytes.fromText("SHARD-03-DEEP-SPACE-TELEMETRY-32")
+  let data = [d0, d1, d2, d3]
+  let digests = [Chunker.digestBlock(&d0), Chunker.digestBlock(&d1), Chunker.digestBlock(&d2), Chunker.digestBlock(&d3)]
+  let Ok(parity) = Parity.encodeReedSolomon(&data, 2) else { return false }
+  let Ok(rec) = Parity.recoverReedSolomon(&[d0, d2, parity[0], parity[1]], &[0, 2, 4, 5], &digests, 2) else { return false }
+
+  Bytes.encodeHex(&rec[1]) == Bytes.encodeHex(&d1) && Bytes.encodeHex(&rec[3]) == Bytes.encodeHex(&d3)
+}
+
+fn checkLzCompressionAndBombGuard() -> Bool {
+  var txt = ""
+
+  for _ in 0..32 { txt = txt + "PUDN-TELEMETRY-PACKET-0123456789-" }
+
+  let raw = Bytes.fromText(txt)
+  let Ok(comp) = Codec.compressBlock(Codec.AutoAdaptive, &raw) else { return false }
+  let Ok(dec) = Codec.decompressBlock(&comp, Bytes.length(&raw)) else { return false }
+  let bombRejected = Result.isErr(&Codec.decompressBlock(&comp, 64))
+
+  comp.compressed && Bytes.length(&comp.payload) < Bytes.length(&raw) && Bytes.encodeHex(&dec) == Bytes.encodeHex(&raw) && bombRejected
+}
+
+fn checkNativeAeadAndHkdf() -> Bool {
+  let ikm = Bytes.fromText("pudn-master-key-material-32bytes")
+  let salt = Bytes.fromText("pudn-salt")
+  let info = Bytes.fromText("tenant-a|object-1|epoch-1")
+  let Ok(derivedKey) = Accel.hkdfSha256(&ikm, &salt, &info, 32) else { return false }
+  let nonce = Bytes.fromText("0123456789ab")
+  let aad = Bytes.fromText("pudn-header-aad")
+  let plain = Bytes.fromText("Confidential planetary telemetry payload")
+  let Ok(sealed) = Accel.aeadSeal(&derivedKey, &nonce, &aad, &plain) else { return false }
+  let Ok(opened) = Accel.aeadOpen(&derivedKey, &nonce, &aad, &sealed) else { return false }
+  let wrongAad = Bytes.fromText("tampered-aad")
+
+  Bytes.encodeHex(&opened) == Bytes.encodeHex(&plain) && Result.isErr(&Accel.aeadOpen(&derivedKey, &nonce, &wrongAad, &sealed))
+}
+
+fn checkNativeGeoHaversine() -> Bool {
+  let Ok(distM) = Accel.geoDistanceMeters(40712800, -74006000, 51507400, -127800) else { return false }
+  let Ok(q) = Accel.geoQuantizeE6(40712800, 1000000) else { return false }
+
+  distM > 5550000 && distM < 5600000 && q == 40500000
+}
+
+fn checkCustodyBitmap() -> Bool {
+  let Ok(_) = Accel.custodyInit(1024) else { return false }
+  let Ok(_) = Accel.custodyAckRange(10, 50) else { return false }
+  let Ok(_) = Accel.custodyAckRange(500, 100) else { return false }
+
+  Accel.custodyIsAcked(10) && !Accel.custodyIsAcked(9) && Accel.custodyAckedCount() == 150
+}
+
+fn checkGf256Inverse(inv7: Int) -> Bool {
+  let zero = Bytes.fromArray(&[0u8])
+  let one = Bytes.fromArray(&[1u8])
+  let Ok(step1) = Accel.gf256MulAdd(&zero, &one, 7) else { return false }
+  let Ok(step2) = Accel.gf256MulAdd(&zero, &step1, inv7) else { return false }
+
+  Bytes.encodeHex(&step2) == Bytes.encodeHex(&one)
+}
+
+fn checkBloomFilter(b0: &Bytes, b1: &Bytes, b2: &Bytes) -> Bool {
+  let Ok(_) = Accel.bloomInit(4096) else { return false }
+  let Ok(_) = Accel.bloomInsert(b0) else { return false }
+  let Ok(_) = Accel.bloomInsert(b1) else { return false }
+
+  Accel.bloomContains(b0) && Accel.bloomContains(b1) && !Accel.bloomContains(b2)
+}
+
+fn checkParityRecovery(b0: &Bytes, b1: &Bytes, b2: &Bytes) -> Bool {
+  let Ok(pBlk) = Parity.encodeParity(&[*b0, *b1, *b2]) else { return false }
+  let Ok(rec) = Parity.recoverBlock(&[*b0, *b2], &pBlk, Chunker.digestBlock(b1)) else { return false }
+
+  Bytes.encodeHex(&rec) == Bytes.encodeHex(b1)
+}
+
+fn checkGf256RoundTrip() -> Bool {
+  let zeros = Bytes.fromArray(&[0u8, 0u8, 0u8, 0u8])
+  let vec = Bytes.fromArray(&[10u8, 20u8, 30u8, 40u8])
+  let Ok(step1) = Accel.gf256MulAdd(&zeros, &vec, 7) else { return false }
+  let Ok(step2) = Accel.gf256MulAdd(&step1, &vec, 7) else { return false }
+
+  Bytes.encodeHex(&step2) == Bytes.encodeHex(&zeros)
+}
+
+fn nativeSchema() -> Validator.Validator[NativeFacts] {
+  Rules.schema([
+      Rules.check("accelAvailable", |f: NativeFacts| f.accelAvailable, Rules.isTrue, "NatAvail", "Compiled C11 libpudn_accel.dylib is loaded."),
+      Rules.check("abiVersion", |f: NativeFacts| f.abiVersion, |v: Int| v == Abi.EXPECTED_ABI_VERSION, "NatAbi", "C11 ABI version matches EXPECTED_ABI_VERSION."),
+      Rules.check("sha256MatchesBuiltIn", |f: NativeFacts| f.sha256MatchesBuiltIn, Rules.isTrue, "NatSha", "C11 FIPS 180-4 SHA-256 matches built-in sha256Of bit-for-bit."),
+      Rules.check("fastCdcCutInBounds", |f: NativeFacts| f.fastCdcCutInBounds, Rules.isTrue, "NatCdc", "C11 FastCDC cut point lies within [minSize, maxSize]."),
+      Rules.check("parityRecoversMissing", |f: NativeFacts| f.parityRecoversMissing, Rules.isTrue, "NatXor", "C11 64-bit XOR parity recovers a missing block and verifies its digest."),
+      Rules.check("gf256RoundTrip", |f: NativeFacts| f.gf256RoundTrip, Rules.isTrue, "NatGf", "C11 GF(2^8) linear multiply-add is self-inverting under XOR."),
+      Rules.check("gf256InverseOk", |f: NativeFacts| f.gf256InverseOk, Rules.isTrue, "NatGfInv", "C11 GF(2^8) multiplicative inverse satisfies a * inv(a) == 1."),
+      Rules.check("merkleBatchMatchesTree", |f: NativeFacts| f.merkleBatchMatchesTree, Rules.isTrue, "NatMerkle", "C11 single-call Merkle batch root matches ADR-0001 odd-node Tree.buildRoot."),
+      Rules.check("ctEqualWorks", |f: NativeFacts| f.ctEqualWorks, Rules.isTrue, "NatCtEq", "C11 constant-time equality distinguishes equal and unequal buffers."),
+      Rules.check("bloomFilterWorks", |f: NativeFacts| f.bloomFilterWorks, Rules.isTrue, "NatBloom", "C11 Bloom set-reconciliation filter detects inserted and absent keys."),
+      Rules.check("hwProbeValid", |f: NativeFacts| f.hwProbeValid, Rules.isTrue, "NatHw", "C11 hardware probe reports valid CPU core count and physical RAM."),
+      Rules.check("edgeTierStrictBounds", |f: NativeFacts| f.edgeTierStrictBounds, Rules.isTrue, "NatEdge", "ConstrainedEdge tier enforces strict low-RAM backpressure bounds."),
+      Rules.check("custodyBitmapWorks", |f: NativeFacts| f.custodyBitmapWorks, Rules.isTrue, "NatCust", "C11 compressed custody bitmap tracks range ACKs with hardware popcount."),
+      Rules.check("rsDualErasureRecoveryOk", |f: NativeFacts| f.rsDualErasureRecoveryOk, Rules.isTrue, "NatRs", "C11 Cauchy Reed-Solomon (4,2) recovers two simultaneously lost blocks and verifies Merkle digests."),
+      Rules.check("lzCompressionAndBombGuardOk", |f: NativeFacts| f.lzCompressionAndBombGuardOk, Rules.isTrue, "NatLz", "C11 adaptive LZ77 compresses low-entropy blocks and rejects decompression bombs."),
+      Rules.check("aeadAndHkdfNativeOk", |f: NativeFacts| f.aeadAndHkdfNativeOk, Rules.isTrue, "NatAead", "C11 HKDF-SHA256 and RFC 8439 ChaCha20-Poly1305 AEAD seal, open, and reject AAD tampering."),
+      Rules.check("geoHaversineAndPrivacyOk", |f: NativeFacts| f.geoHaversineAndPrivacyOk, Rules.isTrue, "NatGeo", "C11 WGS-84 Haversine distance and privacy grid quantization succeed.")
+    ])
+}
+
+fn main() -> Int {
+  let checks = Test.suite("CoreAndNative", &[
+      Test.that("core factories, generic HasValidator root, and telemetry economics hold", Rules.holds(&coreSchema(), coreFacts())),
+      Test.that("C11 native accelerator passes ABI, SHA-256, FastCDC, XOR parity, GF(2^8), Merkle, custody, and hardware probe", Rules.holds(&nativeSchema(), nativeFacts()))
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

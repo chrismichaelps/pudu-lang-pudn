@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Test.Pudn.BlockObjectPudnFile — verifies BlockState, FastCDC, odd-node-promoting Merkle trees, domain IDs, and file.pudn descriptors */
+module Pudn.BlockObjectPudnFileTest
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Result as Result
+import Std.Test as Test
+import Pudn
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Block.Merkle.Tree as Tree
+import Pudn.Block.State.Lifecycle as Lifecycle
+import Pudn.Block.Verify.Verifier as Verifier
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Object.Id.Identifier as Ids
+import Pudn.Object.Manifest.Document as Manifests
+import Pudn.Object.PudnFile.Descriptor as Descriptors
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import PuduLangValidator.Validator as Validator
+
+const TEST_SEED_HEX: Str = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+const TEST_PUDN_PATH: Str = "/tmp/pudn_conformance_test.pudn"
+const TEST_BAD_PATH: Str = "/tmp/pudn_conformance_test.txt"
+
+/** @Test.Pudn.MerkleBlockFacts — block state machine, chunking, and odd-node-promoting Merkle conformance */
+type MerkleBlockFacts = {
+  legalChainOk: Bool,
+  bypassVerifyRefused: Bool,
+  emptyRootDeterministic: Bool,
+  singleLeafDistinctFromRaw: Bool,
+  oddTreeProofsAllValid: Bool,
+  oddPromotionDiffersFromDup: Bool,
+  tamperedBlockRejected: Bool,
+  domainIdsDistinct: Bool
+}
+
+/** @Test.Pudn.PudnFileFacts — canonical manifest signing, file.pudn disk round-trip, tamper rejection, and pudn:// links */
+type PudnFileFacts = {
+  writeReadRoundTripOk: Bool,
+  badExtensionRefused: Bool,
+  tamperedObjectIdRefused: Bool,
+  untrustedPublisherRefused: Bool,
+  shareLinkRoundTripOk: Bool
+}
+
+fn checkLegalLifecycleChain() -> Bool {
+  let Ok(s1) = Lifecycle.transition(Lifecycle.Unknown, Lifecycle.Requested) else { return false }
+  let Ok(s2) = Lifecycle.transition(s1, Lifecycle.Received) else { return false }
+  let Ok(s3) = Lifecycle.transition(s2, Lifecycle.Verified) else { return false }
+
+  Result.isOk(&Lifecycle.transition(s3, Lifecycle.Persisted))
+}
+
+fn merkleBlockFacts() -> MerkleBlockFacts {
+  let legalOk = checkLegalLifecycleChain()
+  let bypassRefused = Result.isErr(&Lifecycle.transition(Lifecycle.Received, Lifecycle.Persisted))
+  let d0 = Chunker.digestBlock(&Bytes.fromText("leaf-zero"))
+  let d1 = Chunker.digestBlock(&Bytes.fromText("leaf-one"))
+  let d2 = Chunker.digestBlock(&Bytes.fromText("leaf-two"))
+  let oddDigests = [d0, d1, d2]
+  let oddRoot = Tree.buildRoot(&oddDigests)
+  let dupRoot = Tree.hashNode(Tree.hashNode(Tree.hashLeaf(d0), Tree.hashLeaf(d1)), Tree.hashNode(Tree.hashLeaf(d2), Tree.hashLeaf(d2)))
+  var allProofsValid = true
+
+  for idx in 0..3 {
+    let ok = match Tree.generateProof(&oddDigests, idx) {
+      case Ok(proof) => Tree.verifyProof(oddRoot, oddDigests[idx], &proof)
+      case Err(_) => false
+    }
+
+    if !ok { allProofsValid = false }
+  }
+
+  let tamperedRejected = Result.isErr(&Verifier.verifyBlock(d0, &Bytes.fromText("leaf-zero-corrupt")))
+  let samePayload = Bytes.fromText("identical-bytes")
+  let objId = Result.unwrapOr(Ids.derive(Ids.ObjectId, Profiles.Sha256, &samePayload), Ids.TypedId{kind: Ids.ObjectId, version: 1, algorithm: Profiles.Sha256, digestHex: ""})
+  let manId = Result.unwrapOr(Ids.derive(Ids.ManifestId, Profiles.Sha256, &samePayload), Ids.TypedId{kind: Ids.ManifestId, version: 1, algorithm: Profiles.Sha256, digestHex: ""})
+
+  MerkleBlockFacts {
+    legalChainOk: legalOk,
+    bypassVerifyRefused: bypassRefused,
+    emptyRootDeterministic: Tree.buildRoot(&[]) == Tree.emptyRoot(),
+    singleLeafDistinctFromRaw: Tree.buildRoot(&[d0]) == Tree.hashLeaf(d0) && Tree.buildRoot(&[d0]) != d0,
+    oddTreeProofsAllValid: allProofsValid,
+    oddPromotionDiffersFromDup: oddRoot != dupRoot,
+    tamperedBlockRejected: tamperedRejected,
+    domainIdsDistinct: objId.digestHex != manId.digestHex
+  }
+}
+
+fn merkleBlockSchema() -> Validator.Validator[MerkleBlockFacts] {
+  Rules.schema([
+      Rules.check("legalChainOk", |f: MerkleBlockFacts| f.legalChainOk, Rules.isTrue, "BlkState1", "Unknown->Requested->Received->Verified->Persisted succeeds."),
+      Rules.check("bypassVerifyRefused", |f: MerkleBlockFacts| f.bypassVerifyRefused, Rules.isTrue, "BlkState2", "Received->Persisted bypassing Verified is refused."),
+      Rules.check("emptyRootDeterministic", |f: MerkleBlockFacts| f.emptyRootDeterministic, Rules.isTrue, "MerkleEmpty", "Empty block list yields deterministic emptyRoot."),
+      Rules.check("singleLeafDistinctFromRaw", |f: MerkleBlockFacts| f.singleLeafDistinctFromRaw, Rules.isTrue, "MerkleSingle", "Single-block root is domain-separated leaf hash."),
+      Rules.check("oddTreeProofsAllValid", |f: MerkleBlockFacts| f.oddTreeProofsAllValid, Rules.isTrue, "MerkleOdd", "Every leaf proof in an odd-sized 3-block tree verifies."),
+      Rules.check("oddPromotionDiffersFromDup", |f: MerkleBlockFacts| f.oddPromotionDiffersFromDup, Rules.isTrue, "MerklePromo", "Odd-node promotion eliminates naive odd-leaf duplication malleability."),
+      Rules.check("tamperedBlockRejected", |f: MerkleBlockFacts| f.tamperedBlockRejected, Rules.isTrue, "BlkTamper", "Corrupted payload fails block verification."),
+      Rules.check("domainIdsDistinct", |f: MerkleBlockFacts| f.domainIdsDistinct, Rules.isTrue, "IdDomain", "ObjectId and ManifestId are domain-separated for identical bytes.")
+    ])
+}
+
+fn pudnFileFacts() -> PudnFileFacts {
+  let Ok(kp) = Signer.deriveKeyPair(TEST_SEED_HEX) else {
+    return PudnFileFacts{writeReadRoundTripOk: false, badExtensionRefused: false, tamperedObjectIdRefused: false, untrustedPublisherRefused: false, shareLinkRoundTripOk: false}
+  }
+  let root = Identities.createTrustRoot([kp.publicKeyHex])
+  let emptyRoot = Identities.createTrustRoot([])
+  let payload = Bytes.fromText("PUDN canonical file.pudn artifact payload across multiple chunks for verification and distribution!")
+  let Ok(slices) = Chunker.chunkBytes(&payload, &Chunker.defaultFixed(64)) else {
+    return PudnFileFacts{writeReadRoundTripOk: false, badExtensionRefused: false, tamperedObjectIdRefused: false, untrustedPublisherRefused: false, shareLinkRoundTripOk: false}
+  }
+  let Ok(unsigned) = Manifests.buildFromSlices(Manifests.Immutable, "release.tar", "tenant-a", Profiles.Internal, Chunker.FixedSize, &slices, [], [], 1, None, 1000, None) else {
+    return PudnFileFacts{writeReadRoundTripOk: false, badExtensionRefused: false, tamperedObjectIdRefused: false, untrustedPublisherRefused: false, shareLinkRoundTripOk: false}
+  }
+  let Ok(signed) = Manifests.sign(kp.seedHex, kp.publicKeyHex, &unsigned) else {
+    return PudnFileFacts{writeReadRoundTripOk: false, badExtensionRefused: false, tamperedObjectIdRefused: false, untrustedPublisherRefused: false, shareLinkRoundTripOk: false}
+  }
+  let Ok(desc) = Descriptors.create(&signed, ["https://origin.example/release.tar"], ["rendezvous.example:4433"], 1000) else {
+    return PudnFileFacts{writeReadRoundTripOk: false, badExtensionRefused: false, tamperedObjectIdRefused: false, untrustedPublisherRefused: false, shareLinkRoundTripOk: false}
+  }
+  let writeOk = Result.isOk(&Pudn.writePudnFile(TEST_PUDN_PATH, &desc))
+  let readOk = match Pudn.readPudnFile(TEST_PUDN_PATH, &root, 2000) {
+    case Ok(loaded) => loaded.objectId == desc.objectId && loaded.manifest.merkleRoot == desc.manifest.merkleRoot
+    case Err(_) => false
+  }
+  let badExtRefused = Result.isErr(&Pudn.writePudnFile(TEST_BAD_PATH, &desc))
+  let tampered = Descriptors.PudnDescriptor{..desc, objectId: "pudn:obj:v1:sha256-v1:0000"}
+  let tamperedRefused = Result.isErr(&Descriptors.verifyDescriptor(&tampered, &root, 2000))
+  let untrustedRefused = Result.isErr(&Descriptors.verifyDescriptor(&desc, &emptyRoot, 2000))
+  let uri = Pudn.shareLink(&desc)
+  let linkOk = match Pudn.parseShareLink(uri) {
+    case Ok(parsed) => parsed.objectId == desc.objectId && parsed.merkleRoot == desc.manifest.merkleRoot
+    case Err(_) => false
+  }
+
+  PudnFileFacts {
+    writeReadRoundTripOk: writeOk && readOk,
+    badExtensionRefused: badExtRefused,
+    tamperedObjectIdRefused: tamperedRefused,
+    untrustedPublisherRefused: untrustedRefused,
+    shareLinkRoundTripOk: linkOk
+  }
+}
+
+fn pudnFileSchema() -> Validator.Validator[PudnFileFacts] {
+  Rules.schema([
+      Rules.check("writeReadRoundTripOk", |f: PudnFileFacts| f.writeReadRoundTripOk, Rules.isTrue, "PudnFile1", "file.pudn writes, reads, and verifies publisher signature."),
+      Rules.check("badExtensionRefused", |f: PudnFileFacts| f.badExtensionRefused, Rules.isTrue, "PudnFile2", "Non-.pudn filename is refused."),
+      Rules.check("tamperedObjectIdRefused", |f: PudnFileFacts| f.tamperedObjectIdRefused, Rules.isTrue, "PudnFile3", "Tampered objectId inside .pudn descriptor is rejected."),
+      Rules.check("untrustedPublisherRefused", |f: PudnFileFacts| f.untrustedPublisherRefused, Rules.isTrue, "PudnFile4", "Untrusted publisher signature is rejected."),
+      Rules.check("shareLinkRoundTripOk", |f: PudnFileFacts| f.shareLinkRoundTripOk, Rules.isTrue, "PudnLink", "pudn:// share link preserves objectId and Merkle root.")
+    ])
+}
+
+fn main() -> Int {
+  let checks = Test.suite("BlockObjectPudnFile", &[
+      Test.that("block lifecycle, odd-node Merkle proofs, and domain IDs hold", Rules.holds(&merkleBlockSchema(), merkleBlockFacts())),
+      Test.that("file.pudn descriptors and pudn:// links enforce integrity and authenticity", Rules.holds(&pudnFileSchema(), pudnFileFacts()))
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}
