@@ -10,6 +10,7 @@
 #endif
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,6 +31,7 @@ typedef struct {
 } signal_slot;
 
 static signal_slot g_signal_queue[SIGNAL_QUEUE_CAP];
+static pthread_mutex_t g_signal_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /*
  * NAME
@@ -219,14 +221,17 @@ int32_t pudn_signal_enqueue(const char *to_peer, const char *payload_json) {
   if (to_peer == NULL || payload_json == NULL || to_peer[0] == '\0') {
     return PUDN_PLAYER_ERR_ARG;
   }
+  pthread_mutex_lock(&g_signal_lock);
   for (uint32_t i = 0; i < SIGNAL_QUEUE_CAP; ++i) {
     if (!g_signal_queue[i].occupied) {
       g_signal_queue[i].occupied = 1;
       snprintf(g_signal_queue[i].to_peer, sizeof(g_signal_queue[i].to_peer), "%s", to_peer);
       snprintf(g_signal_queue[i].payload, sizeof(g_signal_queue[i].payload), "%s", payload_json);
+      pthread_mutex_unlock(&g_signal_lock);
       return PUDN_PLAYER_OK;
     }
   }
+  pthread_mutex_unlock(&g_signal_lock);
   return PUDN_PLAYER_ERR_OOM;
 }
 
@@ -252,6 +257,7 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
   size_t w = 0u;
   out_json[w++] = '[';
   int first = 1;
+  pthread_mutex_lock(&g_signal_lock);
   for (uint32_t i = 0; i < SIGNAL_QUEUE_CAP; ++i) {
     if (!g_signal_queue[i].occupied) {
       continue;
@@ -272,6 +278,7 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
     first = 0;
     g_signal_queue[i].occupied = 0;
   }
+  pthread_mutex_unlock(&g_signal_lock);
   out_json[w++] = ']';
   out_json[w] = '\0';
   return PUDN_PLAYER_OK;

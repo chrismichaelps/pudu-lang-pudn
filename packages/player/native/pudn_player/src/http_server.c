@@ -73,7 +73,7 @@ static const char *PUDN_PLAYER_INDEX_HTML =
   "document.getElementById('copyUrl').onclick=()=>navigator.clipboard.writeText(location.origin+streamPath);"
   "if(!mounted){mounted=true;const st=document.getElementById('stage');st.innerHTML='';"
   "const fn=s.browserPlayable?RENDERERS[s.kindName]:null;"
-  "if(fn){fn(st,streamPath,s);}else{st.innerHTML='<div style=\"padding:1.5rem;text-align:center\">Container <b>'+s.container+'</b> streams over HTTP 206. Open <code>'+location.origin+streamPath+'</code> in an external player or download below.</div>';}}"
+  "if(fn){fn(st,streamPath,s);}else{const box=document.createElement('div');box.style.padding='1.5rem';box.style.textAlign='center';box.textContent='Container '+s.container+' streams over HTTP 206: '+location.origin+streamPath;st.appendChild(box);}}"
   "document.getElementById('stats').textContent=s.verifiedBlocks+'/'+s.blockCount+' blocks · '+s.bytesStreamed+' B streamed · '+s.seekCount+' seeks · '+s.corruptRejected+' corrupt rejected';"
   "const bar=document.getElementById('bar');bar.innerHTML='';for(const b of s.blockMap){const d=document.createElement('div');d.className='blk'+(b==='1'?' v':'');bar.appendChild(d);}}"
   "poll();setInterval(poll,750);</script></body></html>";
@@ -167,6 +167,26 @@ static int32_t handle_subtitles(const http_request_ctx *h) {
   return PUDN_PLAYER_OK;
 }
 
+/* Escape JSON string characters to prevent JSON injection (CWE-116) */
+static void json_escape(const char *src, char *dst, size_t dst_cap) {
+  if (dst_cap == 0u) {
+    return;
+  }
+  size_t w = 0u;
+  for (size_t i = 0u; src != NULL && src[i] != '\0' && w + 2u < dst_cap; ++i) {
+    unsigned char c = (unsigned char)src[i];
+    if (c == '"' || c == '\\') {
+      dst[w++] = '\\';
+      dst[w++] = (char)c;
+    } else if (c < 0x20u) {
+      dst[w++] = ' ';
+    } else {
+      dst[w++] = (char)c;
+    }
+  }
+  dst[w] = '\0';
+}
+
 static int32_t handle_status(const http_request_ctx *h) {
   pudn_stream_stats st;
   (void)pudn_stream_get_stats(h->ctx, &st);
@@ -180,7 +200,12 @@ static int32_t handle_status(const http_request_ctx *h) {
   }
   map_buf[map_len] = '\0';
 
-  char json[2560];
+  char esc_fname[512], esc_mime[128], esc_cont[32];
+  json_escape(h->media->filename, esc_fname, sizeof(esc_fname));
+  json_escape(h->media->mime_type, esc_mime, sizeof(esc_mime));
+  json_escape(h->media->container, esc_cont, sizeof(esc_cont));
+
+  char json[2816];
   int jlen = snprintf(
     json, sizeof(json),
     "{\"filename\":\"%s\",\"mimeType\":\"%s\",\"container\":\"%s\","
@@ -188,7 +213,7 @@ static int32_t handle_status(const http_request_ctx *h) {
     "\"objectId\":\"%s\",\"shareLink\":\"%s\",\"totalBytes\":%llu,"
     "\"blockCount\":%u,\"verifiedBlocks\":%u,\"bytesStreamed\":%llu,"
     "\"seekCount\":%u,\"corruptRejected\":%u,\"faststart\":%s,\"blockMap\":\"%s\"}",
-    h->media->filename, h->media->mime_type, h->media->container,
+    esc_fname, esc_mime, esc_cont,
     (int)h->media->kind, pudn_media_kind_name(h->media->kind),
     h->media->browser_playable ? "true" : "false",
     has_sub ? "true" : "false",

@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@ typedef struct {
 } lru_block_slot;
 
 struct pudn_stream_ctx {
+  pthread_mutex_t lock;          /* Serializes concurrent HTTP/peer readers */
   int *file_fds;                 /* Open POSIX O_RDONLY descriptors for pread() */
   uint64_t total_bytes;
   uint32_t block_size;
@@ -108,27 +110,7 @@ static int collect_dir_files(const char *dir_path, dir_entry_item **out_items, u
 }
 
 static int compute_block_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
-  static const char HEX[17] = "0123456789abcdef";
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)len);
-  if (len > 0u && sa == NULL) {
-    return PUDN_PLAYER_ERR_OOM;
-  }
-  if (len > 0u) {
-    memcpy(sa, data, len);
-  }
-  if (pudn_accel_sha256_stage_a((int32_t)len) != PUDN_RC_OK) {
-    return PUDN_PLAYER_ERR_INTEGRITY;
-  }
-  for (int i = 0; i < 32; ++i) {
-    int32_t b = pudn_accel_output_byte(i);
-    if (b < 0) {
-      return PUDN_PLAYER_ERR_INTEGRITY;
-    }
-    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
-    out_hex[i * 2 + 1] = HEX[b & 0x0F];
-  }
-  out_hex[64] = '\0';
-  return PUDN_PLAYER_OK;
+  return pudn_secure_sha256_hex(data, len, out_hex);
 }
 
 static void extract_json_str(const char *json, const char *key, char *dst, size_t dst_cap) {
@@ -287,6 +269,7 @@ pudn_stream_ctx *pudn_stream_open_file(
   if (ctx == NULL) {
     return NULL;
   }
+  pthread_mutex_init(&ctx->lock, NULL);
   ctx->lru_capacity = PUDN_LRU_CACHE_SLOTS;
   ctx->lru_slots = (lru_block_slot *)calloc(ctx->lru_capacity, sizeof(lru_block_slot));
   if (ctx->lru_slots == NULL) {
@@ -501,6 +484,7 @@ void pudn_stream_close(pudn_stream_ctx *ctx) {
   free(ctx->files);
   free(ctx->descriptor_json);
   free(ctx->subtitle_vtt);
+  pthread_mutex_destroy(&ctx->lock);
   free(ctx);
 }
 
@@ -593,8 +577,10 @@ int32_t pudn_stream_read_range(
   if (ctx == NULL || out_buf == NULL || out_read == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+  pthread_mutex_lock(&ctx->lock);
   if (offset >= ctx->total_bytes || length == 0u) {
     *out_read = 0u;
+    pthread_mutex_unlock(&ctx->lock);
     return PUDN_PLAYER_OK;
   }
   size_t clamped = length;
@@ -613,6 +599,7 @@ int32_t pudn_stream_read_range(
     lru_block_slot *slot = lru_lookup_or_load(ctx, b);
     if (slot == NULL) {
       *out_read = 0u;
+      pthread_mutex_unlock(&ctx->lock);
       return PUDN_PLAYER_ERR_INTEGRITY;
     }
     uint64_t boff = (uint64_t)b * (uint64_t)ctx->block_size;
@@ -627,6 +614,7 @@ int32_t pudn_stream_read_range(
   ctx->last_end_offset = offset + copied;
   ctx->stats.bytes_streamed += copied;
   *out_read = copied;
+  pthread_mutex_unlock(&ctx->lock);
   return PUDN_PLAYER_OK;
 }
 

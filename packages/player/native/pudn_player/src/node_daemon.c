@@ -21,6 +21,7 @@
 #include "pudn_player.h"
 
 #define NODE_MAX_PEERS 16u
+#define NODE_MAX_ACTIVE_CONNS 64u /* Bound concurrent threads against DoS (CWE-400) */
 #define NODE_MAX_PATH 512u
 #define NODE_DEFAULT_CAPS (PUDN_CAP_AEAD | PUDN_CAP_LZ77 | PUDN_CAP_RS_FEC | PUDN_CAP_PEX)
 
@@ -42,6 +43,7 @@ typedef struct {
   pthread_mutex_t pex_lock;
   char known_peers[NODE_MAX_PEERS][96];
   uint32_t known_peer_count;
+  uint32_t active_conns;
   uint32_t served_count;
 } node_server_state;
 
@@ -74,13 +76,34 @@ static int sha256_hex_buf(const uint8_t *data, size_t len, char out_hex[65]) {
   return pudn_secure_sha256_hex(data, len, out_hex);
 }
 
-static void block_path_for(const char *blocks_dir, const char digest_hex[65], char out_path[NODE_MAX_PATH]) {
+/* Reject any non-hex digest to prevent CWE-22 path traversal */
+static int is_valid_digest_hex(const char *s, size_t len) {
+  if (s == NULL || len != 64u) {
+    return 0;
+  }
+  for (size_t i = 0u; i < 64u; ++i) {
+    char c = s[i];
+    int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+    if (!ok) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int block_path_for(const char *blocks_dir, const char digest_hex[65], char out_path[NODE_MAX_PATH]) {
+  if (!is_valid_digest_hex(digest_hex, 64u)) {
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
   snprintf(out_path, NODE_MAX_PATH, "%s/%.64s.blk", blocks_dir, digest_hex);
+  return PUDN_PLAYER_OK;
 }
 
 static int has_verified_block_on_disk(const char *blocks_dir, const char digest_hex[65]) {
   char path[NODE_MAX_PATH];
-  block_path_for(blocks_dir, digest_hex, path);
+  if (block_path_for(blocks_dir, digest_hex, path) != PUDN_PLAYER_OK) {
+    return 0;
+  }
   struct stat st;
   if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
     return 0;
@@ -115,7 +138,9 @@ static int store_verified_block(
   }
   char path[NODE_MAX_PATH];
   char tmp_path[NODE_MAX_PATH + 32];
-  block_path_for(blocks_dir, digest_hex, path);
+  if (block_path_for(blocks_dir, digest_hex, path) != PUDN_PLAYER_OK) {
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
   snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path, (long)getpid());
   FILE *fp = fopen(tmp_path, "wb");
   if (fp == NULL) {
@@ -209,12 +234,14 @@ static void *serve_encrypted_peer(void *arg) {
       }
       pthread_mutex_unlock(&srv->pex_lock);
       (void)pudn_secure_send_frame(&sc, PUDN_WIRE_PEX, (const uint8_t *)csv, w);
-    } else if (mtype == PUDN_WIRE_HAVE && plen == 64u) {
+    } else if (mtype == PUDN_WIRE_HAVE && is_valid_digest_hex((const char *)payload, plen)) {
       uint8_t flag = has_verified_block_on_disk(srv->blocks_dir, (const char *)payload) ? 1u : 0u;
       (void)pudn_secure_send_frame(&sc, PUDN_WIRE_HAVE, &flag, 1u);
-    } else if (mtype == PUDN_WIRE_GETB && plen == 64u) {
+    } else if (mtype == PUDN_WIRE_GETB && is_valid_digest_hex((const char *)payload, plen)) {
       char bpath[NODE_MAX_PATH];
-      block_path_for(srv->blocks_dir, (const char *)payload, bpath);
+      if (block_path_for(srv->blocks_dir, (const char *)payload, bpath) != PUDN_PLAYER_OK) {
+        break;
+      }
       FILE *fp = fopen(bpath, "rb");
       if (fp == NULL) {
         (void)pudn_secure_send_frame(&sc, PUDN_WIRE_BLOCK, NULL, 0u);
@@ -222,12 +249,22 @@ static void *serve_encrypted_peer(void *arg) {
         size_t rd = fread(blk_buf, 1u, sizeof(blk_buf), fp);
         fclose(fp);
         if (pudn_secure_send_frame(&sc, PUDN_WIRE_BLOCK, blk_buf, rd) == PUDN_PLAYER_OK) {
+          pthread_mutex_lock(&srv->pex_lock);
           srv->served_count++;
+          pthread_mutex_unlock(&srv->pex_lock);
         }
       }
+    } else {
+      /* Reject malformed or path-traversal commands immediately */
+      break;
     }
   }
   close(cfd);
+  pthread_mutex_lock(&srv->pex_lock);
+  if (srv->active_conns > 0u) {
+    srv->active_conns--;
+  }
+  pthread_mutex_unlock(&srv->pex_lock);
   return NULL;
 }
 
@@ -238,8 +275,20 @@ static void *node_accept_loop(void *arg) {
     if (cfd < 0) {
       break;
     }
+    pthread_mutex_lock(&srv->pex_lock);
+    if (srv->active_conns >= NODE_MAX_ACTIVE_CONNS) {
+      pthread_mutex_unlock(&srv->pex_lock);
+      close(cfd);
+      continue;
+    }
+    srv->active_conns++;
+    pthread_mutex_unlock(&srv->pex_lock);
+
     conn_worker_args *wa = (conn_worker_args *)malloc(sizeof(conn_worker_args));
     if (wa == NULL) {
+      pthread_mutex_lock(&srv->pex_lock);
+      srv->active_conns--;
+      pthread_mutex_unlock(&srv->pex_lock);
       close(cfd);
       continue;
     }
@@ -250,6 +299,9 @@ static void *node_accept_loop(void *arg) {
       pthread_detach(th);
     } else {
       free(wa);
+      pthread_mutex_lock(&srv->pex_lock);
+      srv->active_conns--;
+      pthread_mutex_unlock(&srv->pex_lock);
       close(cfd);
     }
   }

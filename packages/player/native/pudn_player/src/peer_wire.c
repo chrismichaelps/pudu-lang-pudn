@@ -8,12 +8,22 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include "pudn_accel.h"
 #include "pudn_player.h"
 
 #define PEER_MAGIC "PUDN"
 #define PEER_REQ_BYTES 68u /* 4-byte magic + 64-byte hex block digest */
+#define PEER_IO_TIMEOUT_SEC 3
+
+static void set_peer_socket_timeouts(int fd) {
+  struct timeval tv;
+  tv.tv_sec = PEER_IO_TIMEOUT_SEC;
+  tv.tv_usec = 0;
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+}
 
 static int send_all(int fd, const uint8_t *buf, size_t len) {
   size_t sent = 0u;
@@ -59,6 +69,7 @@ int32_t pudn_peer_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_
   if (fd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+  set_peer_socket_timeouts(fd);
   int yes = 1;
   (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
@@ -121,6 +132,7 @@ int32_t pudn_peer_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   if (cfd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+  set_peer_socket_timeouts(cfd);
 
   uint8_t req[PEER_REQ_BYTES];
   if (recv_all(cfd, req, sizeof(req)) != PUDN_PLAYER_OK || memcmp(req, PEER_MAGIC, 4u) != 0) {
@@ -212,6 +224,7 @@ int32_t pudn_peer_fetch_block(
   if (fd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+  set_peer_socket_timeouts(fd);
 
   struct sockaddr_in addr;
   memset(&addr, 0, sizeof(addr));
@@ -247,23 +260,11 @@ int32_t pudn_peer_fetch_block(
   }
   close(fd);
 
-  /* Verify received payload against expected SHA-256 digest */
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)blen);
-  if (sa == NULL) {
-    return PUDN_PLAYER_ERR_OOM;
-  }
-  memcpy(sa, out_buf, blen);
-  if (pudn_accel_sha256_stage_a((int32_t)blen) != PUDN_RC_OK) {
+  /* Verify received payload against expected SHA-256 digest via thread-safe helper */
+  char actual[65];
+  if (pudn_secure_sha256_hex(out_buf, blen, actual) != PUDN_PLAYER_OK) {
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
-  static const char HEX[17] = "0123456789abcdef";
-  char actual[65];
-  for (int i = 0; i < 32; ++i) {
-    int32_t b = pudn_accel_output_byte(i);
-    actual[i * 2] = HEX[(b >> 4) & 0x0F];
-    actual[i * 2 + 1] = HEX[b & 0x0F];
-  }
-  actual[64] = '\0';
   if (memcmp(actual, digest_hex, 64u) != 0) {
     return PUDN_PLAYER_ERR_INTEGRITY;
   }

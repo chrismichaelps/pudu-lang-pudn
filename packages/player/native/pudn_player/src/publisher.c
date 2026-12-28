@@ -11,6 +11,8 @@
 #include "pudn_accel.h"
 #include "pudn_player.h"
 
+#define PUB_PROBE_BYTES 4096u
+
 typedef struct {
   char full_path[512];
   char rel_path[256];
@@ -56,11 +58,8 @@ static int scan_recursive(file_list *fl, const char *base_dir, const char *rel_p
   }
   struct dirent *ent;
   while ((ent = readdir(dir)) != NULL) {
-    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) {
+    if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0 || ent->d_name[0] == '.') {
       continue;
-    }
-    if (ent->d_name[0] == '.') {
-      continue; /* Skip hidden metadata files such as .DS_Store */
     }
     char full[512];
     char rel[256];
@@ -92,34 +91,9 @@ static int scan_recursive(file_list *fl, const char *base_dir, const char *rel_p
   return PUDN_PLAYER_OK;
 }
 
-static int sha256_bytes_hex(const uint8_t *data, size_t len, uint8_t out_raw[32], char out_hex[65]) {
-  static const char HEX[17] = "0123456789abcdef";
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)len);
-  if (len > 0u && sa == NULL) {
-    return PUDN_PLAYER_ERR_OOM;
-  }
-  if (len > 0u) {
-    memcpy(sa, data, len);
-  }
-  if (pudn_accel_sha256_stage_a((int32_t)len) != PUDN_RC_OK) {
-    return PUDN_PLAYER_ERR_INTEGRITY;
-  }
-  for (int i = 0; i < 32; ++i) {
-    int32_t b = pudn_accel_output_byte(i);
-    if (b < 0) {
-      return PUDN_PLAYER_ERR_INTEGRITY;
-    }
-    out_raw[i] = (uint8_t)b;
-    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
-    out_hex[i * 2 + 1] = HEX[b & 0x0F];
-  }
-  out_hex[64] = '\0';
-  return PUDN_PLAYER_OK;
-}
-
 /*
  * NAME
- *      pudn_publish_path - publish a file or directory into a .pudn descriptor
+ *      pudn_publish_path - stream-publish a file or directory in constant RAM
  *
  * SYNOPSIS
  *      int32_t pudn_publish_path(const char *input_path,
@@ -128,12 +102,11 @@ static int sha256_bytes_hex(const uint8_t *data, size_t len, uint8_t out_raw[32]
  *                                pudn_publish_result *out);
  *
  * DESCRIPTION
- *      Inspects input_path (either a single regular file or a directory tree),
- *      classifies every entry via the media factory prober, concatenates the
- *      canonical byte stream, hashes all blocks with SHA-256 via libpudn_accel,
- *      reduces the Merkle root, and writes a portable .pudn JSON descriptor to
- *      out_pudn_path (when non-NULL). Populates object_id, merkle_root, and the
- *      pudn://v1 share_link in out.
+ *      Scans input_path (regular file or directory), probes each file prefix
+ *      via the media factory table, streams through all files using a single
+ *      block_size staging buffer (O(1) RAM regardless of file size), computes
+ *      SHA-256 block digests and canonical Merkle root via libpudn_accel, and
+ *      writes a portable .pudn descriptor JSON to out_pudn_path.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
@@ -181,104 +154,101 @@ int32_t pudn_publish_path(
   for (uint32_t i = 0; i < fl.count; ++i) {
     total_bytes += fl.items[i].size;
   }
-  uint8_t *concat = total_bytes > 0u ? (uint8_t *)malloc((size_t)total_bytes) : NULL;
-  if (total_bytes > 0u && concat == NULL) {
+  uint32_t block_count = total_bytes == 0u ? 1u : (uint32_t)((total_bytes + block_size - 1u) / block_size);
+  if (block_count > PUDN_PLAYER_MAX_BLOCKS) {
     free(fl.items);
-    return PUDN_PLAYER_ERR_OOM;
+    return PUDN_PLAYER_ERR_ARG;
   }
 
   pudn_bundle_file *entries = (pudn_bundle_file *)calloc(fl.count, sizeof(pudn_bundle_file));
-  if (entries == NULL) {
-    free(concat);
+  char (*block_hex)[65] = (char (*)[65])malloc((size_t)block_count * 65u);
+  uint8_t *blk_buf = (uint8_t *)malloc(block_size);
+  uint8_t probe_buf[PUB_PROBE_BYTES];
+  if (entries == NULL || block_hex == NULL || blk_buf == NULL) {
+    free(blk_buf);
+    free(block_hex);
+    free(entries);
     free(fl.items);
     return PUDN_PLAYER_ERR_OOM;
   }
 
-  uint64_t cursor = 0u;
+  /* Stream through all files in constant block_size RAM */
+  uint64_t logical_cursor = 0u;
+  size_t fill = 0u;
+  uint32_t blk_idx = 0u;
+
   for (uint32_t i = 0; i < fl.count; ++i) {
     FILE *fp = fopen(fl.items[i].full_path, "rb");
     if (fp == NULL) {
+      free(blk_buf);
+      free(block_hex);
       free(entries);
-      free(concat);
       free(fl.items);
       return PUDN_PLAYER_ERR_IO;
     }
-    if (fl.items[i].size > 0u && fread(concat + cursor, 1u, (size_t)fl.items[i].size, fp) != (size_t)fl.items[i].size) {
-      fclose(fp);
-      free(entries);
-      free(concat);
-      free(fl.items);
-      return PUDN_PLAYER_ERR_IO;
-    }
-    fclose(fp);
 
+    size_t prd = fread(probe_buf, 1u, sizeof(probe_buf), fp);
     pudn_media_info minfo;
-    (void)pudn_media_probe_buf(concat + cursor, (size_t)fl.items[i].size, fl.items[i].rel_path, &minfo);
+    (void)pudn_media_probe_buf(probe_buf, prd, fl.items[i].rel_path, &minfo);
     entries[i].index = i;
-    entries[i].offset = cursor;
+    entries[i].offset = logical_cursor;
     entries[i].length = fl.items[i].size;
     entries[i].kind = minfo.kind;
     entries[i].browser_playable = minfo.browser_playable;
     snprintf(entries[i].rel_path, sizeof(entries[i].rel_path), "%s", fl.items[i].rel_path);
     snprintf(entries[i].mime_type, sizeof(entries[i].mime_type), "%s", minfo.mime_type);
     snprintf(entries[i].container, sizeof(entries[i].container), "%s", minfo.container);
-    cursor += fl.items[i].size;
-  }
+    logical_cursor += fl.items[i].size;
 
-  uint32_t block_count = total_bytes == 0u ? 1u : (uint32_t)((total_bytes + block_size - 1u) / block_size);
-  if (block_count > PUDN_PLAYER_MAX_BLOCKS) {
-    free(entries);
-    free(concat);
-    free(fl.items);
-    return PUDN_PLAYER_ERR_ARG;
-  }
-
-  uint8_t *leaf_hashes = (uint8_t *)malloc((size_t)block_count * 32u);
-  char (*block_hex)[65] = (char (*)[65])malloc((size_t)block_count * 65u);
-  if (leaf_hashes == NULL || block_hex == NULL) {
-    free(leaf_hashes);
-    free(block_hex);
-    free(entries);
-    free(concat);
-    free(fl.items);
-    return PUDN_PLAYER_ERR_OOM;
-  }
-
-  for (uint32_t i = 0; i < block_count; ++i) {
-    uint64_t off = (uint64_t)i * (uint64_t)block_size;
-    size_t blen = total_bytes > off ? (size_t)(total_bytes - off) : 0u;
-    if (blen > block_size) {
-      blen = block_size;
+    rewind(fp);
+    for (;;) {
+      size_t space = block_size - fill;
+      size_t rd = fread(blk_buf + fill, 1u, space, fp);
+      if (rd == 0u) {
+        break;
+      }
+      fill += rd;
+      if (fill == block_size) {
+        if (pudn_secure_sha256_hex(blk_buf, block_size, block_hex[blk_idx++]) != PUDN_PLAYER_OK) {
+          fclose(fp);
+          free(blk_buf);
+          free(block_hex);
+          free(entries);
+          free(fl.items);
+          return PUDN_PLAYER_ERR_INTEGRITY;
+        }
+        fill = 0u;
+      }
     }
-    if (sha256_bytes_hex(concat + off, blen, leaf_hashes + (size_t)i * 32u, block_hex[i]) != PUDN_PLAYER_OK) {
-      free(leaf_hashes);
+    fclose(fp);
+  }
+
+  if (fill > 0u || blk_idx == 0u) {
+    if (pudn_secure_sha256_hex(blk_buf, fill, block_hex[blk_idx++]) != PUDN_PLAYER_OK) {
+      free(blk_buf);
       free(block_hex);
       free(entries);
-      free(concat);
       free(fl.items);
       return PUDN_PLAYER_ERR_INTEGRITY;
     }
   }
+  free(blk_buf);
 
   /* Reduce all 64-byte lowercase hex leaf digests into a canonical SHA-256 Merkle root */
   static const char HEX[17] = "0123456789abcdef";
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(block_count * 64u));
+  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(blk_idx * 64u));
   if (sa == NULL) {
-    free(leaf_hashes);
     free(block_hex);
     free(entries);
-    free(concat);
     free(fl.items);
     return PUDN_PLAYER_ERR_OOM;
   }
-  for (uint32_t i = 0; i < block_count; ++i) {
+  for (uint32_t i = 0; i < blk_idx; ++i) {
     memcpy(sa + (size_t)i * 64u, block_hex[i], 64u);
   }
-  if (pudn_accel_merkle_root_batch((int32_t)block_count) != PUDN_RC_OK) {
-    free(leaf_hashes);
+  if (pudn_accel_merkle_root_batch((int32_t)blk_idx) != PUDN_RC_OK) {
     free(block_hex);
     free(entries);
-    free(concat);
     free(fl.items);
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
@@ -292,16 +262,14 @@ int32_t pudn_publish_path(
   snprintf(out->object_id, sizeof(out->object_id), "pudn:obj:v1:sha256-v1:%s", out->merkle_root);
   snprintf(out->share_link, sizeof(out->share_link), "pudn://v1/%s?root=%s", out->object_id, out->merkle_root);
   out->total_bytes = total_bytes;
-  out->block_count = block_count;
+  out->block_count = blk_idx;
   out->file_count = fl.count;
 
   if (out_pudn_path != NULL) {
     FILE *dfp = fopen(out_pudn_path, "wb");
     if (dfp == NULL) {
-      free(leaf_hashes);
       free(block_hex);
       free(entries);
-      free(concat);
       free(fl.items);
       return PUDN_PLAYER_ERR_IO;
     }
@@ -309,7 +277,7 @@ int32_t pudn_publish_path(
       dfp,
       "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"%s\",\"merkleRoot\":\"%s\","
       "\"totalSize\":%llu,\"blockSize\":%u,\"blockCount\":%u,\"files\":[",
-      out->object_id, out->merkle_root, (unsigned long long)total_bytes, block_size, block_count
+      out->object_id, out->merkle_root, (unsigned long long)total_bytes, block_size, blk_idx
     );
     for (uint32_t i = 0; i < fl.count; ++i) {
       fprintf(
@@ -321,7 +289,7 @@ int32_t pudn_publish_path(
       );
     }
     fprintf(dfp, "],\"blocks\":[");
-    for (uint32_t i = 0; i < block_count; ++i) {
+    for (uint32_t i = 0; i < blk_idx; ++i) {
       uint64_t off = (uint64_t)i * (uint64_t)block_size;
       uint64_t blen = total_bytes > off ? (total_bytes - off) : 0u;
       if (blen > block_size) {
@@ -337,10 +305,8 @@ int32_t pudn_publish_path(
     fclose(dfp);
   }
 
-  free(leaf_hashes);
   free(block_hex);
   free(entries);
-  free(concat);
   free(fl.items);
   return PUDN_PLAYER_OK;
 }

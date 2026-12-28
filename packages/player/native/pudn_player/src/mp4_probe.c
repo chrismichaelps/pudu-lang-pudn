@@ -38,7 +38,10 @@ static uint64_t parse_moov_duration_ms(const uint8_t *moov, size_t moov_len) {
         uint32_t timescale = read_be32(moov + pos + 28u);
         uint64_t duration = read_be64(moov + pos + 32u);
         if (timescale > 0u) {
-          return (duration * 1000ULL) / (uint64_t)timescale;
+          /* Overflow-safe 64-bit millisecond conversion */
+          uint64_t whole = duration / (uint64_t)timescale;
+          uint64_t rem = duration % (uint64_t)timescale;
+          return whole * 1000ULL + (rem * 1000ULL) / (uint64_t)timescale;
         }
       }
       break;
@@ -112,7 +115,7 @@ int32_t pudn_mp4_probe_buf(const uint8_t *data, size_t len, pudn_mp4_info *out) 
       box_size = (uint64_t)(len - pos);
     }
 
-    if (box_size < hdr_len || pos + box_size > len) {
+    if (box_size < hdr_len || box_size > (uint64_t)(len - pos)) {
       break;
     }
 

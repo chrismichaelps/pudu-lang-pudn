@@ -27,6 +27,13 @@
 /* Serialize staging-arena calls inside libpudn_accel across concurrent peer threads */
 static pthread_mutex_t g_accel_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void secure_wipe(void *ptr, size_t len) {
+  volatile uint8_t *p = (volatile uint8_t *)ptr;
+  while (len-- > 0u) {
+    *p++ = 0u;
+  }
+}
+
 /*
  * NAME
  *      pudn_secure_sha256_hex - thread-safe SHA-256 hex digest using libpudn_accel
@@ -189,6 +196,18 @@ static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_se
 
   uint8_t shared[32];
   if (pudn_accel_x25519_raw(shared, sk, peer_hello + 8) != PUDN_RC_OK) {
+    secure_wipe(sk, sizeof(sk));
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  secure_wipe(sk, sizeof(sk));
+
+  /* RFC 7748 Section 6.1: reject all-zero shared secrets from low-order points */
+  uint8_t acc = 0u;
+  for (int i = 0; i < 32; ++i) {
+    acc |= shared[i];
+  }
+  if (acc == 0u) {
+    secure_wipe(shared, sizeof(shared));
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
 
@@ -197,7 +216,10 @@ static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_se
   int r1 = hkdf_derive_key(shared, "pudn-c2s-key", c2s);
   int r2 = hkdf_derive_key(shared, "pudn-s2c-key", s2c);
   pthread_mutex_unlock(&g_accel_lock);
+  secure_wipe(shared, sizeof(shared));
   if (r1 != PUDN_PLAYER_OK || r2 != PUDN_PLAYER_OK) {
+    secure_wipe(c2s, sizeof(c2s));
+    secure_wipe(s2c, sizeof(s2c));
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
 
@@ -205,6 +227,8 @@ static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_se
   out->caps_mask = (local_caps | PUDN_CAP_AEAD) & peer_caps;
   memcpy(out->tx_key, is_client ? c2s : s2c, 32u);
   memcpy(out->rx_key, is_client ? s2c : c2s, 32u);
+  secure_wipe(c2s, sizeof(c2s));
+  secure_wipe(s2c, sizeof(s2c));
   return PUDN_PLAYER_OK;
 }
 
