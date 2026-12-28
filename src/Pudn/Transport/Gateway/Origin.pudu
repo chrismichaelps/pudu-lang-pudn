@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Transport.Gateway.Origin — range-capable origin fallback provider with mandatory block verification */
+@since("0.1.0")
+module Pudn.Transport.Gateway.Origin
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Verify.Verifier as Verifier
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+
+/** @Pudn.Transport.Gateway.Origin.OriginConfig — first-class HTTP/gateway origin fallback configuration */
+@since("0.1.0")
+export type OriginConfig = {
+  originId: Str,
+  baseUrl: Str,
+  tenantId: Str,
+  region: Str,
+  costTier: Float64,
+  maxRangeBytes: Int
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Formats an inclusive HTTP `Range` header value `bytes=<start>-<end>`.
+ *
+ * @param offset zero-based starting byte offset
+ * @param length positive byte length
+ * @returns formatted Range header value
+ */
+
+@since("0.1.0")
+export fn buildRangeHeader(offset: Int, length: Int) -> Fallible[Str] {
+  if offset < 0 || length <= 0 {
+    return Error.fail(Error.InvalidArgument, "origin range requires non-negative offset and positive length")
+  }
+
+  let end = offset + length - 1
+
+  Ok("bytes=" + offset.toText() + "-" + end.toText())
+}
+
+/**
+ * Slices `[offset, offset + length)` from an origin payload and verifies it against `expectedDigestHex`
+ * before exposing any bytes to the caller.
+ *
+ * @param originData full origin payload bytes
+ * @param offset starting byte offset
+ * @param length block byte length
+ * @param expectedDigestHex expected 64-character block digest
+ * @returns verified block bytes
+ */
+
+@since("0.1.0")
+export fn fetchVerifiedRange(originData: &Bytes, offset: Int, length: Int, expectedDigestHex: Str) -> Fallible[Bytes] {
+  let total = Bytes.length(originData)
+
+  if offset < 0 || length <= 0 || offset + length > total {
+    return Error.fail(Error.OutOfBounds, "origin byte range exceeds payload length")
+  }
+
+  let slice = originData.slice(offset, offset + length)
+  let _ = Verifier.verifyBlock(expectedDigestHex, &slice)?
+
+  Ok(slice)
+}

@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Discovery.Topology.Hierarchy — 6-tier locality hierarchy and cost penalties via Factory table */
+@since("0.1.0")
+module Pudn.Discovery.Topology.Hierarchy
+
+import Std.Json {Decode, Encode}
+import Std.Math.Float as F
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+
+const MAX_LAT_E6: Int = 90000000
+const MAX_LON_E6: Int = 180000000
+
+/** @Pudn.Discovery.Topology.Hierarchy.TopologyTier — enterprise source locality order */
+@since("0.1.0")
+export type TopologyTier =
+  | SameSegmentPeer
+  | SiteCache
+  | SiteGateway
+  | RegionalCache
+  | EnterprisePeer
+  | ApprovedOrigin
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Discovery.Topology.Hierarchy.TopologySpec — locality rank and scheduling penalty of a topology tier */
+@since("0.1.0")
+export type TopologySpec = {
+  name: Str,
+  localityRank: Int,
+  localityPenaltyMs: Float64,
+  isOrigin: Bool
+} derives Show, Ord, Encode, Decode
+
+const TIERS: Map[TopologyTier, TopologySpec] = mapOf([
+    (SameSegmentPeer, TopologySpec{name: "same-segment-peer", localityRank: 0, localityPenaltyMs: 0.0, isOrigin: false}),
+    (SiteCache, TopologySpec{name: "site-cache", localityRank: 1, localityPenaltyMs: 5.0, isOrigin: false}),
+    (SiteGateway, TopologySpec{name: "site-gateway", localityRank: 2, localityPenaltyMs: 15.0, isOrigin: false}),
+    (RegionalCache, TopologySpec{name: "regional-cache", localityRank: 3, localityPenaltyMs: 30.0, isOrigin: false}),
+    (EnterprisePeer, TopologySpec{name: "enterprise-peer", localityRank: 4, localityPenaltyMs: 45.0, isOrigin: false}),
+    (ApprovedOrigin, TopologySpec{name: "approved-origin", localityRank: 5, localityPenaltyMs: 80.0, isOrigin: true})
+  ])
+
+const DEFAULT_TIER: TopologySpec = TopologySpec{name: "approved-origin", localityRank: 5, localityPenaltyMs: 80.0, isOrigin: true}
+
+/** @Pudn.Discovery.Topology.Hierarchy.GeoPoint — approximate geographic location in WGS-84 micro-degrees */
+@since("0.1.0")
+export type GeoPoint = { latE6: Int, lonE6: Int } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Discovery.Topology.Hierarchy.ResidencyPolicy — regional data sovereignty and cross-border transfer rules */
+@since("0.1.0")
+export type ResidencyPolicy = {
+  allowedRegions: Array[Str],
+  denyCrossBorder: Bool,
+  privacyGridE6: Int
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Resolves the factory specification for `tier`.
+ *
+ * @param tier enterprise topology tier
+ * @returns `TopologySpec`
+ */
+
+@since("0.1.0")
+export fn tierSpec(tier: TopologyTier) -> TopologySpec { Option.unwrapOr(TIERS.get(tier), DEFAULT_TIER) }
+
+/**
+ * Quantizes `point` onto a coarse regional grid via native C11 `geoQuantizeE6` so exact device coordinates stay private.
+ *
+ * @param point exact or source geographic coordinates in micro-degrees
+ * @param gridE6 grid width in micro-degrees (e.g. `1000000` = 1 degree ~111 km)
+ * @returns privacy-quantized `GeoPoint`
+ */
+
+@since("0.1.0")
+export fn quantizeLocation(point: &GeoPoint, gridE6: Int) -> Fallible[GeoPoint] {
+  if point.latE6 < -MAX_LAT_E6 || point.latE6 > MAX_LAT_E6 || point.lonE6 < -MAX_LON_E6 || point.lonE6 > MAX_LON_E6 {
+    return Error.fail(Error.InvalidArgument, "GeoPoint coordinates outside WGS-84 latitude/longitude bounds")
+  }
+
+  let qLatRaw = Accel.geoQuantizeE6(point.latE6, gridE6)?
+  let qLat = if qLatRaw > MAX_LAT_E6 { MAX_LAT_E6 } else if qLatRaw < -MAX_LAT_E6 { -MAX_LAT_E6 } else { qLatRaw }
+  let qLon = Accel.geoQuantizeE6(point.lonE6, gridE6)?
+
+  Ok(GeoPoint{latE6: qLat, lonE6: qLon})
+}
+
+/**
+ * Computes WGS-84 great-circle distance in kilometers between `a` and `b` using native C11 Haversine.
+ *
+ * @param a first geographic point
+ * @param b second geographic point
+ * @returns great-circle distance in kilometers
+ */
+
+@since("0.1.0")
+export fn distanceKm(a: &GeoPoint, b: &GeoPoint) -> Fallible[Float64] {
+  let meters = Accel.geoDistanceMeters(a.latE6, a.lonE6, b.latE6, b.lonE6)?
+
+  Ok(F.fromInt(meters) / 1000.0)
+}
+
+/**
+ * Evaluates whether `candidateRegion` satisfies `policy` for data originating in `publisherRegion`.
+ *
+ * @param policy regional residency and sovereignty policy
+ * @param publisherRegion jurisdiction where the object is governed
+ * @param candidateRegion jurisdiction of the candidate peer or cache
+ * @returns `true` if residency rules allow serving or caching in `candidateRegion`
+ */
+
+@since("0.1.0")
+export fn isResidencyAllowed(policy: &ResidencyPolicy, publisherRegion: Str, candidateRegion: Str) -> Bool {
+  if policy.denyCrossBorder && candidateRegion != publisherRegion { return false }
+
+  if policy.allowedRegions.isEmpty() { return true }
+
+  for allowed in policy.allowedRegions {
+    if allowed == candidateRegion { return true }
+  }
+
+  false
+}

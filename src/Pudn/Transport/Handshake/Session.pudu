@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Transport.Handshake.Session — Ed25519 peer handshake with version/feature negotiation and replay guard */
+@since("0.1.0")
+module Pudn.Transport.Handshake.Session
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible, Threaded}
+import Pudn.Core.Types.Profile {DelayProfile}
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+import Pudn.Transport.Constants.WireLimits as WireLimits
+
+/** @Pudn.Transport.Handshake.Session.HandshakeHello — signed peer greeting carrying nonce and capability advertisement */
+@since("0.1.0")
+export type HandshakeHello = {
+  peerId: Str,
+  tenantId: Str,
+  publicKeyHex: Str,
+  protocolVersion: Int,
+  nonceHex: Str,
+  timestampMs: Int,
+  features: Array[Str],
+  criticalFeatures: Array[Str],
+  signatureHex: Str
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Handshake.Session.ReplayGuard — tracks observed handshake nonces to defeat replay attacks */
+@since("0.1.0")
+export type ReplayGuard = { seenNonces: Map[Str, Int] }
+
+/** @Pudn.Transport.Handshake.Session.NegotiatedSession — authenticated session established after feature intersection */
+@since("0.1.0")
+export type NegotiatedSession = {
+  remotePeerId: Str,
+  tenantId: Str,
+  negotiatedVersion: Int,
+  activeFeatures: Array[Str]
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Creates an empty `ReplayGuard`.
+ *
+ * @returns fresh `ReplayGuard`
+ */
+
+@since("0.1.0")
+export fn createReplayGuard() -> ReplayGuard { ReplayGuard{seenNonces: mapOf([])} }
+
+/**
+ * Signs a `HandshakeHello` under `Limits.DOMAIN_HANDSHAKE`.
+ *
+ * @param seedHex 32-byte peer Ed25519 seed
+ * @param peerId logical peer identifier
+ * @param tenantId active security domain
+ * @param publicKeyHex 32-byte peer public key
+ * @param nonceHex unique handshake nonce
+ * @param timestampMs current timestamp in milliseconds
+ * @param features optional advertised features
+ * @param criticalFeatures mandatory features remote must support
+ * @returns signed `HandshakeHello`
+ */
+
+@since("0.1.0")
+export fn createHello(
+  seedHex: Str,
+  peerId: Str,
+  tenantId: Str,
+  publicKeyHex: Str,
+  nonceHex: Str,
+  timestampMs: Int,
+  features: Array[Str],
+  criticalFeatures: Array[Str]
+) -> Fallible[HandshakeHello] {
+  if peerId.isEmpty() || tenantId.isEmpty() || nonceHex.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "handshake requires non-empty peerId, tenantId, and nonceHex")
+  }
+
+  let payload = canonicalHello(peerId, tenantId, publicKeyHex, Limits.PROTOCOL_VERSION, nonceHex, timestampMs, &features, &criticalFeatures)
+  let sig = Signer.signDomain(seedHex, Limits.DOMAIN_HANDSHAKE, &payload)?
+
+  Ok(HandshakeHello {
+      peerId: peerId,
+      tenantId: tenantId,
+      publicKeyHex: publicKeyHex,
+      protocolVersion: Limits.PROTOCOL_VERSION,
+      nonceHex: nonceHex,
+      timestampMs: timestampMs,
+      features: features,
+      criticalFeatures: criticalFeatures,
+      signatureHex: sig
+    })
+}
+
+/**
+ * Verifies version, tenant isolation, replay skew/nonce uniqueness, critical extensions, key trust,
+ * and Ed25519 signature, returning the updated `ReplayGuard` and `NegotiatedSession`.
+ *
+ * @param hello incoming signed greeting
+ * @param root active peer trust root
+ * @param guard replay protection guard
+ * @param expectedTenantId local tenant security domain
+ * @param localFeatures features supported by this node
+ * @param nowMs current timestamp in milliseconds
+ * @returns `(updatedReplayGuard, NegotiatedSession)`
+ */
+
+@since("0.1.0")
+export fn verifyAndNegotiate(
+  hello: &HandshakeHello,
+  root: &TrustRoot,
+  guard: &ReplayGuard,
+  expectedTenantId: Str,
+  localFeatures: &Array[Str],
+  nowMs: Int
+) -> Threaded[ReplayGuard, NegotiatedSession] {
+  verifyAndNegotiateWithProfile(hello, root, guard, expectedTenantId, localFeatures, Profiles.Terrestrial, nowMs)
+}
+
+/**
+ * Verifies version, tenant isolation, delay-profile skew window (terrestrial, orbital, or deep-space),
+ * nonce uniqueness, critical extensions, key trust, and Ed25519 signature.
+ *
+ * @param hello incoming signed greeting
+ * @param root active peer trust root
+ * @param guard replay protection guard
+ * @param expectedTenantId local tenant security domain
+ * @param localFeatures features supported by this node
+ * @param delayProfile propagation delay regime governing replay skew bounds
+ * @param nowMs current timestamp in milliseconds
+ * @returns `(updatedReplayGuard, NegotiatedSession)`
+ */
+
+@since("0.1.0")
+export fn verifyAndNegotiateWithProfile(
+  hello: &HandshakeHello,
+  root: &TrustRoot,
+  guard: &ReplayGuard,
+  expectedTenantId: Str,
+  localFeatures: &Array[Str],
+  delayProfile: DelayProfile,
+  nowMs: Int
+) -> Threaded[ReplayGuard, NegotiatedSession] {
+  if hello.protocolVersion != Limits.PROTOCOL_VERSION {
+    return Error.fail(Error.ProtocolViolation, "handshake protocol version mismatch or downgrade")
+  }
+
+  if hello.tenantId != expectedTenantId {
+    return Error.fail(Error.TenantIsolation, "handshake tenant does not match local security domain")
+  }
+
+  let maxSkew = Profiles.delaySpec(delayProfile).maxHandshakeSkewMs
+  let skew = if nowMs >= hello.timestampMs { nowMs - hello.timestampMs } else { hello.timestampMs - nowMs }
+
+  if skew > maxSkew {
+    return Error.fail(Error.Expired, "handshake timestamp outside delay-profile skew window")
+  }
+
+  if hasNonce(guard, hello.nonceHex) {
+    return Error.fail(Error.ProtocolViolation, "replayed handshake nonce rejected")
+  }
+
+  for req in hello.criticalFeatures {
+    if !containsStr(localFeatures, req) {
+      return Error.fail(Error.Unsupported, "unknown critical handshake extension: " + req)
+    }
+  }
+
+  Identities.isKeyTrusted(root, hello.publicKeyHex)?
+
+  let payload = canonicalHello(
+    hello.peerId,
+    hello.tenantId,
+    hello.publicKeyHex,
+    hello.protocolVersion,
+    hello.nonceHex,
+    hello.timestampMs,
+      &hello.features,
+      &hello.criticalFeatures
+  )
+
+  if !Signer.verifyDomain(hello.publicKeyHex, Limits.DOMAIN_HANDSHAKE, &payload, hello.signatureHex) {
+    return Error.fail(Error.SignatureInvalid, "handshake Ed25519 signature invalid")
+  }
+
+  let nextGuard = ReplayGuard{seenNonces: guard.seenNonces.insert(hello.nonceHex, nowMs)}
+  let active = intersect(&hello.features, localFeatures)
+  let session = NegotiatedSession {
+    remotePeerId: hello.peerId,
+    tenantId: hello.tenantId,
+    negotiatedVersion: Limits.PROTOCOL_VERSION,
+    activeFeatures: active
+  }
+
+  Ok((nextGuard, session))
+}
+
+fn hasNonce(guard: &ReplayGuard, nonceHex: Str) -> Bool {
+  match guard.seenNonces.get(nonceHex) {
+    case Some(_) => true
+    case None => false
+  }
+}
+
+fn containsStr(items: &Array[Str], target: Str) -> Bool {
+  for s in *items {
+    if s == target { return true }
+  }
+
+  false
+}
+
+fn intersect(a: &Array[Str], b: &Array[Str]) -> Array[Str] {
+  var out: Array[Str] = []
+
+  for item in *a {
+    if containsStr(b, item) { out = out.push(item) }
+  }
+
+  out
+}
+
+fn joinList(items: &Array[Str]) -> Str {
+  var out = ""
+
+  for s in *items {
+    out = if out.isEmpty() { s } else { out + "," + s }
+  }
+
+  out
+}
+
+fn canonicalHello(
+  peerId: Str,
+  tenantId: Str,
+  publicKeyHex: Str,
+  version: Int,
+  nonceHex: Str,
+  timestampMs: Int,
+  features: &Array[Str],
+  critical: &Array[Str]
+) -> Bytes {
+  let text =
+  peerId + "|" + tenantId + "|" + publicKeyHex + "|" + version.toText() + "|" + nonceHex + "|" + timestampMs.toText()
+    + "|" + joinList(features) + "|" + joinList(critical)
+
+  Bytes.fromText(text)
+}

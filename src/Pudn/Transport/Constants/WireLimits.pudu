@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Transport.Constants.WireLimits — frame magic, replay skew window, stream limits, and wire validation codes */
+@since("0.1.0")
+module Pudn.Transport.Constants.WireLimits
+
+/// Deterministic 4-byte ASCII wire frame magic prefix.
+@since("0.1.0")
+export const FRAME_MAGIC: Str = "PUDN"
+
+/// Maximum permitted clock skew in milliseconds for replay-protected handshakes (60 seconds).
+@since("0.1.0")
+export const MAX_HANDSHAKE_SKEW_MS: Int = 60000
+
+/// Maximum multiplexed logical streams per peer connection.
+@since("0.1.0")
+export const MAX_STREAMS_PER_CONN: Int = 256
+
+/// Validation code: wire frame magic mismatch.
+@since("0.1.0")
+export const CODE_BAD_FRAME_MAGIC: Str = "PUDN5001"
+
+/// Validation code: wire frame protocol version mismatch.
+@since("0.1.0")
+export const CODE_BAD_FRAME_VERSION: Str = "PUDN5002"
+
+/// Validation code: transport endpoint address empty or invalid.
+@since("0.1.0")
+export const CODE_BAD_ENDPOINT: Str = "PUDN5003"
+
+/// Validation code: logical stream identifier out of bounds.
+@since("0.1.0")
+export const CODE_BAD_STREAM_ID: Str = "PUDN5004"

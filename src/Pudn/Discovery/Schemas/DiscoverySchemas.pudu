@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Discovery.Schemas.DiscoverySchemas — fluent validation schemas for signed provider records */
+@since("0.1.0")
+module Pudn.Discovery.Schemas.DiscoverySchemas
+
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Discovery.Constants.DiscoveryLimits as DiscLimits
+import Pudn.Discovery.Record.PeerRecord {ProviderRecord}
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `ProviderRecord`. */
+@since("0.1.0")
+export fn providerRecordSchema() -> Validator.Validator[ProviderRecord] {
+  Rules.schema([
+      Rules.check("peerId", |r: ProviderRecord| r.peerId, Predicates.isNonEmptyText, DiscLimits.CODE_EMPTY_PEER_ID, "peerId must be non-empty."),
+      Rules.check("objectId", |r: ProviderRecord| r.objectId, Predicates.isNonEmptyText, DiscLimits.CODE_EMPTY_PEER_ID, "objectId must be non-empty."),
+      Rules.check("ttl", |r: ProviderRecord| r.expiresAtMs - r.issuedAtMs, Predicates.isPositive, DiscLimits.CODE_BAD_RECORD_TTL, "provider record TTL must be positive."),
+      Rules.check("endpoints", |r: ProviderRecord| r.endpoints.length(), |n: Int| Predicates.isWithin(n, 1, DiscLimits.MAX_ENDPOINTS_PER_RECORD), DiscLimits.CODE_TOO_MANY_ENDPOINTS, "endpoints count must be in [1, MAX_ENDPOINTS_PER_RECORD].")
+    ])
+}
+
+/** Enforces `providerRecordSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceProviderRecord(record: &ProviderRecord) -> Fallible[ProviderRecord] {
+  Rules.enforce(&providerRecordSchema(), *record)
+}

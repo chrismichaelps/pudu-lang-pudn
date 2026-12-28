@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Transport.Channel.Transport — transport-agnostic profiles, endpoints, and connection lifecycle via Factory tables */
+@since("0.1.0")
+module Pudn.Transport.Channel.Transport
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+
+/** @Pudn.Transport.Channel.Transport.TransportKind — closed set of transport-agnostic delivery profiles */
+@since("0.1.0")
+export type TransportKind =
+  | DirectStream
+  | BrowserDataChannel
+  | RelayTunnel
+  | OriginHttp
+  | LanLocal
+  | InMemoryLoopback
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Channel.Transport.TransportSpec — capabilities and baseline latency of a transport kind */
+@since("0.1.0")
+export type TransportSpec = {
+  name: Str,
+  supportsMultiplexing: Bool,
+  requiresRelay: Bool,
+  outboundOnlySafe: Bool,
+  baseLatencyMs: Float64
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Channel.Transport.ConnectionState — explicit peer connection lifecycle state */
+@since("0.1.0")
+export type ConnectionState =
+  | Disconnected
+  | Handshaking
+  | Connected
+  | Draining
+  | Closed
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Channel.Transport.Endpoint — reachable transport address annotated with region */
+@since("0.1.0")
+export type Endpoint = { kind: TransportKind, address: Str, region: Str } derives Show, Ord, Encode, Decode
+
+const TRANSPORTS: Map[TransportKind, TransportSpec] = mapOf([
+    (DirectStream, TransportSpec{name: "direct-stream", supportsMultiplexing: true, requiresRelay: false, outboundOnlySafe: false, baseLatencyMs: 8.0}),
+    (BrowserDataChannel, TransportSpec{name: "browser-data-channel", supportsMultiplexing: true, requiresRelay: false, outboundOnlySafe: true, baseLatencyMs: 25.0}),
+    (RelayTunnel, TransportSpec{name: "relay-tunnel", supportsMultiplexing: true, requiresRelay: true, outboundOnlySafe: true, baseLatencyMs: 40.0}),
+    (OriginHttp, TransportSpec{name: "origin-http", supportsMultiplexing: true, requiresRelay: false, outboundOnlySafe: true, baseLatencyMs: 35.0}),
+    (LanLocal, TransportSpec{name: "lan-local", supportsMultiplexing: true, requiresRelay: false, outboundOnlySafe: false, baseLatencyMs: 2.0}),
+    (InMemoryLoopback, TransportSpec{name: "in-memory-loopback", supportsMultiplexing: true, requiresRelay: false, outboundOnlySafe: true, baseLatencyMs: 0.5})
+  ])
+
+const DEFAULT_TRANSPORT: TransportSpec = TransportSpec{name: "direct-stream", supportsMultiplexing: true, requiresRelay: false, outboundOnlySafe: false, baseLatencyMs: 8.0}
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind transport profile kind
+ * @returns `TransportSpec`
+ */
+
+@since("0.1.0")
+export fn transportSpec(kind: TransportKind) -> TransportSpec { Option.unwrapOr(TRANSPORTS.get(kind), DEFAULT_TRANSPORT) }
+
+/**
+ * Reports whether `kind` operates in outbound-only firewall environments.
+ *
+ * @param kind transport profile kind
+ * @returns `true` if outbound-only safe
+ */
+
+@since("0.1.0")
+export fn isOutboundSafe(kind: TransportKind) -> Bool { transportSpec(kind).outboundOnlySafe }

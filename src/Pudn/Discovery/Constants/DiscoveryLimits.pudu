@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Discovery.Constants.DiscoveryLimits — record TTL bounds, rate limits, and discovery validation codes */
+@since("0.1.0")
+module Pudn.Discovery.Constants.DiscoveryLimits
+
+/// Maximum transport endpoints permitted per signed provider record.
+@since("0.1.0")
+export const MAX_ENDPOINTS_PER_RECORD: Int = 16
+
+/// Maximum record publications accepted per peer within a single rate-limit window.
+@since("0.1.0")
+export const MAX_PUBLISH_PER_WINDOW: Int = 64
+
+/// Validation code: peerId or objectId must be non-empty.
+@since("0.1.0")
+export const CODE_EMPTY_PEER_ID: Str = "PUDN6001"
+
+/// Validation code: provider record TTL must be positive.
+@since("0.1.0")
+export const CODE_BAD_RECORD_TTL: Str = "PUDN6002"
+
+/// Validation code: endpoint count out of allowed range.
+@since("0.1.0")
+export const CODE_TOO_MANY_ENDPOINTS: Str = "PUDN6003"

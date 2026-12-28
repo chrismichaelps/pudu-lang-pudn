@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Transport.Dtn.Bundle — delay-tolerant store-carry-forward bundles, delivery windows, and custody transfer */
+@since("0.1.0")
+module Pudn.Transport.Dtn.Bundle
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Verify.Verifier as Verifier
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Types.Profile {DelayProfile}
+
+/** @Pudn.Transport.Dtn.Bundle.BundleState — lifecycle state of a store-carry-forward DTN bundle */
+@since("0.1.0")
+export type BundleState =
+  | Queued
+  | InCustody
+  | Delivered
+  | Expired
+  | Dropped
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Dtn.Bundle.BundleStateSpec — lifecycle behavior flags for a DTN bundle state */
+@since("0.1.0")
+export type BundleStateSpec = { name: Str, terminal: Bool, forwardable: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Dtn.Bundle.DtnBundle — self-verifying store-carry-forward bundle with mission delivery window */
+@since("0.1.0")
+export type DtnBundle = {
+  bundleId: Str,
+  objectId: Str,
+  blockDigestHex: Str,
+  payload: Bytes,
+  delayProfile: DelayProfile,
+  createdAtMs: Int,
+  deliveryWindowStartMs: Int,
+  deliveryWindowEndMs: Int,
+  expiresAtMs: Int,
+  custodyPeerId: Str,
+  hopCount: Int,
+  maxHops: Int,
+  priority: Int,
+  state: BundleState
+}
+
+/** @Pudn.Transport.Dtn.Bundle.BundleQueue — bounded custody queue for intermittent satellite, orbital, and offline links */
+@since("0.1.0")
+export type BundleQueue = { maxBundles: Int, bundles: Array[DtnBundle] }
+
+const STATE_SPECS: Map[BundleState, BundleStateSpec] = mapOf([
+    (Queued, BundleStateSpec{name: "queued", terminal: false, forwardable: true}),
+    (InCustody, BundleStateSpec{name: "in-custody", terminal: false, forwardable: true}),
+    (Delivered, BundleStateSpec{name: "delivered", terminal: true, forwardable: false}),
+    (Expired, BundleStateSpec{name: "expired", terminal: true, forwardable: false}),
+    (Dropped, BundleStateSpec{name: "dropped", terminal: true, forwardable: false})
+  ])
+
+const DEFAULT_STATE_SPEC: BundleStateSpec = BundleStateSpec{name: "dropped", terminal: true, forwardable: false}
+
+/**
+ * Resolves the factory specification for `state`.
+ *
+ * @param state DTN bundle lifecycle state
+ * @returns `BundleStateSpec`
+ */
+
+@since("0.1.0")
+export fn stateSpec(state: BundleState) -> BundleStateSpec {
+  Option.unwrapOr(STATE_SPECS.get(state), DEFAULT_STATE_SPEC)
+}
+
+/**
+ * Creates an empty bounded `BundleQueue` holding at most `maxBundles` bundles.
+ *
+ * @param maxBundles maximum queued bundles
+ * @returns empty `BundleQueue`
+ */
+
+@since("0.1.0")
+export fn createQueue(maxBundles: Int) -> BundleQueue {
+  let cap = if maxBundles > 0 { maxBundles } else { 1 }
+
+  BundleQueue{maxBundles: cap, bundles: []}
+}
+
+/**
+ * Verifies payload integrity, TTL, hop limit, and capacity before enqueueing `bundle`.
+ *
+ * @param queue current custody queue
+ * @param bundle candidate DTN bundle
+ * @param nowMs current timestamp in milliseconds
+ * @returns updated `BundleQueue`
+ */
+
+@since("0.1.0")
+export fn enqueue(queue: &BundleQueue, bundle: DtnBundle, nowMs: Int) -> Fallible[BundleQueue] {
+  if bundle.bundleId.isEmpty() || bundle.objectId.isEmpty() || bundle.custodyPeerId.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "DTN bundle requires bundleId, objectId, and custodyPeerId")
+  }
+
+  if bundle.deliveryWindowEndMs < bundle.deliveryWindowStartMs || bundle.expiresAtMs < bundle.createdAtMs {
+    return Error.fail(Error.InvalidArgument, "DTN bundle delivery window and expiration bounds must be monotonic")
+  }
+
+  for existing in queue.bundles {
+    if existing.bundleId == bundle.bundleId {
+      return Error.fail(Error.InvalidArgument, "duplicate DTN bundleId in custody queue: " + bundle.bundleId)
+    }
+  }
+
+  if nowMs > bundle.expiresAtMs {
+    return Error.fail(Error.Expired, "DTN bundle has already expired")
+  }
+
+  if bundle.hopCount >= bundle.maxHops || bundle.maxHops <= 0 {
+    return Error.fail(Error.ResourceExhausted, "DTN bundle hop limit exhausted")
+  }
+
+  if queue.bundles.length() >= queue.maxBundles {
+    return Error.fail(Error.ResourceExhausted, "DTN bundle queue capacity reached")
+  }
+
+  let _ = Verifier.verifyBlock(bundle.blockDigestHex, &bundle.payload)?
+  let accepted = DtnBundle{..bundle, state: Queued}
+
+  Ok(BundleQueue{..*queue, bundles: queue.bundles.push(accepted)})
+}
+
+/**
+ * Transfers verified custody of `bundleId` to `newCustodianPeerId`, incrementing hop count and checking TTL.
+ *
+ * @param queue current custody queue
+ * @param bundleId target bundle identifier
+ * @param newCustodianPeerId next custodian peer identifier
+ * @param nowMs current timestamp in milliseconds
+ * @returns updated `BundleQueue`
+ */
+
+@since("0.1.0")
+export fn transferCustody(queue: &BundleQueue, bundleId: Str, newCustodianPeerId: Str, nowMs: Int) -> Fallible[BundleQueue] {
+  if newCustodianPeerId.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "newCustodianPeerId must be non-empty")
+  }
+
+  var found = false
+  var updated: Array[DtnBundle] = []
+
+  for b in queue.bundles {
+    if b.bundleId == bundleId {
+      found = true
+      if nowMs > b.expiresAtMs { return Error.fail(Error.Expired, "cannot transfer custody of expired bundle") }
+      if b.hopCount + 1 > b.maxHops { return Error.fail(Error.ResourceExhausted, "bundle maxHops exceeded on custody transfer") }
+      updated = updated.push(DtnBundle{..b, custodyPeerId: newCustodianPeerId, hopCount: b.hopCount + 1, state: InCustody})
+    } else {
+      updated = updated.push(b)
+    }
+  }
+
+  if !found { return Error.fail(Error.NotFound, "DTN bundle not found: " + bundleId) }
+
+  Ok(BundleQueue{..*queue, bundles: updated})
+}
+
+/**
+ * Selects all non-expired bundles whose mission delivery window is open at `nowMs`, sorted descending by priority.
+ *
+ * @param queue custody queue
+ * @param nowMs current timestamp in milliseconds
+ * @returns priority-ordered array of forwardable bundles
+ */
+
+@since("0.1.0")
+export fn selectForwardable(queue: &BundleQueue, nowMs: Int) -> Array[DtnBundle] {
+  var ready: Array[DtnBundle] = []
+
+  for b in queue.bundles {
+    let spec = stateSpec(b.state)
+
+    if spec.forwardable && nowMs <= b.expiresAtMs && nowMs >= b.deliveryWindowStartMs && nowMs <= b.deliveryWindowEndMs {
+      ready = ready.push(b)
+    }
+  }
+
+  sortByPriorityDesc(&ready)
+}
+
+/**
+ * Purges expired bundles from `queue` to reclaim scarce spacecraft or edge storage.
+ *
+ * @param queue custody queue
+ * @param nowMs current timestamp in milliseconds
+ * @returns compacted `BundleQueue`
+ */
+
+@since("0.1.0")
+export fn purgeExpired(queue: &BundleQueue, nowMs: Int) -> BundleQueue {
+  var live: Array[DtnBundle] = []
+
+  for b in queue.bundles {
+    if nowMs <= b.expiresAtMs { live = live.push(b) }
+  }
+
+  BundleQueue{..*queue, bundles: live}
+}
+
+fn sortByPriorityDesc(items: &Array[DtnBundle]) -> Array[DtnBundle] {
+  var arr = *items
+  let n = arr.length()
+  var i = 1
+
+  while i < n {
+    let key = arr[i]
+    var j = i - 1
+
+    while j >= 0 && arr[j].priority < key.priority {
+      arr[j + 1] = arr[j]
+      j = j - 1
+    }
+
+    arr[j + 1] = key
+    i = i + 1
+  }
+
+  arr
+}

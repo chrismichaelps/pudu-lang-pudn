@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Transport.Wire.Frame — bounded multiplexed wire frames with magic, version, and size checks */
+@since("0.1.0")
+module Pudn.Transport.Wire.Frame
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Json as Json
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Transport.Constants.WireLimits as WireLimits
+
+/** @Pudn.Transport.Wire.Frame.FrameKind — closed set of PUDN wire message types */
+@since("0.1.0")
+export type FrameKind =
+  | Hello
+  | Welcome
+  | BlockRequest
+  | BlockResponse
+  | Cancel
+  | FeedPush
+  | Ack
+  | ErrorFrame
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Wire.Frame.FrameKindSpec — semantic properties of a wire frame kind */
+@since("0.1.0")
+export type FrameKindSpec = { name: Str, carriesPayload: Bool, isControl: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Wire.Frame.StreamChannelKind — logical multiplexed channel class */
+@since("0.1.0")
+export type StreamChannelKind =
+  | Control
+  | BlockPayload
+  | FeedUpdate
+  | Datagram
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Wire.Frame.ChannelSpec — ordering and priority attributes of a logical channel */
+@since("0.1.0")
+export type ChannelSpec = { name: Str, ordered: Bool, priority: Int } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Transport.Wire.Frame.WireFrame — bounded multiplexed PUDN wire protocol frame */
+@since("0.1.0")
+export type WireFrame = {
+  magic: Str,
+  version: Int,
+  channel: StreamChannelKind,
+  streamId: Int,
+  kind: FrameKind,
+  requestId: Str,
+  digestHex: Str,
+  payloadHex: Str,
+  errorCode: Str
+} derives Show, Ord, Encode, Decode
+
+const FRAME_KINDS: Map[FrameKind, FrameKindSpec] = mapOf([
+    (Hello, FrameKindSpec{name: "hello", carriesPayload: true, isControl: true}),
+    (Welcome, FrameKindSpec{name: "welcome", carriesPayload: true, isControl: true}),
+    (BlockRequest, FrameKindSpec{name: "block-request", carriesPayload: false, isControl: false}),
+    (BlockResponse, FrameKindSpec{name: "block-response", carriesPayload: true, isControl: false}),
+    (Cancel, FrameKindSpec{name: "cancel", carriesPayload: false, isControl: true}),
+    (FeedPush, FrameKindSpec{name: "feed-push", carriesPayload: true, isControl: false}),
+    (Ack, FrameKindSpec{name: "ack", carriesPayload: false, isControl: true}),
+    (ErrorFrame, FrameKindSpec{name: "error", carriesPayload: false, isControl: true})
+  ])
+
+const CHANNELS: Map[StreamChannelKind, ChannelSpec] = mapOf([
+    (Control, ChannelSpec{name: "control", ordered: true, priority: 0}),
+    (BlockPayload, ChannelSpec{name: "block-payload", ordered: false, priority: 1}),
+    (FeedUpdate, ChannelSpec{name: "feed-update", ordered: true, priority: 1}),
+    (Datagram, ChannelSpec{name: "datagram", ordered: false, priority: 2})
+  ])
+
+const DEFAULT_FRAME_SPEC: FrameKindSpec = FrameKindSpec{name: "error", carriesPayload: false, isControl: true}
+const DEFAULT_CHANNEL_SPEC: ChannelSpec = ChannelSpec{name: "control", ordered: true, priority: 0}
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind wire frame kind
+ * @returns `FrameKindSpec`
+ */
+
+@since("0.1.0")
+export fn frameKindSpec(kind: FrameKind) -> FrameKindSpec { Option.unwrapOr(FRAME_KINDS.get(kind), DEFAULT_FRAME_SPEC) }
+
+/**
+ * Resolves the factory specification for `channel`.
+ *
+ * @param channel logical stream channel kind
+ * @returns `ChannelSpec`
+ */
+
+@since("0.1.0")
+export fn channelSpec(channel: StreamChannelKind) -> ChannelSpec { Option.unwrapOr(CHANNELS.get(channel), DEFAULT_CHANNEL_SPEC) }
+
+/**
+ * Constructs a `WireFrame` with canonical magic and protocol version.
+ *
+ * @param channel logical multiplexed channel
+ * @param streamId logical stream identifier
+ * @param kind wire frame kind
+ * @param requestId correlation request ID
+ * @param digestHex optional block or event digest
+ * @param payload raw payload bytes
+ * @param errorCode optional `PUDNxxxx` error code
+ * @returns constructed `WireFrame`
+ */
+
+@since("0.1.0")
+export fn makeFrame(
+  channel: StreamChannelKind,
+  streamId: Int,
+  kind: FrameKind,
+  requestId: Str,
+  digestHex: Str,
+  payload: &Bytes,
+  errorCode: Str
+) -> WireFrame {
+  WireFrame {
+    magic: WireLimits.FRAME_MAGIC,
+    version: Limits.PROTOCOL_VERSION,
+    channel: channel,
+    streamId: streamId,
+    kind: kind,
+    requestId: requestId,
+    digestHex: digestHex,
+    payloadHex: Bytes.encodeHex(payload),
+    errorCode: errorCode
+  }
+}
+
+/**
+ * Serializes `frame` to wire bytes, refusing any frame exceeding `MAX_FRAME_BYTES`.
+ *
+ * @param frame wire frame to serialize
+ * @returns encoded wire bytes
+ */
+
+@since("0.1.0")
+export fn encodeFrame(frame: &WireFrame) -> Fallible[Bytes] {
+  if frame.magic != WireLimits.FRAME_MAGIC {
+    return Error.fail(Error.ProtocolViolation, "wire frame magic mismatch")
+  }
+
+  if frame.version != Limits.PROTOCOL_VERSION {
+    return Error.fail(Error.ProtocolViolation, "unsupported wire frame version")
+  }
+
+  if frame.streamId < 0 || frame.streamId >= WireLimits.MAX_STREAMS_PER_CONN {
+    return Error.fail(Error.ProtocolViolation, "streamId out of permitted connection range")
+  }
+
+  let encoded = Bytes.fromText(Json.encode(&frame.encode()))
+
+  if Bytes.length(&encoded) > Limits.MAX_FRAME_BYTES {
+    return Error.fail(Error.ResourceExhausted, "wire frame exceeds MAX_FRAME_BYTES")
+  }
+
+  Ok(encoded)
+}
+
+/**
+ * Decodes `raw` into a validated `WireFrame`, enforcing `MAX_FRAME_BYTES`, magic, and protocol version.
+ *
+ * @param raw incoming wire bytes
+ * @returns validated `WireFrame`
+ */
+
+@since("0.1.0")
+export fn decodeFrame(raw: &Bytes) -> Fallible[WireFrame] {
+  if Bytes.length(raw) > Limits.MAX_FRAME_BYTES {
+    return Error.fail(Error.ResourceExhausted, "incoming wire frame exceeds MAX_FRAME_BYTES")
+  }
+
+  let Ok(text) = Bytes.toText(raw) else {
+    return Error.fail(Error.ProtocolViolation, "wire frame is not valid UTF-8")
+  }
+  let Ok(parsedJson) = Json.decode(text) else {
+    return Error.fail(Error.ProtocolViolation, "malformed wire frame payload")
+  }
+  let decoded: Result[WireFrame, Json.DecodeError] = WireFrame.decode(&parsedJson)
+  let Ok(frame) = decoded else {
+    return Error.fail(Error.ProtocolViolation, "wire frame schema mismatch")
+  }
+
+  if frame.magic != WireLimits.FRAME_MAGIC {
+    return Error.fail(Error.ProtocolViolation, "invalid wire frame magic header")
+  }
+
+  if frame.version != Limits.PROTOCOL_VERSION {
+    return Error.fail(Error.ProtocolViolation, "wire frame version mismatch or downgrade attempt")
+  }
+
+  if frame.streamId < 0 || frame.streamId >= WireLimits.MAX_STREAMS_PER_CONN {
+    return Error.fail(Error.ProtocolViolation, "wire frame streamId out of bounds")
+  }
+
+  Ok(frame)
+}

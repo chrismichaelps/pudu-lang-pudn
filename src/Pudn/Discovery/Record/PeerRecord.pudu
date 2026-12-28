@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Discovery.Record.PeerRecord — signed, expiring, tenant-scoped provider advertisements */
+@since("0.1.0")
+module Pudn.Discovery.Record.PeerRecord
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Discovery.Constants.DiscoveryLimits as DiscLimits
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+import Pudn.Transport.Channel.Transport {Endpoint}
+import Pudn.Transport.Channel.Transport as Transports
+
+/** @Pudn.Discovery.Record.PeerRecord.ProviderRecord — signed expiring provider advertisement for one opaque objectId */
+@since("0.1.0")
+export type ProviderRecord = {
+  peerId: Str,
+  tenantId: Str,
+  objectId: Str,
+  publicKeyHex: Str,
+  endpoints: Array[Endpoint],
+  siteId: Str,
+  region: Str,
+  issuedAtMs: Int,
+  expiresAtMs: Int,
+  signatureHex: Str
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Signs an expiring, tenant-scoped `ProviderRecord` under `Limits.DOMAIN_RECORD`.
+ *
+ * @param seedHex 32-byte peer Ed25519 seed
+ * @param peerId logical peer identifier
+ * @param tenantId owning tenant identifier
+ * @param objectId opaque object identifier (never human-readable filename)
+ * @param publicKeyHex 32-byte peer public key
+ * @param endpoints reachable transport endpoints
+ * @param siteId logical site identifier
+ * @param region geographic region
+ * @param issuedAtMs issuance timestamp in milliseconds
+ * @param expiresAtMs expiration timestamp in milliseconds
+ * @returns signed `ProviderRecord`
+ */
+
+@since("0.1.0")
+export fn signRecord(
+  seedHex: Str,
+  peerId: Str,
+  tenantId: Str,
+  objectId: Str,
+  publicKeyHex: Str,
+  endpoints: Array[Endpoint],
+  siteId: Str,
+  region: Str,
+  issuedAtMs: Int,
+  expiresAtMs: Int
+) -> Fallible[ProviderRecord] {
+  if peerId.isEmpty() || tenantId.isEmpty() || objectId.isEmpty() || endpoints.isEmpty() || endpoints.length() > DiscLimits.MAX_ENDPOINTS_PER_RECORD {
+    return Error.fail(Error.InvalidArgument, "provider record requires non-empty ids and bounded endpoints")
+  }
+
+  if expiresAtMs <= issuedAtMs {
+    return Error.fail(Error.InvalidArgument, "provider record expiresAtMs must exceed issuedAtMs")
+  }
+
+  let payload = canonicalRecord(peerId, tenantId, objectId, publicKeyHex, &endpoints, siteId, region, issuedAtMs, expiresAtMs)
+  let sig = Signer.signDomain(seedHex, Limits.DOMAIN_RECORD, &payload)?
+
+  Ok(ProviderRecord {
+      peerId: peerId,
+      tenantId: tenantId,
+      objectId: objectId,
+      publicKeyHex: publicKeyHex,
+      endpoints: endpoints,
+      siteId: siteId,
+      region: region,
+      issuedAtMs: issuedAtMs,
+      expiresAtMs: expiresAtMs,
+      signatureHex: sig
+    })
+}
+
+/**
+ * Verifies tenant isolation, TTL expiry, trust root membership, and Ed25519 signature of `record`.
+ *
+ * @param record signed provider record
+ * @param root active trust root
+ * @param expectedTenantId expected tenant security domain
+ * @param nowMs current timestamp in milliseconds
+ * @returns `Ok(true)` if valid and active
+ */
+
+@since("0.1.0")
+export fn verifyRecord(record: &ProviderRecord, root: &TrustRoot, expectedTenantId: Str, nowMs: Int) -> Fallible[Bool] {
+  if record.tenantId != expectedTenantId {
+    return Error.fail(Error.TenantIsolation, "provider record belongs to a different tenant")
+  }
+
+  if nowMs < record.issuedAtMs || nowMs >= record.expiresAtMs {
+    return Error.fail(Error.Expired, "provider record has expired")
+  }
+
+  Identities.isKeyTrusted(root, record.publicKeyHex)?
+
+  let payload = canonicalRecord(
+    record.peerId,
+    record.tenantId,
+    record.objectId,
+    record.publicKeyHex,
+      &record.endpoints,
+    record.siteId,
+    record.region,
+    record.issuedAtMs,
+    record.expiresAtMs
+  )
+
+  if !Signer.verifyDomain(record.publicKeyHex, Limits.DOMAIN_RECORD, &payload, record.signatureHex) {
+    return Error.fail(Error.SignatureInvalid, "provider record Ed25519 signature invalid")
+  }
+
+  Ok(true)
+}
+
+fn canonicalRecord(
+  peerId: Str,
+  tenantId: Str,
+  objectId: Str,
+  publicKeyHex: Str,
+  endpoints: &Array[Endpoint],
+  siteId: Str,
+  region: Str,
+  issuedAtMs: Int,
+  expiresAtMs: Int
+) -> Bytes {
+  var epText = ""
+
+  for e in *endpoints {
+    epText = epText + Transports.transportSpec(e.kind).name + ":" + e.address + "@" + e.region + ";"
+  }
+
+  let text =
+  peerId + "|" + tenantId + "|" + objectId + "|" + publicKeyHex + "|" + siteId + "|" + region
+    + "|" + issuedAtMs.toText() + "|" + expiresAtMs.toText() + "|" + epText
+
+  Bytes.fromText(text)
+}

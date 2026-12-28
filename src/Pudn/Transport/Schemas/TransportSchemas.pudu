@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Transport.Schemas.TransportSchemas — fluent validation schemas for wire frames and endpoints */
+@since("0.1.0")
+module Pudn.Transport.Schemas.TransportSchemas
+
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Transport.Channel.Transport {Endpoint}
+import Pudn.Transport.Constants.WireLimits as WireLimits
+import Pudn.Transport.Wire.Frame {WireFrame}
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `WireFrame`. */
+@since("0.1.0")
+export fn wireFrameSchema() -> Validator.Validator[WireFrame] {
+  Rules.schema([
+      Rules.check("magic", |f: WireFrame| f.magic, |m: Str| m == WireLimits.FRAME_MAGIC, WireLimits.CODE_BAD_FRAME_MAGIC, "wire frame magic must equal PUDN."),
+      Rules.check("version", |f: WireFrame| f.version, |v: Int| v == Limits.PROTOCOL_VERSION, WireLimits.CODE_BAD_FRAME_VERSION, "wire frame version must match protocol version."),
+      Rules.check("streamId", |f: WireFrame| f.streamId, |s: Int| Predicates.isWithin(s, 0, WireLimits.MAX_STREAMS_PER_CONN - 1), WireLimits.CODE_BAD_STREAM_ID, "streamId out of connection bounds.")
+    ])
+}
+
+/** Builds the fluent validator schema for `Endpoint`. */
+@since("0.1.0")
+export fn endpointSchema() -> Validator.Validator[Endpoint] {
+  Rules.schema([
+      Rules.check("address", |e: Endpoint| e.address, Predicates.isNonEmptyText, WireLimits.CODE_BAD_ENDPOINT, "endpoint address must be non-empty.")
+    ])
+}
+
+/** Enforces `wireFrameSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceWireFrame(frame: &WireFrame) -> Fallible[WireFrame] { Rules.enforce(&wireFrameSchema(), *frame) }
+
+/** Enforces `endpointSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceEndpoint(endpoint: &Endpoint) -> Fallible[Endpoint] { Rules.enforce(&endpointSchema(), *endpoint) }

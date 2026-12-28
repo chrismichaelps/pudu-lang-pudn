@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Discovery.Pipeline.Resolver — 5-stage local-first, tenant-isolated, rate-limited provider discovery */
+@since("0.1.0")
+module Pudn.Discovery.Pipeline.Resolver
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Types.Profile {OperatingProfile}
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Discovery.Constants.DiscoveryLimits as DiscLimits
+import Pudn.Discovery.Record.PeerRecord {ProviderRecord}
+import Pudn.Discovery.Record.PeerRecord as Records
+import Pudn.Discovery.Topology.Hierarchy as Topologies
+import Pudn.Discovery.Topology.Hierarchy {TopologyTier}
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+
+/** @Pudn.Discovery.Pipeline.Resolver.DiscoveryStage — 5-stage local-first discovery chain */
+@since("0.1.0")
+export type DiscoveryStage =
+  | LocalProcess
+  | LanDiscovery
+  | WorkspaceRendezvous
+  | DistributedDirectory
+  | OriginFallback
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Discovery.Pipeline.Resolver.StageSpec — priority and public-network requirement of a discovery stage */
+@since("0.1.0")
+export type StageSpec = { name: Str, priority: Int, requiresPublicNetwork: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Discovery.Pipeline.Resolver.DirectoryEntry — registered provider record tagged with discovery stage and topology tier */
+@since("0.1.0")
+export type DirectoryEntry = {
+  stage: DiscoveryStage,
+  tier: TopologyTier,
+  record: ProviderRecord
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Discovery.Pipeline.Resolver.DiscoveryDirectory — tenant-scoped, rate-limited provider registry */
+@since("0.1.0")
+export type DiscoveryDirectory = { entries: Array[DirectoryEntry], publishCounts: Map[Str, Int] }
+
+const STAGES: Map[DiscoveryStage, StageSpec] = mapOf([
+    (LocalProcess, StageSpec{name: "local-process", priority: 0, requiresPublicNetwork: false}),
+    (LanDiscovery, StageSpec{name: "lan-discovery", priority: 1, requiresPublicNetwork: false}),
+    (WorkspaceRendezvous, StageSpec{name: "workspace-rendezvous", priority: 2, requiresPublicNetwork: false}),
+    (DistributedDirectory, StageSpec{name: "distributed-directory", priority: 3, requiresPublicNetwork: true}),
+    (OriginFallback, StageSpec{name: "origin-fallback", priority: 4, requiresPublicNetwork: false})
+  ])
+
+const DEFAULT_STAGE: StageSpec = StageSpec{name: "origin-fallback", priority: 4, requiresPublicNetwork: false}
+
+/**
+ * Resolves the factory specification for `stage`.
+ *
+ * @param stage discovery pipeline stage
+ * @returns `StageSpec`
+ */
+
+@since("0.1.0")
+export fn stageSpec(stage: DiscoveryStage) -> StageSpec { Option.unwrapOr(STAGES.get(stage), DEFAULT_STAGE) }
+
+/**
+ * Creates an empty `DiscoveryDirectory`.
+ *
+ * @returns fresh `DiscoveryDirectory`
+ */
+
+@since("0.1.0")
+export fn createDirectory() -> DiscoveryDirectory { DiscoveryDirectory{entries: [], publishCounts: mapOf([])} }
+
+/**
+ * Publishes a verified, signed `ProviderRecord` into `dir`, enforcing rate limits and signature/TTL validity.
+ *
+ * @param dir discovery directory
+ * @param stage discovery stage owning this advertisement
+ * @param tier locality tier of the provider
+ * @param record signed provider record
+ * @param root active trust root
+ * @param nowMs current timestamp in milliseconds
+ * @returns updated `DiscoveryDirectory`
+ */
+
+@since("0.1.0")
+export fn publish(
+  dir: &DiscoveryDirectory,
+  stage: DiscoveryStage,
+  tier: TopologyTier,
+  record: &ProviderRecord,
+  root: &TrustRoot,
+  nowMs: Int
+) -> Fallible[DiscoveryDirectory] {
+  let count = Option.unwrapOr(dir.publishCounts.get(record.peerId), 0)
+
+  if count >= DiscLimits.MAX_PUBLISH_PER_WINDOW {
+    return Error.fail(Error.ResourceExhausted, "discovery publication rate limit exceeded for peer " + record.peerId)
+  }
+
+  let _ = Records.verifyRecord(record, root, record.tenantId, nowMs)?
+  let entry = DirectoryEntry{stage: stage, tier: tier, record: *record}
+
+  Ok(DiscoveryDirectory{entries: dir.entries.push(entry), publishCounts: dir.publishCounts.insert(record.peerId, count + 1)})
+}
+
+/**
+ * Resolves active, tenant-isolated providers for `(tenantId, objectId)` across the discovery chain,
+ * ordered by stage priority and enterprise locality rank.
+ *
+ * @param dir discovery directory
+ * @param tenantId active tenant security domain
+ * @param objectId requested object identifier
+ * @param profile active operating profile
+ * @param nowMs current timestamp in milliseconds
+ * @returns ordered array of eligible `DirectoryEntry` providers
+ */
+
+@since("0.1.0")
+export fn lookup(
+  dir: &DiscoveryDirectory,
+  tenantId: Str,
+  objectId: Str,
+  profile: OperatingProfile,
+  nowMs: Int
+) -> Array[DirectoryEntry] {
+  let profSpec = Profiles.profileSpec(profile)
+  var matched: Array[DirectoryEntry] = []
+
+  for e in dir.entries {
+    let stSpec = stageSpec(e.stage)
+
+    if stSpec.requiresPublicNetwork && !profSpec.allowsPublicDiscovery { continue }
+
+    if e.record.tenantId != tenantId || e.record.objectId != objectId { continue }
+
+    if nowMs < e.record.issuedAtMs || nowMs >= e.record.expiresAtMs { continue }
+
+    matched = matched.push(e)
+  }
+
+  sortByLocality(&matched)
+}
+
+fn sortByLocality(entries: &Array[DirectoryEntry]) -> Array[DirectoryEntry] {
+  var result = *entries
+  let n = result.length()
+  var i = 1
+
+  while i < n {
+    let key = result[i]
+    var j = i - 1
+
+    while j >= 0 && entryRank(&result[j]) > entryRank(&key) {
+      result[j + 1] = result[j]
+      j = j - 1
+    }
+
+    result[j + 1] = key
+    i = i + 1
+  }
+
+  result
+}
+
+fn entryRank(e: &DirectoryEntry) -> Int {
+  stageSpec(e.stage).priority * 10 + Topologies.tierSpec(e.tier).localityRank
+}
