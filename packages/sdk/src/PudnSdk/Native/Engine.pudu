@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Native.Engine — the compiled engine, as `PudnSdk.Session` and `PudnSdk.Relay` call it */
+@since("0.1.0")
+module PudnSdk.Native.Engine
+
+import Std.Bytes as Bytes
+import Std.Env as Env
+import Std.List as List
+import Std.Option as Option
+import Std.Path as Path
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+
+/** Version of the engine interface these declarations were written for. */
+@since("0.1.0")
+export const ENGINE_ABI: Int = 2
+
+/** Most bytes one read may ask for. */
+@since("0.1.0")
+export const MAX_READ_BYTES: Int = 67108864
+
+const ENGINE_OK: Int = 0
+const MAX_PORT: Int = 65535
+
+/** File names the system loader is asked for, in the order the program's own calls try them. */
+const ENGINE_FILES: Array[Str] = ["pudn_sdk", "libpudn_sdk.dylib", "libpudn_sdk.so", "pudn_sdk.dylib", "pudn_sdk.so"]
+
+/** Names the engine file has when a program carries it. */
+const CARRIED_FILES: Array[Str] = ["libpudn_sdk.dylib", "libpudn_sdk.so", "pudn_sdk.dll"]
+
+/** Places next to an installed program where it may carry the engine. */
+const CARRIED_FOLDERS: Array[Array[Str]] = [["."], ["..", "Frameworks"], ["..", "lib"]]
+
+/** Variable that names an engine file to use instead. */
+@since("0.1.0")
+export const ENGINE_VARIABLE: Str = "PUDN_ENGINE"
+
+const LOAD_LAZILY: Int32 = 1i32
+const NOT_LOADED: UInt64 = 0u64
+
+foreign "c" {
+  fn loadLibrary symbol "dlopen" (name: Str, mode: Int32) -> UInt64
+}
+
+export foreign "pudn_sdk" {
+  type SessionHandle
+  type RelayHandle
+  type TextHandle
+  fn abiVersion symbol "pudn_sdk_abi_version" () -> Int32
+  fn errorText symbol "pudn_sdk_error_text" (code: Int32) -> Str
+  fn textOf symbol "pudn_sdk_text" (text: TextHandle) -> Str
+  fn freeText symbol "pudn_sdk_free" (text: TextHandle) -> ()
+  fn openSession symbol "pudn_session_open_flat" (stateDir: Str, downloadDir: Str, peerPort: Int32, gatewayPort: Int32, reach: Int32, advertise: Str, relay: Str, directory: Str, out session: owned SessionHandle by closeSession) -> Int32
+  fn closeSession symbol "pudn_session_close" (session: SessionHandle) -> ()
+  fn peerPort symbol "pudn_session_peer_port" (session: SessionHandle) -> UInt16
+  fn gatewayPort symbol "pudn_session_gateway_port" (session: SessionHandle) -> UInt16
+  fn addObject symbol "pudn_session_add_flat" (session: SessionHandle, source: Int32, value: Str, name: Str, blockSize: Int64, sign: Int32, downloadDir: Str, paused: Int32, out id: owned TextHandle by freeText) -> Int32
+  fn pauseObject symbol "pudn_session_pause" (session: SessionHandle, id: Str) -> Int32
+  fn resumeObject symbol "pudn_session_resume" (session: SessionHandle, id: Str) -> Int32
+  fn removeObject symbol "pudn_session_remove" (session: SessionHandle, id: Str, deleteData: Int32) -> Int32
+  fn addPeer symbol "pudn_session_add_peer" (session: SessionHandle, id: Str, address: Str) -> Int32
+  fn selectFiles symbol "pudn_session_select" (session: SessionHandle, id: Str, files: &Array[UInt32], count: UInt32 elements of files) -> Int32
+  fn setLimits symbol "pudn_session_set_limits" (session: SessionHandle, download: UInt64, upload: UInt64) -> ()
+  fn readObject symbol "pudn_session_read" (session: SessionHandle, id: Str, offset: UInt64, length: UInt64 bytes of target, target: &mut Array[UInt8]) -> Int32
+  fn statusJson symbol "pudn_session_status_json" (session: SessionHandle, out text: owned TextHandle by freeText) -> Int32
+  fn objectsJson symbol "pudn_session_objects_json" (session: SessionHandle, out text: owned TextHandle by freeText) -> Int32
+  fn objectJson symbol "pudn_session_object_json" (session: SessionHandle, id: Str, out text: owned TextHandle by freeText) -> Int32
+  fn filesJson symbol "pudn_session_files_json" (session: SessionHandle, id: Str, out text: owned TextHandle by freeText) -> Int32
+  fn descriptorText symbol "pudn_session_descriptor" (session: SessionHandle, id: Str, out text: owned TextHandle by freeText) -> Int32
+  fn openRelay symbol "pudn_relay_open_flat" (port: Int32, reach: Int32, directory: Str, out relay: owned RelayHandle by closeRelay) -> Int32
+  fn relayPort symbol "pudn_relay_port" (relay: RelayHandle) -> UInt16
+  fn closeRelay symbol "pudn_relay_close" (relay: RelayHandle) -> ()
+}
+
+/** Refuses a missing engine, which would stop the program at its first call, and one built for another interface. */
+@since("0.1.0")
+export fn requireEngine() -> Result[(), SdkError] {
+  if !isInstalled() {
+    return Err(Problem.problem(Problem.NoEngine, "the PUDN engine library pudn_sdk is not on the library path"))
+  }
+
+  let found = unsafe(foreign) { convertInteger[Int](abiVersion()) }
+
+  if found == Some(ENGINE_ABI) { return Ok(()) }
+
+  Err(Problem.problem(Problem.Unknown, "the installed PUDN engine does not match this SDK"))
+}
+
+/** Loading the engine once by its full path lets every later call find it by name. */
+fn isInstalled() -> Bool {
+  for file in carried().concat(ENGINE_FILES) {
+    if unsafe(foreign) { loadLibrary(file, LOAD_LAZILY) } != NOT_LOADED { return true }
+  }
+
+  false
+}
+
+fn carried() -> Array[Str] {
+  let named = match Env.variable(ENGINE_VARIABLE) {
+    case Some(path) => [path]
+    case None => []
+  }
+  let Ok(program) = Env.executable() else { return named }
+  let home = Path.directoryOf(program)
+  var places = named
+
+  for folder in CARRIED_FOLDERS {
+    for file in CARRIED_FILES { places = places.push(Path.joinAll(&[home].concat(folder).push(file))) }
+  }
+
+  places.filter(|place: Str| Path.isAbsolute(place) && fileExists(place))
+}
+
+/** Turns an engine result code into a `Result`. */
+@since("0.1.0")
+export fn settle(code: Int32) -> Result[(), SdkError] {
+  let plain = Option.unwrapOr(convertInteger[Int](code), ENGINE_OK - 1)
+
+  if plain == ENGINE_OK { return Ok(()) }
+
+  Err(Problem.problem(Problem.reasonFor(plain), unsafe(foreign) { errorText(code) }))
+}
+
+/** Takes the text an engine call produced and releases the engine's copy. */
+@since("0.1.0")
+export fn takeText(answer: (Int32, Option[TextHandle])) -> Result[Str, SdkError] {
+  settle(answer[0])?
+  let Some(held) = answer[1] else { return Err(Problem.problem(Problem.OutOfMemory, "the engine returned no text")) }
+
+  unsafe(foreign) {
+    let text = textOf(held)
+    freeText(held)
+    Ok(text)
+  }
+}
+
+/** Reads `length` verified bytes at `offset`. */
+@since("0.1.0")
+export fn readBytes(session: SessionHandle, id: Str, offset: Int, length: Int) -> Result[Bytes, SdkError] {
+  let refused = Problem.problem(Problem.InvalidInput, "the range to read is not valid")
+
+  if length < 0 || length > MAX_READ_BYTES { return Err(refused) }
+
+  let Some(from) = convertInteger[UInt64](offset) else { return Err(refused) }
+  let Some(size) = convertInteger[UInt64](length) else { return Err(refused) }
+  var target: Array[UInt8] = List.replicate(length, 0u8)
+  let code = unsafe(foreign) { readObject(session, id, from, size, &mut target) }
+
+  settle(code)?
+  Ok(Bytes.fromArray(&target))
+}
+
+/** Turns a port into the form the engine takes; 0 asks for a free one. */
+@since("0.1.0")
+export fn portNumber(port: Int) -> Result[Int32, SdkError] {
+  let refused = Problem.problem(Problem.InvalidInput, "a port must be between 0 and 65535")
+
+  if port < 0 || port > MAX_PORT { return Err(refused) }
+
+  Option.okOr(convertInteger[Int32](port), refused)
+}
+
+/** Turns a yes or no into the form the engine takes. */
+@since("0.1.0")
+export fn flag(value: Bool) -> Int32 { if value { 1i32 } else { 0i32 } }

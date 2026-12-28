@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Client — calls to a running PUDN session over its local gateway */
+@since("0.1.0")
+module PudnSdk.Client
+
+import Std.Concurrent as Concurrent
+import Std.Env as Env
+import Std.Http.Client as HttpClient
+import Std.Http.Client {Limiting}
+import Std.Http as Http
+import Std.Io as Io
+import Std.Json as Json
+import Std.Option as Option
+import Std.Process as Process
+import Std.Result as Result
+import PudnSdk.Model {FileInfo, FileList, ObjectInfo, ObjectList, ShareOptions}
+import PudnSdk.Model as Model
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+
+/** Name of the session program looked up on the search path. */
+@since("0.1.0")
+export const DEFAULT_COMMAND: Str = "pudn"
+
+const LOOPBACK: Str = "127.0.0.1"
+const API_ROOT: Str = "/v1"
+const HOME_VARIABLE: Str = "PUDN_HOME"
+const HOME_FOLDER: Str = "/.pudn"
+const TOKEN_FILE: Str = "/token"
+const SESSION_FILE: Str = "/daemon.json"
+const EMPTY_BODY: Str = "\{\}"
+const POLL_MILLIS: Int = 200
+const REPLY_BYTES: Int = 67108864
+
+/** @PudnSdk.Client.Client — address and token of one session */
+@since("0.1.0")
+export type Client = { origin: Str, token: Str }
+
+/**
+ * Connects to the session whose state folder is `home`, without starting one.
+ *
+ * @param home session state folder
+ * @returns connected `Client`
+ */
+
+@since("0.1.0")
+export fn attach(home: Str) -> Result[Client, SdkError] {
+  let absent = Problem.problem(Problem.NoSession, "no PUDN session is running")
+  let Ok(token) = Io.read(home + TOKEN_FILE) else { return Err(absent) }
+  let Ok(text) = Io.read(home + SESSION_FILE) else { return Err(absent) }
+  let Ok(session) = Json.decode(text) else { return Err(absent) }
+  let Some(portValue) = Json.field(&session, "port") else { return Err(absent) }
+  let Some(port) = Json.asInt(&portValue) else { return Err(absent) }
+  let client = Client{origin: "http://" + LOOPBACK + ":" + show(port), token: token.trim()}
+
+  call(&client, Http.Get, "/status", "")?
+  Ok(client)
+}
+
+/**
+ * Connects to this user's session, starting it with `command` when none is running.
+ *
+ * @param command the `pudn` program, by name or path
+ * @returns connected `Client`
+ */
+
+@since("0.1.0")
+export fn connect(command: Str) -> Result[Client, SdkError] {
+  let home = Env.variableOr(HOME_VARIABLE, Option.unwrapOr(Env.homeDirectory(), "") + HOME_FOLDER)
+  let running = attach(home)
+
+  if Result.isOk(&running) { return running }
+
+  if !Process.succeeded(command, &["list"]) {
+    return Err(Problem.problem(Problem.NoSession, "could not start a session with " + command))
+  }
+
+  attach(home)
+}
+
+/** Shares the file or folder at absolute `path`. */
+@since("0.1.0")
+export fn share(client: &Client, path: Str, options: &ShareOptions) -> Result[ObjectInfo, SdkError] {
+  let named = match options.name {
+    case Some(name) => [("name", Json.Text(name))]
+    case None => []
+  }
+  let base = [("path", Json.Text(path)), ("sign", Json.Boolean(options.sign)), ("blockSize", Json.Number(options.blockSize))]
+
+  addObject(client, &base.concat(named))
+}
+
+/** Downloads a `pudn://` link into absolute folder `to`, or the usual folder when `None`. */
+@since("0.1.0")
+export fn addLink(client: &Client, link: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+  addFrom(client, "link", link, to)
+}
+
+/** Downloads the object that `.pudn` text describes. */
+@since("0.1.0")
+export fn addDescriptor(client: &Client, text: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+  addFrom(client, "descriptor", text, to)
+}
+
+/** Every object in the session. */
+@since("0.1.0")
+export fn list(client: &Client) -> Result[Array[ObjectInfo], SdkError] {
+  let raw = callJson(client, Http.Get, "/objects", "")?
+  let decoded: Result[ObjectList, Json.DecodeError] = ObjectList.decode(&raw)
+  let Ok(held) = decoded else { return Err(unreadable()) }
+
+  Ok(held.objects)
+}
+
+/** Current report of one object. */
+@since("0.1.0")
+export fn get(client: &Client, id: Str) -> Result[ObjectInfo, SdkError] {
+  readObject(&callJson(client, Http.Get, objectPath(id), "")?)
+}
+
+/** Files of one object, once its descriptor is known. */
+@since("0.1.0")
+export fn files(client: &Client, id: Str) -> Result[Array[FileInfo], SdkError] {
+  let raw = callJson(client, Http.Get, objectPath(id) + "/files", "")?
+  let decoded: Result[FileList, Json.DecodeError] = FileList.decode(&raw)
+  let Ok(held) = decoded else { return Err(unreadable()) }
+
+  Ok(held.files)
+}
+
+/** Exact descriptor text of one object, as a `.pudn` file holds it. */
+@since("0.1.0")
+export fn descriptor(client: &Client, id: Str) -> Result[Str, SdkError] {
+  call(client, Http.Get, objectPath(id) + "/descriptor", "")
+}
+
+/** Stops transferring one object. */
+@since("0.1.0")
+export fn pause(client: &Client, id: Str) -> Result[(), SdkError] { act(client, Http.Post, objectPath(id) + "/pause", EMPTY_BODY) }
+
+/** Continues one object, or retries it after an error. */
+@since("0.1.0")
+export fn resume(client: &Client, id: Str) -> Result[(), SdkError] { act(client, Http.Post, objectPath(id) + "/resume", EMPTY_BODY) }
+
+/** Downloads only the files at `indexes`; an empty list means all of them. */
+@since("0.1.0")
+export fn select(client: &Client, id: Str, indexes: &Array[Int]) -> Result[(), SdkError] {
+  let chosen = Json.list(&indexes.map(|index: Int| Json.Number(index)))
+
+  act(client, Http.Post, objectPath(id) + "/select", Json.encode(&Json.object(&[("files", chosen)])))
+}
+
+/** Offers a peer in `host:port` form to one object. */
+@since("0.1.0")
+export fn addPeer(client: &Client, id: Str, address: Str) -> Result[(), SdkError] {
+  act(client, Http.Post, objectPath(id) + "/peers", Json.encode(&Json.object(&[("peer", Json.Text(address))])))
+}
+
+/** Forgets one object; `deleteData` also deletes a finished download, never a shared original. */
+@since("0.1.0")
+export fn remove(client: &Client, id: Str, deleteData: Bool) -> Result[(), SdkError] {
+  act(client, Http.Delete, objectPath(id) + (if deleteData { "?data=1" } else { "" }), "")
+}
+
+/** Caps the whole session in bytes per second; 0 means no limit. */
+@since("0.1.0")
+export fn setLimits(client: &Client, download: Int, upload: Int) -> Result[(), SdkError] {
+  let limits = Json.object(&[("download", Json.Number(download)), ("upload", Json.Number(upload))])
+
+  act(client, Http.Post, "/limits", Json.encode(&limits))
+}
+
+/** Stops the session itself. */
+@since("0.1.0")
+export fn shutdown(client: &Client) -> Result[(), SdkError] { act(client, Http.Post, "/shutdown", EMPTY_BODY) }
+
+/** Waits until names, sizes, and files are known. */
+@since("0.1.0")
+export fn awaitReady(client: &Client, id: Str, millis: Int) -> Result[ObjectInfo, SdkError] {
+  awaitStage(client, id, millis, Model.Known)
+}
+
+/** Waits until every selected file is here and verified. */
+@since("0.1.0")
+export fn awaitDone(client: &Client, id: Str, millis: Int) -> Result[ObjectInfo, SdkError] {
+  awaitStage(client, id, millis, Model.Complete)
+}
+
+fn awaitStage(client: &Client, id: Str, millis: Int, stage: Model.Stage) -> Result[ObjectInfo, SdkError] {
+  let expires = Env.elapsedMilliseconds() + millis
+  var info = get(client, id)?
+
+  while !Model.reached(&info, stage, Env.elapsedMilliseconds() >= expires)? {
+    let _ = Concurrent.sleep(POLL_MILLIS)
+    info = get(client, id)?
+  }
+
+  Ok(info)
+}
+
+fn objectPath(id: Str) -> Str { "/objects/" + id }
+
+fn unreadable() -> SdkError { Problem.problem(Problem.Unreadable, "the session sent something unreadable") }
+
+fn addFrom(client: &Client, kind: Str, value: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+  let folder = match to {
+    case Some(path) => [("downloadDir", Json.Text(path))]
+    case None => []
+  }
+
+  addObject(client, &[(kind, Json.Text(value))].concat(folder))
+}
+
+fn addObject(client: &Client, members: &Array[(Str, Json.Json)]) -> Result[ObjectInfo, SdkError] {
+  readObject(&callJson(client, Http.Post, "/objects", Json.encode(&Json.object(members)))?)
+}
+
+fn readObject(raw: &Json.Json) -> Result[ObjectInfo, SdkError] {
+  let decoded: Result[ObjectInfo, Json.DecodeError] = ObjectInfo.decode(raw)
+  let Ok(info) = decoded else { return Err(unreadable()) }
+
+  Ok(info)
+}
+
+fn act(client: &Client, method: Http.Method, path: Str, body: Str) -> Result[(), SdkError] {
+  call(client, method, path, body)?
+  Ok(())
+}
+
+fn callJson(client: &Client, method: Http.Method, path: Str, body: Str) -> Result[Json.Json, SdkError] {
+  let Ok(raw) = Json.decode(call(client, method, path, body)?) else { return Err(unreadable()) }
+
+  Ok(raw)
+}
+
+/** Sends one request; the token only ever goes to this computer. */
+fn call(client: &Client, method: Http.Method, path: Str, body: Str) -> Result[Str, SdkError] {
+  let plain = Http.withHeader(&Http.request(method, client.origin + API_ROOT + path), "Authorization", "Bearer " + client.token)
+  let request = if body.isEmpty() { plain } else { Http.withBody(&plain, body) }
+  let limits = HttpClient.limits().reaching(&[LOOPBACK]).following(0).reading(REPLY_BYTES)
+  let Ok(reply) = HttpClient.send(&request, &limits) else {
+    return Err(Problem.problem(Problem.NoSession, "the PUDN session is not reachable"))
+  }
+
+  if Http.isSuccess(&reply.status) { return Ok(reply.body) }
+
+  Err(refusal(reply.body))
+}
+
+fn refusal(body: Str) -> SdkError {
+  let unexplained = Problem.problem(Problem.Unknown, "the session refused the request")
+  let Ok(raw) = Json.decode(body) else { return unexplained }
+  let Some(message) = Option.andThen(Json.field(&raw, "error"), |value: Json.Json| Json.asText(&value)) else { return unexplained }
+  let code = Option.andThen(Json.field(&raw, "code"), |value: Json.Json| Json.asInt(&value))
+
+  Problem.problem(Problem.reasonFor(Option.unwrapOr(code, 0)), message)
+}

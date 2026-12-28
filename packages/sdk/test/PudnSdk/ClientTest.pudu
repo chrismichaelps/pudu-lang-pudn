@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.ClientTest — drives two real sessions through the client; needs native/pudn_sdk/build.sh first */
+module PudnSdk.ClientTest
+
+import Std.Env as Env
+import Std.Io as Io
+import Std.Process as Process
+import Std.Result as Result
+import Std.Test as Test
+import PudnSdk.Client as Client
+import PudnSdk.Model as Model
+import PudnSdk.Model {ObjectInfo}
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+
+const PROGRAM: Str = "native/pudn_sdk/pudn"
+const NOTE: Str = "hello from a session"
+const WAIT_MILLIS: Int = 30000
+
+/** @PudnSdk.ClientTest.SessionFacts — what two sessions showed */
+type SessionFacts = {
+  transferred: Bool,
+  filesListed: Bool,
+  descriptorsMatch: Bool,
+  refusalExplained: Bool,
+  pauseHolds: Bool,
+  removalHolds: Bool
+}
+
+const NOTHING_HELD: SessionFacts = SessionFacts {
+  transferred: false,
+  filesListed: false,
+  descriptorsMatch: false,
+  refusalExplained: false,
+  pauseHolds: false,
+  removalHolds: false
+}
+
+/** Starts a session of its own under `home`, on loopback only. */
+fn open(home: Str) -> Result[Client.Client, SdkError] {
+  let arguments = ["PUDN_HOME=" + home, "PUDN_DOWNLOADS=" + home + "/downloads", "PUDN_LOCAL_ONLY=1", "PUDN_NO_DISCOVERY=1", PROGRAM, "list"]
+  let _ = Process.status("/usr/bin/env", &arguments)
+
+  Client.attach(home)
+}
+
+fn stateIs(client: &Client.Client, id: Str, wanted: Model.ObjectState) -> Bool {
+  match Client.get(client, id) {
+    case Ok(info) => Model.stateOf(&info) == wanted
+    case Err(_) => false
+  }
+}
+
+fn refused(client: &Client.Client) -> Bool {
+  match Client.addLink(client, "pudn://v1/nope", None) {
+    case Ok(_) => false
+    case Err(problem) => problem.reason == Problem.InvalidInput && !problem.message.isEmpty()
+  }
+}
+
+fn received(info: &ObjectInfo) -> Bool {
+  Model.stateOf(info) == Model.Seeding && Io.read(info.path) == Ok(NOTE) && info.doneBytes == info.totalBytes
+}
+
+fn exercise(seeder: &Client.Client, viewer: &Client.Client, source: Str) -> Result[SessionFacts, SdkError] {
+  let shared = Client.awaitDone(seeder, Client.share(seeder, source, &Model.defaultShare())?.id, WAIT_MILLIS)?
+  let added = Client.addLink(viewer, shared.link, None)?
+  let finished = Client.awaitDone(viewer, added.id, WAIT_MILLIS)?
+  let arrived = received(&finished)
+  let listed = Client.files(viewer, added.id)?
+  let same = Client.descriptor(viewer, added.id)? == Client.descriptor(seeder, shared.id)?
+
+  Client.pause(viewer, added.id)?
+  let paused = stateIs(viewer, added.id, Model.Paused)
+  Client.resume(viewer, added.id)?
+  Client.awaitDone(viewer, added.id, WAIT_MILLIS)?
+  Client.setLimits(viewer, 0, 0)?
+  let explained = refused(viewer)
+  Client.remove(viewer, added.id, true)?
+  Client.remove(seeder, shared.id, true)?
+
+  Ok(SessionFacts {
+      transferred: arrived,
+      filesListed: listed.map(|file: Model.FileInfo| file.path) == ["note.txt"],
+      descriptorsMatch: same,
+      refusalExplained: explained,
+      pauseHolds: paused,
+      removalHolds: !Io.exists(finished.path) && Io.exists(source) && Result.isErr(&Client.get(viewer, added.id))
+    })
+}
+
+fn stop(client: &Client.Client) -> () {
+  let _ = Client.shutdown(client)
+}
+
+fn observe(root: Str) -> SessionFacts {
+  let source = root + "/note.txt"
+  let _ = Io.write(source, NOTE)
+  let opened = (open(root + "/a"), open(root + "/b"))
+
+  match opened {
+    case (Ok(seeder), Ok(viewer)) => {
+      let facts = exercise(&seeder, &viewer, source)
+      stop(&seeder)
+      stop(&viewer)
+      Result.unwrapOr(facts, NOTHING_HELD)
+    }
+    case _ => NOTHING_HELD
+  }
+}
+
+fn main() -> Int {
+  let root = Env.temporaryDirectory() + "/pudn-sdk-test-" + show(Env.elapsedMilliseconds())
+  let _ = Io.makeDirectory(root)
+  let facts = observe(root)
+  let _ = Process.status("/bin/rm", &["-rf", root])
+  let checks = Test.suite("PudnSdk", &[
+      Test.that("a link moves a file between two sessions", facts.transferred),
+      Test.that("files are listed by path", facts.filesListed),
+      Test.that("both sides hold the same descriptor", facts.descriptorsMatch),
+      Test.that("a refused call explains itself", facts.refusalExplained),
+      Test.that("pause is reported", facts.pauseHolds),
+      Test.that("removal deletes the download and spares the original", facts.removalHolds),
+      Test.that("no session is a clear error", Result.isErr(&Client.attach(root + "/none")))
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

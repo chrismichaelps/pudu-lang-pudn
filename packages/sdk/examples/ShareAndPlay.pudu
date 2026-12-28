@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @ShareAndPlay — shares a path, prints its link and playable address, and serves it until Enter is pressed */
+module ShareAndPlay
+
+import Std.Env as Env
+import Std.Io as Io
+import PudnSdk
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Session as Session
+
+const WAIT_MILLIS: Int = 600000
+
+fn serve(session: &Session.Session, path: Str) -> Result[(), SdkError] {
+  let shared = PudnSdk.share(session, path, WAIT_MILLIS)?
+  let _ = Io.writeLines(&[shared.link, shared.streamUrl, "Press Enter to stop."])
+  let _ = readLine()
+
+  Ok(())
+}
+
+fn run(home: Str, path: Str) -> Result[(), SdkError] {
+  let session = PudnSdk.open(home)?
+  let served = serve(&session, path)
+  Session.close(&session)
+
+  served
+}
+
+fn main() -> Int {
+  let (Some(home), Some(path)) = (Env.at(0), Env.at(1)) else {
+    let _ = Io.writeErrorLine("usage: ShareAndPlay <absolute folder for the session> <absolute path to share>")
+    return 2
+  }
+
+  match run(home, path) {
+    case Ok(_) => 0
+    case Err(problem) => {
+      let _ = Io.writeErrorLine(problem.message)
+      1
+    }
+  }
+}

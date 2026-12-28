@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Reach — who a session or a relay deals with, and where it meets others */
+@since("0.1.0")
+module PudnSdk.Reach
+
+const SEPARATOR: Str = ","
+
+/**
+ * @PudnSdk.Reach.Reach — how far a session goes
+ *
+ * `Announced` lets peers find it: on the local network, through the directory, and through a port the home router opens.
+ * `Quiet` deals with any peer but announces nothing. `ThisMachine` never leaves this computer.
+ */
+
+@since("0.1.0")
+export type Reach =
+  | Announced
+  | Quiet
+  | ThisMachine
+
+/** The engine's number for each `Reach`. */
+@since("0.1.0")
+export fn codeOf(reach: Reach) -> Int32 {
+  match reach {
+    case Announced => 0i32
+    case Quiet => 1i32
+    case ThisMachine => 2i32
+  }
+}
+
+/** Entry points of the directory, in the form the engine takes. */
+@since("0.1.0")
+export fn entryList(entries: &Array[Str]) -> Str { entries.join(SEPARATOR) }

@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk — shortest way to share a path or fetch a link; `PudnSdk.Session` has every call */
+@since("0.1.0")
+module PudnSdk
+
+import PudnSdk.Model as Model
+import PudnSdk.Model {ObjectInfo}
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Session as Session
+
+/** Current semantic version of the SDK. */
+@since("0.1.0")
+export const VERSION: Str = "0.1.0"
+
+/** Opens a session that keeps its state and downloads under absolute folder `home`. */
+@since("0.1.0")
+export fn open(home: Str) -> Result[Session.Session, SdkError] { Session.open(&Session.optionsIn(home)) }
+
+/** Shares the file or folder at absolute `path`; `link` in the answer works while the session is open. */
+@since("0.1.0")
+export fn share(session: &Session.Session, path: Str, millis: Int) -> Result[ObjectInfo, SdkError] {
+  let added = Session.share(session, path, &Model.defaultShare())?
+
+  Session.awaitDone(session, added.id, millis)
+}
+
+/** Downloads `link` and returns the finished object. */
+@since("0.1.0")
+export fn fetch(session: &Session.Session, link: Str, millis: Int) -> Result[ObjectInfo, SdkError] {
+  let added = Session.addLink(session, link, None)?
+
+  Session.awaitDone(session, added.id, millis)
+}

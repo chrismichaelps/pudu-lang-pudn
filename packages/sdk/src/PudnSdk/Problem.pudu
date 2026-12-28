@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Problem — why a call failed, the same way for an own session and a running one */
+@since("0.1.0")
+module PudnSdk.Problem
+
+import Std.List as List
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+
+/** @PudnSdk.Problem.Reason — what kind of failure it was */
+@since("0.1.0")
+export type Reason =
+  | InvalidInput
+  | FileProblem
+  | Damaged
+  | NoPeer
+  | OutOfMemory
+  | Cancelled
+  | NotFound
+  | InUse
+  | Full
+  | Stopped
+  | TimedOut
+  | NoEngine
+  | NoSession
+  | Unreadable
+  | Unknown
+derives Show, Ord
+
+/** @PudnSdk.Problem.SdkError — a `reason` to act on and a `message` to show */
+@since("0.1.0")
+export type SdkError = { reason: Reason, message: Str } derives Show, Ord
+
+/** Factory table from the engine's error codes to `Reason`. */
+const REASON_BY_CODE: Array[(Int, Reason)] = [
+  (-1, InvalidInput),
+  (-2, FileProblem),
+  (-3, Damaged),
+  (-4, NoPeer),
+  (-5, OutOfMemory),
+  (-6, Cancelled),
+  (-7, NotFound),
+  (-8, InUse),
+  (-9, Full)
+]
+
+/** Reason behind an engine error code. */
+@since("0.1.0")
+export fn reasonFor(code: Int) -> Reason {
+  let matching = REASON_BY_CODE.filter(|entry: (Int, Reason)| entry[0] == code)
+
+  Option.unwrapOr(List.first(&matching.map(|entry: (Int, Reason)| entry[1])), Unknown)
+}
+
+/** Builds an `SdkError`. */
+@since("0.1.0")
+export fn problem(reason: Reason, message: Str) -> SdkError { SdkError{reason: reason, message: message} }

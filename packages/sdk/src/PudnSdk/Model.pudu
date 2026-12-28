@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Model — what a PUDN session reports about its objects and files */
+@since("0.1.0")
+module PudnSdk.Model
+
+import Std.Json {Decode, Encode}
+import Std.List as List
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+
+/** @PudnSdk.Model.ObjectState — where an object is in its life */
+@since("0.1.0")
+export type ObjectState =
+  | Queued
+  | Hashing
+  | Resolving
+  | Downloading
+  | Verifying
+  | Seeding
+  | Paused
+  | Failed
+  | Partial
+  | UnknownState
+derives Show, Ord
+
+/** Factory table from the session's state names to `ObjectState`. */
+const STATE_BY_NAME: Array[(Str, ObjectState)] = [
+  ("queued", Queued),
+  ("hashing", Hashing),
+  ("resolving", Resolving),
+  ("downloading", Downloading),
+  ("verifying", Verifying),
+  ("seeding", Seeding),
+  ("paused", Paused),
+  ("error", Failed),
+  ("partial", Partial)
+]
+
+/** @PudnSdk.Model.ObjectInfo — one shared or downloading object; rates are bytes per second */
+@since("0.1.0")
+export type ObjectInfo = {
+  id: Str,
+  state: Str,
+  name: Str,
+  objectId: Str,
+  link: Str,
+  path: Str,
+  streamUrl: Str,
+  error: Str,
+  publisherKey: Str,
+  signed: Bool,
+  downloaded: Bool,
+  totalBytes: Int,
+  doneBytes: Int,
+  blockCount: Int,
+  doneBlocks: Int,
+  fileCount: Int,
+  peersKnown: Int,
+  peersActive: Int,
+  downloadRate: Int,
+  uploadRate: Int,
+  uploadedBytes: Int
+} derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Model.FileInfo — one file inside an object; `streamUrl` works directly in a media player */
+@since("0.1.0")
+export type FileInfo = {
+  index: Int,
+  path: Str,
+  mimeType: Str,
+  kind: Str,
+  offset: Int,
+  length: Int,
+  doneBytes: Int,
+  selected: Bool,
+  playable: Bool,
+  streamUrl: Str
+} derives Show, Ord, Encode, Decode
+
+/**
+ * @PudnSdk.Model.NetworkInfo — reach beyond this network
+ *
+ * `nodes` counts directory nodes that answered lately. `address` is where people outside reach the session, empty when unknown.
+ */
+
+@since("0.1.0")
+export type NetworkInfo = { directory: Bool, nodes: Int, routerOpen: Bool, address: Str } derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Model.StatusInfo — reply that describes the session itself */
+@since("0.1.0")
+export type StatusInfo = { version: Str, peerPort: Int, gatewayPort: Int, objects: Int, network: NetworkInfo } derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Model.ObjectList — reply that lists every object */
+@since("0.1.0")
+export type ObjectList = { objects: Array[ObjectInfo] } derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Model.FileList — reply that lists the files of one object */
+@since("0.1.0")
+export type FileList = { files: Array[FileInfo] } derives Show, Ord, Encode, Decode
+
+/** Typed state of `info`. */
+@since("0.1.0")
+export fn stateOf(info: &ObjectInfo) -> ObjectState {
+  let matching = STATE_BY_NAME.filter(|entry: (Str, ObjectState)| entry[0] == info.state)
+
+  Option.unwrapOr(List.first(&matching.map(|entry: (Str, ObjectState)| entry[1])), UnknownState)
+}
+
+/** Whether every selected file is here and verified. */
+@since("0.1.0")
+export fn isDone(info: &ObjectInfo) -> Bool { stateOf(info) == Seeding || stateOf(info) == Partial }
+
+/** Whether names, sizes, and files are known. */
+@since("0.1.0")
+export fn isReady(info: &ObjectInfo) -> Bool { info.blockCount > 0 }
+
+/** @PudnSdk.Model.ShareOptions — how to share a path; `blockSize` 0 picks one from the size */
+@since("0.1.0")
+export type ShareOptions = { name: Option[Str], sign: Bool, blockSize: Int }
+
+/** Shares under the file's own name, unsigned. */
+@since("0.1.0")
+export fn defaultShare() -> ShareOptions { ShareOptions{name: None, sign: false, blockSize: 0} }
+
+/** @PudnSdk.Model.Stage — a point that a caller can wait for */
+@since("0.1.0")
+export type Stage =
+  | Known
+  | Complete
+
+/** Whether `info` is at `stage`; an error when it stopped, or when `late` and not there yet. */
+@since("0.1.0")
+export fn reached(info: &ObjectInfo, stage: Stage, late: Bool) -> Result[Bool, SdkError] {
+  let there = match stage {
+    case Known => isDone(info) || isReady(info)
+    case Complete => isDone(info)
+  }
+
+  if there { return Ok(true) }
+
+  if stateOf(info) == Failed { return Err(Problem.problem(Problem.Stopped, info.error)) }
+
+  if late { return Err(Problem.problem(Problem.TimedOut, "timed out while " + info.state)) }
+
+  Ok(false)
+}

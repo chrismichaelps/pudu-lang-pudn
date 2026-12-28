@@ -1,0 +1,17 @@
+{
+  "name": "@chrismichaelps/pudn",
+  "version": "0.1.0",
+  "description": "Share, stream, and verify PUDN objects from JavaScript",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "sideEffects": false,
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": { "types": "./src/index.d.ts", "default": "./src/index.js" },
+    "./format": { "types": "./src/format.d.ts", "default": "./src/format.js" },
+    "./node": { "types": "./src/node.d.ts", "default": "./src/node.js" }
+  },
+  "files": ["src", "examples", "README.md"],
+  "scripts": { "test": "node --test test/*.test.js" }
+}

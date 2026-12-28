@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Session — a PUDN session that runs inside this program */
+@since("0.1.0")
+module PudnSdk.Session
+
+import Std.Bytes as Bytes
+import Std.Concurrent as Concurrent
+import Std.Env as Env
+import Std.Json as Json
+import Std.Option as Option
+import PudnSdk.Model {FileInfo, FileList, NetworkInfo, ObjectInfo, ObjectList, ShareOptions, StatusInfo}
+import PudnSdk.Model as Model
+import PudnSdk.Native.Engine as Engine
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Reach as Reach
+
+const STATE_FOLDER: Str = "/state"
+const DOWNLOAD_FOLDER: Str = "/downloads"
+const POLL_MILLIS: Int = 100
+const NOT_GIVEN: Str = ""
+
+/** @PudnSdk.Session.Session — an open session; close it once, and make no call on it afterwards */
+@since("0.1.0")
+export type Session = { handle: Engine.SessionHandle }
+
+/** @PudnSdk.Session.Source — what an object is added from */
+type Source =
+  | FromPath
+  | FromLink
+  | FromDescriptor
+
+/** @PudnSdk.Session.SessionOptions — folders are absolute; port 0 picks a free one; addresses are `host:port`; `directory` lists entry points to find peers through */
+@since("0.1.0")
+export type SessionOptions = {
+  stateDir: Str,
+  downloadDir: Str,
+  peerPort: Int,
+  gatewayPort: Int,
+  reach: Reach.Reach,
+  advertise: Option[Str],
+  relay: Option[Str],
+  directory: Array[Str]
+}
+
+/** The engine's number for each `Source`. */
+fn sourceCode(source: Source) -> Int32 {
+  match source {
+    case FromPath => 0i32
+    case FromLink => 1i32
+    case FromDescriptor => 2i32
+  }
+}
+
+/** Options for a session that keeps everything under absolute folder `home`. */
+@since("0.1.0")
+export fn optionsIn(home: Str) -> SessionOptions {
+  SessionOptions {
+    stateDir: home + STATE_FOLDER,
+    downloadDir: home + DOWNLOAD_FOLDER,
+    peerPort: 0,
+    gatewayPort: 0,
+    reach: Reach.Announced,
+    advertise: None,
+    relay: None,
+    directory: []
+  }
+}
+
+/**
+ * Opens a session and continues the objects it held before.
+ *
+ * @param options folders, ports, and reach
+ * @returns open `Session`; `InUse` when another session holds the state folder
+ */
+
+@since("0.1.0")
+export fn open(options: &SessionOptions) -> Result[Session, SdkError] {
+  Engine.requireEngine()?
+  let advertise = Option.unwrapOr(options.advertise, NOT_GIVEN)
+  let relay = Option.unwrapOr(options.relay, NOT_GIVEN)
+  let directory = Reach.entryList(&options.directory)
+  acceptable(&[options.stateDir, options.downloadDir, advertise, relay, directory])?
+  let peers = Engine.portNumber(options.peerPort)?
+  let gateway = Engine.portNumber(options.gatewayPort)?
+  let opened = unsafe(foreign) {
+    Engine.openSession(options.stateDir, options.downloadDir, peers, gateway, Reach.codeOf(options.reach), advertise, relay, directory)
+  }
+
+  Engine.settle(opened[0])?
+  let Some(handle) = opened[1] else { return Err(Problem.problem(Problem.Unknown, "the engine opened no session")) }
+
+  Ok(Session{handle: handle})
+}
+
+/** Stops every transfer, saves, and releases the session. */
+@since("0.1.0")
+export fn close(session: &Session) -> () {
+  unsafe(foreign) { Engine.closeSession(session.handle) }
+}
+
+/** Port that other peers reach this session on. */
+@since("0.1.0")
+export fn peerPort(session: &Session) -> Int {
+  let port = unsafe(foreign) { Engine.peerPort(session.handle) }
+
+  Option.unwrapOr(convertInteger[Int](port), 0)
+}
+
+/** Port of the local address that stream addresses use. */
+@since("0.1.0")
+export fn gatewayPort(session: &Session) -> Int {
+  let port = unsafe(foreign) { Engine.gatewayPort(session.handle) }
+
+  Option.unwrapOr(convertInteger[Int](port), 0)
+}
+
+/** Shares the file or folder at absolute `path`; hashing goes on in the background. */
+@since("0.1.0")
+export fn share(session: &Session, path: Str, options: &ShareOptions) -> Result[ObjectInfo, SdkError] {
+  add(session, FromPath, path, options, None)
+}
+
+/** Downloads a `pudn://` link into absolute folder `to`, or the session's folder when `None`. */
+@since("0.1.0")
+export fn addLink(session: &Session, link: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+  add(session, FromLink, link, &Model.defaultShare(), to)
+}
+
+/** Downloads the object that `.pudn` text describes. */
+@since("0.1.0")
+export fn addDescriptor(session: &Session, text: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+  add(session, FromDescriptor, text, &Model.defaultShare(), to)
+}
+
+/** How the session stands towards peers beyond this network. */
+@since("0.1.0")
+export fn network(session: &Session) -> Result[NetworkInfo, SdkError] {
+  let text = Engine.takeText(unsafe(foreign) { Engine.statusJson(session.handle) })?
+  let decoded: Result[StatusInfo, Json.DecodeError] = StatusInfo.decode(&parsed(text)?)
+  let Ok(status) = decoded else { return Err(unreadable()) }
+
+  Ok(status.network)
+}
+
+/** Every object in the session. */
+@since("0.1.0")
+export fn list(session: &Session) -> Result[Array[ObjectInfo], SdkError] {
+  let text = Engine.takeText(unsafe(foreign) { Engine.objectsJson(session.handle) })?
+  let decoded: Result[ObjectList, Json.DecodeError] = ObjectList.decode(&parsed(text)?)
+  let Ok(held) = decoded else { return Err(unreadable()) }
+
+  Ok(held.objects)
+}
+
+/** Current report of one object. */
+@since("0.1.0")
+export fn get(session: &Session, id: Str) -> Result[ObjectInfo, SdkError] {
+  acceptable(&[id])?
+  let text = Engine.takeText(unsafe(foreign) { Engine.objectJson(session.handle, id) })?
+  let decoded: Result[ObjectInfo, Json.DecodeError] = ObjectInfo.decode(&parsed(text)?)
+  let Ok(info) = decoded else { return Err(unreadable()) }
+
+  Ok(info)
+}
+
+/** Files of one object, once its descriptor is known. */
+@since("0.1.0")
+export fn files(session: &Session, id: Str) -> Result[Array[FileInfo], SdkError] {
+  acceptable(&[id])?
+  let text = Engine.takeText(unsafe(foreign) { Engine.filesJson(session.handle, id) })?
+  let decoded: Result[FileList, Json.DecodeError] = FileList.decode(&parsed(text)?)
+  let Ok(held) = decoded else { return Err(unreadable()) }
+
+  Ok(held.files)
+}
+
+/** Exact descriptor text of one object, as a `.pudn` file holds it. */
+@since("0.1.0")
+export fn descriptor(session: &Session, id: Str) -> Result[Str, SdkError] {
+  acceptable(&[id])?
+  Engine.takeText(unsafe(foreign) { Engine.descriptorText(session.handle, id) })
+}
+
+/**
+ * Reads verified bytes of one object, waiting for blocks that are not here yet.
+ *
+ * @param offset place in the object; add `FileInfo.offset` to read inside one file
+ * @param length bytes to read, at most `Engine.MAX_READ_BYTES`
+ * @returns exactly `length` bytes
+ */
+
+@since("0.1.0")
+export fn read(session: &Session, id: Str, offset: Int, length: Int) -> Result[Bytes, SdkError] {
+  acceptable(&[id])?
+  Engine.readBytes(session.handle, id, offset, length)
+}
+
+/** Stops transferring one object. */
+@since("0.1.0")
+export fn pause(session: &Session, id: Str) -> Result[(), SdkError] {
+  acceptable(&[id])?
+  Engine.settle(unsafe(foreign) { Engine.pauseObject(session.handle, id) })
+}
+
+/** Continues one object, or retries it after an error. */
+@since("0.1.0")
+export fn resume(session: &Session, id: Str) -> Result[(), SdkError] {
+  acceptable(&[id])?
+  Engine.settle(unsafe(foreign) { Engine.resumeObject(session.handle, id) })
+}
+
+/** Downloads only the files at `indexes`; an empty list means all of them. */
+@since("0.1.0")
+export fn select(session: &Session, id: Str, indexes: &Array[Int]) -> Result[(), SdkError] {
+  acceptable(&[id])?
+  var chosen: Array[UInt32] = []
+
+  for index in *indexes {
+    let Some(plain) = convertInteger[UInt32](index) else { return Err(Problem.problem(Problem.InvalidInput, "a file index is not valid")) }
+    chosen = chosen.push(plain)
+  }
+
+  let count = Option.unwrapOr(convertInteger[UInt32](chosen.length()), 0u32)
+
+  Engine.settle(unsafe(foreign) { Engine.selectFiles(session.handle, id, &chosen, count) })
+}
+
+/** Offers a peer in `host:port` form to one object. */
+@since("0.1.0")
+export fn addPeer(session: &Session, id: Str, address: Str) -> Result[(), SdkError] {
+  acceptable(&[id, address])?
+  Engine.settle(unsafe(foreign) { Engine.addPeer(session.handle, id, address) })
+}
+
+/** Forgets one object; `deleteData` also deletes a finished download, never a shared original. */
+@since("0.1.0")
+export fn remove(session: &Session, id: Str, deleteData: Bool) -> Result[(), SdkError] {
+  acceptable(&[id])?
+  Engine.settle(unsafe(foreign) { Engine.removeObject(session.handle, id, Engine.flag(deleteData)) })
+}
+
+/** Caps the whole session in bytes per second; 0 means no limit. */
+@since("0.1.0")
+export fn setLimits(session: &Session, download: Int, upload: Int) -> Result[(), SdkError] {
+  let refused = Problem.problem(Problem.InvalidInput, "a limit cannot be negative")
+  let Some(down) = convertInteger[UInt64](download) else { return Err(refused) }
+  let Some(up) = convertInteger[UInt64](upload) else { return Err(refused) }
+
+  unsafe(foreign) { Engine.setLimits(session.handle, down, up) }
+  Ok(())
+}
+
+/** Waits until names, sizes, and files are known. */
+@since("0.1.0")
+export fn awaitReady(session: &Session, id: Str, millis: Int) -> Result[ObjectInfo, SdkError] {
+  awaitStage(session, id, millis, Model.Known)
+}
+
+/** Waits until every selected file is here and verified. */
+@since("0.1.0")
+export fn awaitDone(session: &Session, id: Str, millis: Int) -> Result[ObjectInfo, SdkError] {
+  awaitStage(session, id, millis, Model.Complete)
+}
+
+fn awaitStage(session: &Session, id: Str, millis: Int, stage: Model.Stage) -> Result[ObjectInfo, SdkError] {
+  let expires = Env.elapsedMilliseconds() + millis
+  var info = get(session, id)?
+
+  while !Model.reached(&info, stage, Env.elapsedMilliseconds() >= expires)? {
+    let _ = Concurrent.sleep(POLL_MILLIS)
+    info = get(session, id)?
+  }
+
+  Ok(info)
+}
+
+fn add(session: &Session, source: Source, value: Str, options: &ShareOptions, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+  let name = Option.unwrapOr(options.name, NOT_GIVEN)
+  let folder = Option.unwrapOr(to, NOT_GIVEN)
+  acceptable(&[value, name, folder])?
+  let Some(blockSize) = convertInteger[Int64](options.blockSize) else { return Err(Problem.problem(Problem.InvalidInput, "the block size is not valid")) }
+  let answer = unsafe(foreign) {
+    Engine.addObject(session.handle, sourceCode(source), value, name, blockSize, Engine.flag(options.sign), folder, Engine.flag(false))
+  }
+
+  get(session, Engine.takeText(answer)?)
+}
+
+/** The engine reads text up to its first nought, so text that holds one is refused. */
+fn acceptable(texts: &Array[Str]) -> Result[(), SdkError] {
+  for text in *texts {
+    if text.toBytes().contains(Bytes.fromArray(&[0u8])) {
+      return Err(Problem.problem(Problem.InvalidInput, "the text holds a character that is not allowed"))
+    }
+  }
+
+  Ok(())
+}
+
+fn parsed(text: Str) -> Result[Json.Json, SdkError] {
+  let Ok(raw) = Json.decode(text) else { return Err(unreadable()) }
+
+  Ok(raw)
+}
+
+fn unreadable() -> SdkError { Problem.problem(Problem.Unreadable, "the engine sent something unreadable") }

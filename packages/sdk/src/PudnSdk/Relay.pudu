@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Relay — a meeting point for peers that cannot reach each other, and an entry point of the directory; it only sees encrypted traffic */
+@since("0.1.0")
+module PudnSdk.Relay
+
+import Std.Option as Option
+import PudnSdk.Native.Engine as Engine
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Reach as Reach
+
+/** @PudnSdk.Relay.Relay — a running relay; close it once */
+@since("0.1.0")
+export type Relay = { handle: Engine.RelayHandle }
+
+/**
+ * Starts a relay.
+ *
+ * @param wanted port to listen on, or 0 for a free one
+ * @param reach `Quiet` keeps it out of the directory
+ * @param directory other entry points as `host:port`; none starts a directory of its own
+ * @returns running `Relay`
+ */
+
+@since("0.1.0")
+export fn open(wanted: Int, reach: Reach.Reach, directory: &Array[Str]) -> Result[Relay, SdkError] {
+  Engine.requireEngine()?
+  let number = Engine.portNumber(wanted)?
+  let entries = Reach.entryList(directory)
+
+  if entries.contains("\0") { return Err(Problem.problem(Problem.InvalidInput, "an entry point holds a character that is not allowed")) }
+
+  let opened = unsafe(foreign) { Engine.openRelay(number, Reach.codeOf(reach), entries) }
+
+  Engine.settle(opened[0])?
+  let Some(handle) = opened[1] else { return Err(Problem.problem(Problem.Unknown, "the engine opened no relay")) }
+
+  Ok(Relay{handle: handle})
+}
+
+/** Port the relay listens on. */
+@since("0.1.0")
+export fn port(relay: &Relay) -> Int {
+  let number = unsafe(foreign) { Engine.relayPort(relay.handle) }
+
+  Option.unwrapOr(convertInteger[Int](number), 0)
+}
+
+/** Stops the relay. */
+@since("0.1.0")
+export fn close(relay: &Relay) -> () {
+  unsafe(foreign) { Engine.closeRelay(relay.handle) }
+}

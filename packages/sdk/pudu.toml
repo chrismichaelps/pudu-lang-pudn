@@ -1,0 +1,9 @@
+[package]
+name = "@chrismichaelps/pudu-lang-pudn-sdk"
+version = "0.1.0"
+description = "Share, stream, and manage PUDN objects from Pudu programs through a local session"
+license = "Apache-2.0"
+keywords = ["pudn", "sdk", "streaming", "sharing", "p2p"]
+language = ">=0.1.5 <0.2.0"
+source = "src"
+root = "PudnSdk"

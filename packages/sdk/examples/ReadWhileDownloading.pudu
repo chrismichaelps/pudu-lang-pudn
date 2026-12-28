@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @ReadWhileDownloading — reads the start of a linked object before the whole of it has arrived */
+module ReadWhileDownloading
+
+import Std.Env as Env
+import Std.Io as Io
+import PudnSdk
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Session as Session
+
+const WAIT_MILLIS: Int = 60000
+const START_BYTES: Int = 1024
+
+fn start(session: &Session.Session, link: Str) -> Result[Int, SdkError] {
+  let added = Session.addLink(session, link, None)?
+  let known = Session.awaitReady(session, added.id, WAIT_MILLIS)?
+  let wanted = if known.totalBytes < START_BYTES { known.totalBytes } else { START_BYTES }
+
+  Ok(Session.read(session, added.id, 0, wanted)?.length())
+}
+
+fn run(home: Str, link: Str) -> Result[Int, SdkError] {
+  let session = PudnSdk.open(home)?
+  let count = start(&session, link)
+  Session.close(&session)
+
+  count
+}
+
+fn main() -> Int {
+  let (Some(home), Some(link)) = (Env.at(0), Env.at(1)) else {
+    let _ = Io.writeErrorLine("usage: ReadWhileDownloading <absolute folder for the session> <pudn link>")
+    return 2
+  }
+
+  match run(home, link) {
+    case Ok(count) => {
+      let _ = Io.writeLine("read " + show(count) + " verified bytes")
+      0
+    }
+    case Err(problem) => {
+      let _ = Io.writeErrorLine(problem.message)
+      1
+    }
+  }
+}

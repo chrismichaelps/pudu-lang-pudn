@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.SessionTest — runs sessions inside this program; needs the engine library on the loader's path */
+module PudnSdk.SessionTest
+
+import Std.Env as Env
+import Std.Io as Io
+import Std.Test as Test
+import PudnSdk
+import PudnSdk.Model {FileInfo, ObjectInfo}
+import PudnSdk.Model as Model
+import PudnSdk.Problem as Problem
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Reach as Reach
+import PudnSdk.Relay as Relay
+import PudnSdk.Session as Session
+
+const NOTE: Str = "hello from inside a program"
+const SECOND: Str = "a second file"
+const WAIT_MILLIS: Int = 30000
+const SHORT_MILLIS: Int = 300
+const PORT_TOO_HIGH: Int = 70000
+
+/** @PudnSdk.SessionTest.Facts — named outcomes, in the order they were seen */
+type Facts = Array[(Str, Bool)]
+
+fn localOptions(home: Str, peerPort: Int) -> Session.SessionOptions {
+  let base = Session.optionsIn(home)
+
+  Session.SessionOptions {
+    stateDir: base.stateDir,
+    downloadDir: base.downloadDir,
+    peerPort: peerPort,
+    gatewayPort: base.gatewayPort,
+    reach: Reach.ThisMachine,
+    advertise: None,
+    relay: None,
+    directory: []
+  }
+}
+
+fn failedAs[T](outcome: &Result[T, SdkError], reason: Problem.Reason) -> Bool {
+  match outcome {
+    case Ok(_) => false
+    case Err(problem) => problem.reason == reason && !problem.message.isEmpty()
+  }
+}
+
+fn moving(seeder: &Session.Session, viewer: &Session.Session, source: Str) -> Result[Facts, SdkError] {
+  let shared = PudnSdk.share(seeder, source, WAIT_MILLIS)?
+  let got = PudnSdk.fetch(viewer, shared.link, WAIT_MILLIS)?
+  let listed = Session.files(viewer, got.id)?
+  let held = Session.list(viewer)?
+  let text = Session.descriptor(viewer, got.id)?
+  let sent = Session.descriptor(seeder, shared.id)?
+  let whole = Session.read(viewer, got.id, 0, got.totalBytes)?
+  let inside = Session.read(viewer, got.id, listed[0].offset + 6, 4)?
+  let past = Session.read(viewer, got.id, got.totalBytes, 1)
+  let negative = Session.read(viewer, got.id, -1, 1)
+
+  Ok([
+      ("a link moves a folder between two sessions", Io.read(got.path + "/a.txt") == Ok(NOTE) && Io.read(got.path + "/b.txt") == Ok(SECOND)),
+      ("files are listed by path", listed.map(|file: FileInfo| file.path) == ["a.txt", "b.txt"]),
+      ("the session lists its object", held.map(|info: ObjectInfo| info.id) == [got.id]),
+      ("both sides hold the same descriptor", text == sent && !text.isEmpty()),
+      ("bytes can be read directly", whole == (NOTE + SECOND).toBytes() && inside == "from".toBytes()),
+      ("reading outside the object is refused", failedAs(&past, Problem.InvalidInput) && failedAs(&negative, Problem.InvalidInput))
+    ])
+}
+
+fn controlling(seeder: &Session.Session, viewer: &Session.Session, source: Str, folder: Str) -> Result[Facts, SdkError] {
+  let shared = PudnSdk.share(seeder, source, WAIT_MILLIS)?
+  let text = Session.descriptor(seeder, shared.id)?
+
+  for old in Session.list(viewer)? { Session.remove(viewer, old.id, true)? }
+
+  let added = Session.addDescriptor(viewer, text, Some(folder))?
+  Session.select(viewer, added.id, &[1])?
+  let lonely = Session.awaitDone(viewer, added.id, SHORT_MILLIS)
+  Session.addPeer(viewer, added.id, "127.0.0.1:" + show(Session.peerPort(seeder)))?
+  let partial = Session.awaitDone(viewer, added.id, WAIT_MILLIS)?
+  Session.pause(viewer, added.id)?
+  let paused = Model.stateOf(&Session.get(viewer, added.id)?)
+  Session.resume(viewer, added.id)?
+  Session.setLimits(viewer, 0, 0)?
+  let limit = Session.setLimits(viewer, -1, 0)
+  let absentFile = Session.select(viewer, added.id, &[7])
+  let finished = Session.awaitDone(viewer, added.id, WAIT_MILLIS)?
+  Session.remove(viewer, added.id, true)?
+
+  Ok([
+      ("waiting ends when no peer is known", failedAs(&lonely, Problem.TimedOut)),
+      ("a descriptor and a peer are enough to download", Model.isDone(&partial)),
+      ("pause is reported", paused == Model.Paused),
+      ("a negative limit is refused", failedAs(&limit, Problem.InvalidInput)),
+      ("an unknown file is refused", failedAs(&absentFile, Problem.InvalidInput)),
+      ("removal deletes the download and spares the original", !Io.exists(finished.path) && Io.exists(source)),
+      ("a removed object is not found", failedAs(&Session.get(viewer, added.id), Problem.NotFound))
+    ])
+}
+
+fn refusing(session: &Session.Session, home: Str) -> Facts {
+  [
+    ("a damaged link is refused", failedAs(&Session.addLink(session, "pudn://v1/nope", None), Problem.InvalidInput)),
+    ("text with a nought is refused", failedAs(&Session.share(session, "/tmp/a\0b", &Model.defaultShare()), Problem.InvalidInput)),
+    ("a missing path is refused", failedAs(&Session.share(session, home + "/absent", &Model.defaultShare()), Problem.FileProblem)),
+    ("a state folder has one owner", failedAs(&Session.open(&localOptions(home, 0)), Problem.InUse)),
+    ("a port out of range is refused", failedAs(&Session.open(&localOptions(home + "/other", PORT_TOO_HIGH)), Problem.InvalidInput)),
+    ("a relative folder is refused", failedAs(&PudnSdk.open("relative"), Problem.InvalidInput)),
+    ("ports are reported", Session.peerPort(session) > 0 && Session.gatewayPort(session) > 0)
+  ]
+}
+
+/** The link without the addresses in it, so only the directory can say who has the content. */
+fn bare(link: Str) -> Str { link.split("&peer=")[0].split("&relay=")[0] }
+
+fn throughDirectory(root: Str, source: Str, entry: Str) -> Result[Facts, SdkError] {
+  let seeder = Session.open(&Session.SessionOptions{..localOptions(root + "/listed", 0), directory: [entry]})?
+  let viewer = Session.open(&Session.SessionOptions{..localOptions(root + "/looking", 0), directory: [entry]})?
+  let outcome = lookedUp(&seeder, &viewer, source)
+  Session.close(&viewer)
+  Session.close(&seeder)
+
+  outcome
+}
+
+fn lookedUp(seeder: &Session.Session, viewer: &Session.Session, source: Str) -> Result[Facts, SdkError] {
+  let shared = PudnSdk.share(seeder, source, WAIT_MILLIS)?
+  let got = PudnSdk.fetch(viewer, bare(shared.link), WAIT_MILLIS)?
+  let network = Session.network(viewer)?
+
+  Ok([
+      ("a link without addresses is enough with an entry point", Model.isDone(&got) && Io.read(got.path + "/a.txt") == Ok(NOTE)),
+      ("the session reports the directory", network.directory && network.nodes > 0 && !network.routerOpen)
+    ])
+}
+
+fn relaying(root: Str, source: Str) -> Facts {
+  match Relay.open(0, Reach.ThisMachine, &[]) {
+    case Ok(relay) => {
+      let facts = told(throughDirectory(root, source, "127.0.0.1:" + show(Relay.port(&relay))))
+      Relay.close(&relay)
+      facts
+    }
+    case Err(problem) => [("a relay opens: " + problem.message, false)]
+  }
+}
+
+fn both(seeder: &Session.Session, viewer: &Session.Session, source: Str, folder: Str) -> Result[Facts, SdkError] {
+  let moved = moving(seeder, viewer, source)?
+
+  Ok(moved.concat(controlling(seeder, viewer, source, folder)?))
+}
+
+fn told(outcome: Result[Facts, SdkError]) -> Facts {
+  match outcome {
+    case Ok(facts) => facts
+    case Err(problem) => [("no call failed: " + problem.message, false)]
+  }
+}
+
+fn countAfterReopening(home: Str) -> Result[Int, SdkError] {
+  let session = Session.open(&localOptions(home, 0))?
+  let held = Session.list(&session)
+  Session.close(&session)
+
+  Ok(held?.length())
+}
+
+fn observe(root: Str) -> Facts {
+  let source = root + "/pair"
+  let first = root + "/one"
+  let _ = Io.makeDirectory(source)
+  let _ = Io.write(source + "/a.txt", NOTE)
+  let _ = Io.write(source + "/b.txt", SECOND)
+  let opened = (Session.open(&localOptions(first, 0)), Session.open(&localOptions(root + "/two", 0)))
+
+  match opened {
+    case (Ok(seeder), Ok(viewer)) => {
+      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(refusing(&seeder, first))
+      Session.close(&seeder)
+      Session.close(&viewer)
+      facts.concat([("a reopened session keeps its objects", countAfterReopening(first) == Ok(1))])
+    }
+    case _ => [("both sessions open", false)]
+  }
+}
+
+fn main() -> Int {
+  let root = Env.temporaryDirectory() + "/pudn-session-test-" + show(Env.elapsedMilliseconds())
+  let _ = Io.makeDirectory(root)
+  let facts = observe(root).concat(relaying(root, root + "/pair"))
+  let ran = Test.run(&Test.suite("PudnSdk.Session", &facts.map(|fact: (Str, Bool)| Test.that(fact[0], fact[1]))))
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}
