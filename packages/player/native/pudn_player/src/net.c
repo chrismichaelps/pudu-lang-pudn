@@ -1,0 +1,306 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Copyright (C) 2026 Chris M. Perez Santiago
+ */
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE
+#else
+#define _DEFAULT_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include <errno.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
+#include "pudn_net.h"
+#include "pudn_player.h"
+
+#define NET_PACED_CHUNK_BYTES 16384u
+#define V4_MAPPED_PREFIX "::ffff:"
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0 /* Apple hosts use the SO_NOSIGPIPE socket option */
+#endif
+
+/*
+ * NAME
+ *      pudn_endpoint_parse - split "host:port" or "[ipv6]:port"
+ *
+ * SYNOPSIS
+ *      int32_t pudn_endpoint_parse(const char *text, pudn_endpoint *out);
+ *
+ * RETURN VALUE
+ *      Returns PUDN_PLAYER_OK, or PUDN_PLAYER_ERR_ARG when the host is empty,
+ *      contains anything but name or address characters, or the port is not
+ *      within 1..65535.
+ */
+int32_t pudn_endpoint_parse(const char *text, pudn_endpoint *out) {
+  if (text == NULL || out == NULL) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  const char *host = text;
+  const char *colon = strrchr(text, ':');
+  if (colon == NULL || colon == text) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  size_t len = (size_t)(colon - text);
+  int bracketed = text[0] == '[';
+  if (bracketed) {
+    if (len < 3u || text[len - 1u] != ']') {
+      return PUDN_PLAYER_ERR_ARG;
+    }
+    ++host;
+    len -= 2u;
+  }
+  if (len >= sizeof(out->host)) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  for (size_t i = 0u; i < len; ++i) {
+    char c = host[i];
+    int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '_';
+    if (!ok && !(bracketed && (c == ':' || c == '%'))) {
+      return PUDN_PLAYER_ERR_ARG;
+    }
+  }
+  uint32_t port = 0u;
+  const char *p = colon + 1;
+  if (*p == '\0') {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  for (; *p != '\0'; ++p) {
+    if (*p < '0' || *p > '9' || (port = port * 10u + (uint32_t)(*p - '0')) > 65535u) {
+      return PUDN_PLAYER_ERR_ARG;
+    }
+  }
+  if (port == 0u) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  memcpy(out->host, host, len);
+  out->host[len] = '\0';
+  out->port = (uint16_t)port;
+  return PUDN_PLAYER_OK;
+}
+
+void pudn_endpoint_format(const pudn_endpoint *ep, char out[PUDN_NET_ENDPOINT_BYTES]) {
+  int v6 = strchr(ep->host, ':') != NULL;
+  snprintf(out, PUDN_NET_ENDPOINT_BYTES, "%s%s%s:%u", v6 ? "[" : "", ep->host, v6 ? "]" : "", (unsigned)ep->port);
+}
+
+void pudn_net_no_sigpipe(int32_t fd) {
+#ifdef SO_NOSIGPIPE
+  int one = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#else
+  (void)fd;
+#endif
+}
+
+static int connect_within(int fd, const struct sockaddr *addr, socklen_t len, int32_t timeout_ms) {
+  int flags = fcntl(fd, F_GETFL, 0);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    return 0;
+  }
+  if (connect(fd, addr, len) != 0) {
+    struct pollfd pfd = { fd, POLLOUT, 0 };
+    int err = 0;
+    socklen_t elen = sizeof(err);
+    if (errno != EINPROGRESS || poll(&pfd, 1u, timeout_ms) != 1 ||
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0) {
+      return 0;
+    }
+  }
+  return fcntl(fd, F_SETFL, flags) == 0;
+}
+
+/*
+ * NAME
+ *      pudn_net_connect - open a TCP connection with a deadline
+ *
+ * SYNOPSIS
+ *      int32_t pudn_net_connect(const char *host, uint16_t port,
+ *                               int32_t timeout_ms);
+ *
+ * DESCRIPTION
+ *      Resolves host as an IPv4 or IPv6 literal or a DNS name and tries each
+ *      address in turn, giving every attempt timeout_ms.
+ *
+ * RETURN VALUE
+ *      Returns a blocking socket, or PUDN_PLAYER_ERR_NET.
+ */
+int32_t pudn_net_connect(const char *host, uint16_t port, int32_t timeout_ms) {
+  char service[8];
+  struct addrinfo hints;
+  struct addrinfo *list = NULL;
+  if (host == NULL || port == 0u) {
+    return PUDN_PLAYER_ERR_NET;
+  }
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  snprintf(service, sizeof(service), "%u", (unsigned)port);
+  if (getaddrinfo(host, service, &hints, &list) != 0) {
+    return PUDN_PLAYER_ERR_NET;
+  }
+  int32_t found = PUDN_PLAYER_ERR_NET;
+  for (const struct addrinfo *a = list; a != NULL && found < 0; a = a->ai_next) {
+    int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    if (fd < 0) {
+      continue;
+    }
+    pudn_net_no_sigpipe(fd);
+    if (connect_within(fd, a->ai_addr, a->ai_addrlen, timeout_ms)) {
+      found = fd;
+    } else {
+      close(fd);
+    }
+  }
+  freeaddrinfo(list);
+  return found;
+}
+
+/*
+ * NAME
+ *      pudn_net_listen_any - listen on every interface over IPv6 and IPv4
+ *
+ * SYNOPSIS
+ *      int32_t pudn_net_listen_any(uint16_t port, uint16_t *bound_port);
+ *
+ * RETURN VALUE
+ *      Returns a listening socket, or PUDN_PLAYER_ERR_NET.
+ */
+int32_t pudn_net_listen_any(uint16_t port, uint16_t *bound_port) {
+  int fd = socket(AF_INET6, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return pudn_peer_listen_addr(port, 1, bound_port); /* Host without IPv6 */
+  }
+  int off = 0;
+  int on = 1;
+  struct sockaddr_in6 addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin6_family = AF_INET6;
+  addr.sin6_addr = in6addr_any;
+  addr.sin6_port = htons(port);
+  (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+  socklen_t len = sizeof(addr);
+  if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof(off)) != 0 ||
+      bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, SOMAXCONN) != 0 ||
+      getsockname(fd, (struct sockaddr *)&addr, &len) != 0) {
+    close(fd);
+    return PUDN_PLAYER_ERR_NET;
+  }
+  if (bound_port != NULL) {
+    *bound_port = ntohs(addr.sin6_port);
+  }
+  return fd;
+}
+
+/* Visit interface addresses; with host NULL the first LAN IPv4 address wins */
+static int32_t find_interface(const char *host, char out[PUDN_NET_HOST_BYTES]) {
+  struct ifaddrs *list = NULL;
+  int32_t found = 0;
+  if (getifaddrs(&list) != 0) {
+    return 0;
+  }
+  for (const struct ifaddrs *a = list; a != NULL && !found; a = a->ifa_next) {
+    int family = a->ifa_addr != NULL ? a->ifa_addr->sa_family : AF_UNSPEC;
+    socklen_t len = family == AF_INET ? sizeof(struct sockaddr_in) : sizeof(struct sockaddr_in6);
+    char text[PUDN_NET_HOST_BYTES];
+    if ((family != AF_INET && family != AF_INET6) || (a->ifa_flags & IFF_UP) == 0u ||
+        getnameinfo(a->ifa_addr, len, text, sizeof(text), NULL, 0, NI_NUMERICHOST) != 0) {
+      continue;
+    }
+    if (host != NULL) {
+      found = strcmp(host, text) == 0;
+    } else if (family == AF_INET && (a->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) == 0u) {
+      memcpy(out, text, sizeof(text));
+      found = 1;
+    }
+  }
+  freeifaddrs(list);
+  return found;
+}
+
+/* Whether host is a numeric address of this machine */
+int32_t pudn_net_is_local(const char *host) {
+  return host != NULL && find_interface(host, NULL);
+}
+
+int32_t pudn_net_lan_address(char out[PUDN_NET_HOST_BYTES]) {
+  return find_interface(NULL, out) ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_NET;
+}
+
+/* Numeric address of either end of a connected socket */
+int32_t pudn_net_address(int32_t fd, int32_t remote, pudn_endpoint *out) {
+  struct sockaddr_storage addr;
+  socklen_t len = sizeof(addr);
+  char service[8];
+  int rc = remote ? getpeername(fd, (struct sockaddr *)&addr, &len) : getsockname(fd, (struct sockaddr *)&addr, &len);
+  if (rc != 0 || getnameinfo((struct sockaddr *)&addr, len, out->host, sizeof(out->host), service, sizeof(service),
+                             NI_NUMERICHOST | NI_NUMERICSERV) != 0) {
+    return PUDN_PLAYER_ERR_NET;
+  }
+  if (strncmp(out->host, V4_MAPPED_PREFIX, sizeof(V4_MAPPED_PREFIX) - 1u) == 0 && strchr(out->host, '.') != NULL) {
+    memmove(out->host, out->host + sizeof(V4_MAPPED_PREFIX) - 1u, strlen(out->host + sizeof(V4_MAPPED_PREFIX) - 1u) + 1u);
+  }
+  unsigned port = 0u;
+  (void)sscanf(service, "%u", &port);
+  out->port = (uint16_t)port;
+  return PUDN_PLAYER_OK;
+}
+
+static _Thread_local pudn_net_pacer_fn t_pacer = NULL;
+static _Thread_local void *t_pacer_user = NULL;
+
+void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user) {
+  t_pacer = pacer;
+  t_pacer_user = user;
+}
+
+static size_t paced(int32_t sending, size_t len) {
+  if (t_pacer == NULL) {
+    return len;
+  }
+  size_t take = len < NET_PACED_CHUNK_BYTES ? len : NET_PACED_CHUNK_BYTES;
+  t_pacer(t_pacer_user, sending, take);
+  return take;
+}
+
+int32_t pudn_net_send_all(int32_t fd, const void *buf, size_t len) {
+  const uint8_t *p = (const uint8_t *)buf;
+  while (len > 0u) {
+    ssize_t n = send(fd, p, paced(1, len), MSG_NOSIGNAL);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      return PUDN_PLAYER_ERR_NET;
+    }
+    p += n;
+    len -= (size_t)n;
+  }
+  return PUDN_PLAYER_OK;
+}
+
+int32_t pudn_net_recv_all(int32_t fd, void *buf, size_t len) {
+  uint8_t *p = (uint8_t *)buf;
+  while (len > 0u) {
+    ssize_t n = recv(fd, p, paced(0, len), 0);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      return PUDN_PLAYER_ERR_NET;
+    }
+    p += n;
+    len -= (size_t)n;
+  }
+  return PUDN_PLAYER_OK;
+}

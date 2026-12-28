@@ -9,6 +9,8 @@
  *   - On-the-fly SRT-to-WebVTT converter (pudn_subtitle_srt_to_vtt)
  *   - Bounded LZ77 decompressor (pudn_accel_lz_decompress)
  *   - Content-defined FastCDC scanner (pudn_accel_fastcdc_cut)
+ *   - Strict JSON, descriptors, and share links (pudn_descriptor_parse, pudn_uri_parse)
+ *   - HTTP request reader (pudn_http_read_request)
  *
  * Build with libFuzzer (Linux/LLVM):
  *   clang -std=c11 -O1 -g -fsanitize=fuzzer,address,undefined ... fuzz_parsers.c
@@ -22,12 +24,68 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "pudn_accel.h"
+#include "pudn_format.h"
+#include "pudn_http.h"
 #include "pudn_player.h"
 
 #define FUZZ_MAX_INPUT_BYTES 65536u
 #define FUZZ_VTT_OUT_CAP 8192u
 #define FUZZ_LZ_OUT_CAP 4096
+#define FUZZ_HTTP_BYTES 4096u /* Always fits a socket buffer, so writing never blocks */
+#define FUZZ_BODY_BYTES 1024u
+
+/* Whatever parses must encode, and must parse to the same bytes again */
+static void fuzz_descriptor(const char *text, size_t size) {
+  pudn_descriptor *desc = NULL;
+  if (pudn_descriptor_parse(text, size, &desc) != PUDN_PLAYER_OK) {
+    return;
+  }
+  pudn_buf first = { NULL, 0u, 0u, 0 };
+  if (desc->block_size > 0u && pudn_descriptor_encode(desc, &first) == PUDN_PLAYER_OK) {
+    pudn_descriptor *again = NULL;
+    pudn_buf second = { NULL, 0u, 0u, 0 };
+    if (pudn_descriptor_parse(first.data, first.len, &again) != PUDN_PLAYER_OK ||
+        pudn_descriptor_encode(again, &second) != PUDN_PLAYER_OK || strcmp(first.data, second.data) != 0) {
+      abort();
+    }
+    pudn_descriptor_free(again);
+    pudn_buf_free(&second);
+  }
+  pudn_buf_free(&first);
+  pudn_descriptor_free(desc);
+}
+
+static void fuzz_link(const char *text) {
+  pudn_parsed_uri uri;
+  pudn_buf link = { NULL, 0u, 0u, 0 };
+  if (pudn_uri_parse(text, &uri) == PUDN_PLAYER_OK) {
+    pudn_parsed_uri back;
+    if (pudn_link_format(&uri, &link) != PUDN_PLAYER_OK || pudn_uri_parse(link.data, &back) != PUDN_PLAYER_OK ||
+        strcmp(uri.name, back.name) != 0 || uri.peer_count != back.peer_count || uri.relay_count != back.relay_count) {
+      abort();
+    }
+  }
+  pudn_buf_free(&link);
+}
+
+static void fuzz_http(const uint8_t *data, size_t size) {
+  int fds[2];
+  pudn_http_request req;
+  size_t len = size < FUZZ_HTTP_BYTES ? size : FUZZ_HTTP_BYTES;
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+    return;
+  }
+  if (write(fds[0], data, len) == (ssize_t)len) {
+    (void)shutdown(fds[0], SHUT_WR);
+    (void)pudn_http_read_request(fds[1], FUZZ_BODY_BYTES, &req);
+    pudn_http_request_free(&req);
+  }
+  close(fds[0]);
+  close(fds[1]);
+}
 
 /*
  * NAME
@@ -37,7 +95,7 @@
  *     int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
  *
  * DESCRIPTION
- *     Exercises all five untrusted C11 parsers against an arbitrary byte buffer
+ *     Exercises every untrusted C11 parser against an arbitrary byte buffer
  *     without crashing, leaking memory, or triggering undefined behavior.
  *
  * RETURN VALUE
@@ -65,6 +123,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     (void)pudn_accel_lz_decompress((int32_t)clamped, FUZZ_LZ_OUT_CAP);
     (void)pudn_accel_fastcdc_cut((int32_t)clamped, 0, 64, 256, 1024);
   }
+
+  char *text = (char *)malloc(clamped + 1u);
+  if (text != NULL) {
+    memcpy(text, data, clamped);
+    text[clamped] = '\0';
+    fuzz_descriptor(text, clamped);
+    fuzz_link(text);
+    free(text);
+  }
+  fuzz_http(data, clamped);
   return 0;
 }
 
@@ -103,7 +171,7 @@ int main(int argc, char **argv) {
     fprintf(stderr, "Expected at least 3 corpus files, replayed %d\n", replayed);
     return 1;
   }
-  printf("  [OK] P0-FUZZ-01: LLVMFuzzerTestOneInput replayed %d corpus seeds across all 5 parsers cleanly\n",
+  printf("  [OK] P0-FUZZ-01: LLVMFuzzerTestOneInput replayed %d corpus seeds across every parser cleanly\n",
          replayed);
   return 0;
 }

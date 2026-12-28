@@ -22,6 +22,10 @@ SOURCES=(
   "${ACCEL_DIR}/src/geo/haversine.c"
   "${ACCEL_DIR}/src/sync/bloom.c"
   "${ACCEL_DIR}/src/sync/custody.c"
+  "${PLAYER_DIR}/src/json_doc.c"
+  "${PLAYER_DIR}/src/descriptor.c"
+  "${PLAYER_DIR}/src/link.c"
+  "${PLAYER_DIR}/src/net.c"
   "${PLAYER_DIR}/src/mp4_probe.c"
   "${PLAYER_DIR}/src/media_probe.c"
   "${PLAYER_DIR}/src/subtitle.c"
@@ -31,6 +35,7 @@ SOURCES=(
   "${PLAYER_DIR}/src/wan_relay.c"
   "${PLAYER_DIR}/src/stream_engine.c"
   "${PLAYER_DIR}/src/peer_wire.c"
+  "${PLAYER_DIR}/src/http_core.c"
   "${PLAYER_DIR}/src/http_server.c"
 )
 
@@ -82,6 +87,13 @@ echo "=== PUDN SECURITY LAB: P6 LIVE P2P DEMAND-STREAMING & SEEK STRESS ==="
 run_suite "p6_stream"    "${LAB_DIR}/p6_live_p2p_stream.c"  "undefined"
 bash "${LAB_DIR}/p6_live_stream_e2e.sh"
 
+echo "=== PUDN SECURITY LAB: P7 MULTI-FORMAT & DYNAMIC BLOCK-SIZE ==="
+bash "${LAB_DIR}/p7_formats_and_blocks.sh"
+
+echo "=== PUDN SECURITY LAB: P8 DESCRIPTOR, LINK & HTTP CONFORMANCE ==="
+run_suite "p8_format"   "${LAB_DIR}/p8_format_link_http.c" "undefined"
+bash "${LAB_DIR}/p8_node_regressions.sh"
+
 # Probe host TSan runtime support (runs automatically on Linux CI & compatible macOS toolchains)
 if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=thread - -o /tmp/pudn_tsan_probe 2>/dev/null && /tmp/pudn_tsan_probe 2>/dev/null; then
   rm -f /tmp/pudn_tsan_probe
@@ -94,4 +106,4 @@ else
   echo "=== [SKIP] Host TSan runtime unavailable on this OS toolchain (UBSan + 8-thread concurrency passed) ==="
 fi
 
-echo "ALL PUDN SECURITY LAB P0/P1/P2/P3/P4/P5/P6 SUITES PASSED!"
+echo "ALL PUDN SECURITY LAB P0/P1/P2/P3/P4/P5/P6/P7/P8 SUITES PASSED!"

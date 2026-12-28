@@ -17,13 +17,14 @@
 extern "C" {
 #endif
 
-#define PUDN_PLAYER_ABI_VERSION 5
+#define PUDN_PLAYER_ABI_VERSION 6
 #define PUDN_PLAYER_MAX_BLOCKS 65536u
 #define PUDN_PLAYER_MAX_BUNDLE_FILES 512u
 #define PUDN_PLAYER_DEFAULT_BLOCK_BYTES 16384u
+#define PUDN_PLAYER_MAX_BLOCK_BYTES (4u * 1024u * 1024u) /* 4 MiB block cap */
 #define PUDN_PLAYER_DEFAULT_HTTP_PORT 8765u
-#define PUDN_HTTP_OPEN_RANGE_CAP_BYTES (1024u * 1024u)
 #define PUDN_HTTP_STREAM_SLICE_BYTES (256u * 1024u)
+#define PUDN_SHARE_LINK_BYTES 1536u /* Longest name, fully percent-encoded, plus digests */
 #define PUDN_PLAYER_LOOPBACK_IPV4 0x7F000001u
 #define PUDN_PLAYER_LOOPBACK_HOST "127.0.0.1"
 #define PUDN_PLAYER_LAN_HOST "0.0.0.0"
@@ -48,6 +49,7 @@ extern "C" {
 #define PUDN_PLAYER_ERR_INTEGRITY (-3)
 #define PUDN_PLAYER_ERR_NET (-4)
 #define PUDN_PLAYER_ERR_OOM (-5)
+#define PUDN_PLAYER_ERR_CANCELLED (-6)
 
 typedef enum {
   PUDN_MEDIA_UNKNOWN = 0,
@@ -94,7 +96,8 @@ typedef struct {
 typedef struct {
   char object_id[160];
   char merkle_root[65];
-  char share_link[384];
+  char meta_hex[65];    /* SHA-256 of the exact descriptor bytes */
+  char share_link[PUDN_SHARE_LINK_BYTES];
   uint64_t total_bytes;
   uint32_t block_count;
   uint32_t file_count;
@@ -204,6 +207,7 @@ int32_t pudn_stream_read_range(
 int32_t pudn_stream_get_stats(const pudn_stream_ctx *ctx, pudn_stream_stats *out);
 int32_t pudn_stream_get_mp4_info(const pudn_stream_ctx *ctx, pudn_mp4_info *out);
 int32_t pudn_stream_get_media_info(const pudn_stream_ctx *ctx, pudn_media_info *out);
+int32_t pudn_stream_block_span(const pudn_stream_ctx *ctx, uint32_t index, uint64_t *offset, uint32_t *length);
 int32_t pudn_stream_block_digest_hex(const pudn_stream_ctx *ctx, uint32_t index, char out_hex[65]);
 int32_t pudn_stream_is_block_verified(const pudn_stream_ctx *ctx, uint32_t index);
 const char *pudn_stream_share_link(const pudn_stream_ctx *ctx);
@@ -253,6 +257,7 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
 #define PUDN_CAP_RS_FEC (1u << 2)
 #define PUDN_CAP_PEX    (1u << 3)
 #define PUDN_CAP_DTN    (1u << 4)
+#define PUDN_CAP_MAP    (1u << 5) /* Peer answers PUDN_WIRE_MAP */
 
 /* Encrypted persistent wire frame types */
 #define PUDN_WIRE_HAVE  1u
@@ -262,10 +267,12 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
 #define PUDN_WIRE_REG   5u
 #define PUDN_WIRE_BYE   6u
 #define PUDN_WIRE_DESC  7u
+#define PUDN_WIRE_MAP   8u /* Root digest in, one bit per held block out */
 
-#define PUDN_MAX_DESC_BYTES (4u * 1024u * 1024u) /* 4 MiB descriptor cap */
+#define PUDN_MAX_DESC_BYTES (16u * 1024u * 1024u) /* 16 MiB descriptor cap */
 #define PUDN_DESC_CHUNK_BYTES 12288u
 #define PUDN_URI_MAX_PEERS 8u
+#define PUDN_URI_MAX_RELAYS 4u
 
 typedef struct {
   int fd;
@@ -280,8 +287,12 @@ typedef struct {
 typedef struct {
   char object_id[160];
   char root_hex[65];
+  char meta_hex[65];    /* Empty when the link does not bind metadata */
+  char name[256];       /* Unauthenticated display hint */
   char peers[PUDN_URI_MAX_PEERS][96];
   uint32_t peer_count;
+  char relays[PUDN_URI_MAX_RELAYS][96]; /* Meeting points for peers behind NAT */
+  uint32_t relay_count;
 } pudn_parsed_uri;
 
 /* Thread-safe SHA-256 and Merkle helpers synchronized with the AEAD staging lock */

@@ -10,10 +10,13 @@
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
+#include "pudn_net.h"
 #include "pudn_player.h"
 
 #define STUN_REQ_MAGIC "PBND"
+#define STUN_REPLY_SEC 3 /* Datagrams get lost, so never wait forever */
 #define STUN_RES_MAGIC "PMAP"
 #define RELAY_MAGIC "PRLY"
 #define RELAY_JOIN_BYTES 36u /* 4B magic + 32B session id */
@@ -132,6 +135,8 @@ int32_t pudn_stun_probe(
     close(fd);
     return PUDN_PLAYER_ERR_NET;
   }
+  struct timeval wait = { STUN_REPLY_SEC, 0 };
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
   uint8_t rep[14];
   ssize_t n = recvfrom(fd, rep, sizeof(rep), 0, NULL, NULL);
   close(fd);
@@ -166,30 +171,6 @@ int32_t pudn_relay_listen(uint16_t port, uint16_t *bound_port) {
   return pudn_peer_listen(port, bound_port);
 }
 
-static int recv_fixed(int fd, uint8_t *buf, size_t len) {
-  size_t off = 0u;
-  while (off < len) {
-    ssize_t n = recv(fd, buf + off, len - off, 0);
-    if (n <= 0) {
-      return PUDN_PLAYER_ERR_NET;
-    }
-    off += (size_t)n;
-  }
-  return PUDN_PLAYER_OK;
-}
-
-static int send_fixed(int fd, const uint8_t *buf, size_t len) {
-  size_t off = 0u;
-  while (off < len) {
-    ssize_t n = send(fd, buf + off, len - off, 0);
-    if (n <= 0) {
-      return PUDN_PLAYER_ERR_NET;
-    }
-    off += (size_t)n;
-  }
-  return PUDN_PLAYER_OK;
-}
-
 /*
  * NAME
  *      pudn_relay_serve_pair - splice two NAT-traversal peers by session ID
@@ -214,7 +195,7 @@ int32_t pudn_relay_serve_pair(int32_t listen_fd) {
     return PUDN_PLAYER_ERR_NET;
   }
   uint8_t ja[RELAY_JOIN_BYTES];
-  if (recv_fixed(fa, ja, sizeof(ja)) != PUDN_PLAYER_OK || memcmp(ja, RELAY_MAGIC, 4u) != 0) {
+  if (pudn_net_recv_all(fa, ja, sizeof(ja)) != PUDN_PLAYER_OK || memcmp(ja, RELAY_MAGIC, 4u) != 0) {
     close(fa);
     return PUDN_PLAYER_ERR_NET;
   }
@@ -224,7 +205,7 @@ int32_t pudn_relay_serve_pair(int32_t listen_fd) {
     return PUDN_PLAYER_ERR_NET;
   }
   uint8_t jb[RELAY_JOIN_BYTES];
-  if (recv_fixed(fb, jb, sizeof(jb)) != PUDN_PLAYER_OK || memcmp(jb, RELAY_MAGIC, 4u) != 0 ||
+  if (pudn_net_recv_all(fb, jb, sizeof(jb)) != PUDN_PLAYER_OK || memcmp(jb, RELAY_MAGIC, 4u) != 0 ||
       memcmp(ja + 4, jb + 4, 32u) != 0) {
     close(fa);
     close(fb);
@@ -232,8 +213,8 @@ int32_t pudn_relay_serve_pair(int32_t listen_fd) {
   }
 
   const uint8_t ok[2] = { 'O', 'K' };
-  (void)send_fixed(fa, ok, 2u);
-  (void)send_fixed(fb, ok, 2u);
+  (void)pudn_net_send_all(fa, ok, 2u);
+  (void)pudn_net_send_all(fb, ok, 2u);
 
   uint8_t buf[RELAY_SPLICE_BUF];
   for (;;) {
@@ -247,13 +228,13 @@ int32_t pudn_relay_serve_pair(int32_t listen_fd) {
     }
     if (FD_ISSET(fa, &rfds)) {
       ssize_t n = recv(fa, buf, sizeof(buf), 0);
-      if (n <= 0 || send_fixed(fb, buf, (size_t)n) != PUDN_PLAYER_OK) {
+      if (n <= 0 || pudn_net_send_all(fb, buf, (size_t)n) != PUDN_PLAYER_OK) {
         break;
       }
     }
     if (FD_ISSET(fb, &rfds)) {
       ssize_t n = recv(fb, buf, sizeof(buf), 0);
-      if (n <= 0 || send_fixed(fa, buf, (size_t)n) != PUDN_PLAYER_OK) {
+      if (n <= 0 || pudn_net_send_all(fa, buf, (size_t)n) != PUDN_PLAYER_OK) {
         break;
       }
     }
@@ -300,8 +281,8 @@ int32_t pudn_relay_connect(const char *relay_host, uint16_t relay_port, const ch
   memcpy(join, RELAY_MAGIC, 4u);
   memcpy(join + 4, session_id, 32u);
   uint8_t ack[2];
-  if (send_fixed(fd, join, sizeof(join)) != PUDN_PLAYER_OK ||
-      recv_fixed(fd, ack, 2u) != PUDN_PLAYER_OK ||
+  if (pudn_net_send_all(fd, join, sizeof(join)) != PUDN_PLAYER_OK ||
+      pudn_net_recv_all(fd, ack, 2u) != PUDN_PLAYER_OK ||
       ack[0] != 'O' || ack[1] != 'K') {
     close(fd);
     return PUDN_PLAYER_ERR_NET;

@@ -143,6 +143,34 @@ static const pudn_media_factory_spec DEFAULT_BINARY_SPEC = {
   PUDN_MEDIA_BINARY, 0, 0, "application/octet-stream", "binary", NULL, NULL
 };
 
+/* Extensions whose name differs from the container label in the factory table */
+static const struct { const char *ext; const char *container; } EXTENSION_ALIASES[] = {
+  { ".m4v", "mp4" }, { ".jpg", "jpeg" }, { ".oga", "ogg" }, { ".txt", "text" }, { ".md", "text" }
+};
+
+static const pudn_media_factory_spec *spec_from_extension(const char *filename) {
+  const char *dot = strrchr(filename, '.');
+  if (dot == NULL) {
+    return NULL;
+  }
+  const char *container = dot + 1;
+  for (size_t i = 0u; i < sizeof(EXTENSION_ALIASES) / sizeof(EXTENSION_ALIASES[0]); ++i) {
+    if (has_ext_ci(filename, EXTENSION_ALIASES[i].ext)) {
+      container = EXTENSION_ALIASES[i].container;
+    }
+  }
+  for (size_t i = 0u; i < sizeof(MEDIA_FACTORY_TABLE) / sizeof(MEDIA_FACTORY_TABLE[0]); ++i) {
+    char ext[20];
+    char wanted[20];
+    snprintf(ext, sizeof(ext), ".%s", MEDIA_FACTORY_TABLE[i].container);
+    snprintf(wanted, sizeof(wanted), ".%s", container);
+    if (has_ext_ci(wanted, ext)) {
+      return &MEDIA_FACTORY_TABLE[i];
+    }
+  }
+  return NULL;
+}
+
 static void apply_factory_spec(
   const pudn_media_factory_spec *spec,
   const uint8_t *data,
@@ -195,7 +223,8 @@ const char *pudn_media_kind_name(int32_t kind) {
  * DESCRIPTION
  *      Evaluates MEDIA_FACTORY_TABLE in priority order against the byte prefix
  *      and filename, applying the first matching descriptor and any container
- *      enrichment hook. Falls back to DEFAULT_BINARY_SPEC when no entry matches.
+ *      enrichment hook. With no bytes to inspect the file extension decides.
+ *      Falls back to DEFAULT_BINARY_SPEC when no entry matches.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK on success, or PUDN_PLAYER_ERR_ARG on invalid
@@ -222,7 +251,8 @@ int32_t pudn_media_probe_buf(
     }
   }
 
-  apply_factory_spec(&DEFAULT_BINARY_SPEC, data, len, out);
+  const pudn_media_factory_spec *named = len == 0u ? spec_from_extension(out->filename) : NULL;
+  apply_factory_spec(named != NULL ? named : &DEFAULT_BINARY_SPEC, data, len, out);
   return PUDN_PLAYER_OK;
 }
 

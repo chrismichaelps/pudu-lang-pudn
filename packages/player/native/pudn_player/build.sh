@@ -23,6 +23,10 @@ CC_BIN="${CC:-clang}"
 "${CC_BIN}" -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared -pthread \
   -I"${SCRIPT_DIR}/include" \
   -I"${ACCEL_DIR}/include" \
+  "${SCRIPT_DIR}/src/json_doc.c" \
+  "${SCRIPT_DIR}/src/descriptor.c" \
+  "${SCRIPT_DIR}/src/link.c" \
+  "${SCRIPT_DIR}/src/net.c" \
   "${SCRIPT_DIR}/src/mp4_probe.c" \
   "${SCRIPT_DIR}/src/media_probe.c" \
   "${SCRIPT_DIR}/src/subtitle.c" \
@@ -32,6 +36,7 @@ CC_BIN="${CC:-clang}"
   "${SCRIPT_DIR}/src/wan_relay.c" \
   "${SCRIPT_DIR}/src/stream_engine.c" \
   "${SCRIPT_DIR}/src/peer_wire.c" \
+  "${SCRIPT_DIR}/src/http_core.c" \
   "${SCRIPT_DIR}/src/http_server.c" \
   "${ACCEL_DIR}/libpudn_accel.${EXT}" \
   -Wl,-rpath,"${ACCEL_DIR}" \

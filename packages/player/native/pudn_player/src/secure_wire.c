@@ -14,6 +14,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "pudn_accel.h"
+#include "pudn_net.h"
 #include "pudn_player.h"
 
 #define SECURE_MAGIC "PSW1"
@@ -43,9 +44,8 @@ static void secure_wipe(void *ptr, size_t len) {
  *                                     char out_hex[65]);
  *
  * DESCRIPTION
- *      Serializes access to libpudn_accel's staging arena with g_accel_lock
- *      so concurrent peer worker threads and the main sync loop can compute
- *      SHA-256 digests safely alongside AEAD seal/open operations.
+ *      Hashes caller memory through the reentrant libpudn_accel kernel, so
+ *      peer workers, HTTP readers, and the publisher never wait on each other.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
@@ -55,30 +55,14 @@ int32_t pudn_secure_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]
   if (out_hex == NULL || (data == NULL && len > 0u)) {
     return PUDN_PLAYER_ERR_ARG;
   }
-  pthread_mutex_lock(&g_accel_lock);
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(len > 0u ? len : 1u));
-  if (sa == NULL) {
-    pthread_mutex_unlock(&g_accel_lock);
-    return PUDN_PLAYER_ERR_OOM;
-  }
-  if (len > 0u) {
-    memcpy(sa, data, len);
-  }
-  int32_t rc = pudn_accel_sha256_stage_a((int32_t)len);
-  if (rc != PUDN_RC_OK) {
-    pthread_mutex_unlock(&g_accel_lock);
+  uint8_t digest[32];
+  if (pudn_accel_sha256_raw(digest, data, len) != PUDN_RC_OK) {
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
   for (int i = 0; i < 32; ++i) {
-    int32_t b = pudn_accel_output_byte(i);
-    if (b < 0) {
-      pthread_mutex_unlock(&g_accel_lock);
-      return PUDN_PLAYER_ERR_INTEGRITY;
-    }
-    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
-    out_hex[i * 2 + 1] = HEX[b & 0x0F];
+    out_hex[i * 2] = HEX[digest[i] >> 4];
+    out_hex[i * 2 + 1] = HEX[digest[i] & 0x0Fu];
   }
-  pthread_mutex_unlock(&g_accel_lock);
   out_hex[64] = '\0';
   return PUDN_PLAYER_OK;
 }
@@ -130,30 +114,6 @@ int32_t pudn_secure_merkle_root_hex(const char *leaf_hex_concat, uint32_t leaf_c
   }
   pthread_mutex_unlock(&g_accel_lock);
   out_hex[64] = '\0';
-  return PUDN_PLAYER_OK;
-}
-
-static int wire_send_all(int fd, const uint8_t *buf, size_t len) {
-  size_t off = 0u;
-  while (off < len) {
-    ssize_t n = send(fd, buf + off, len - off, 0);
-    if (n <= 0) {
-      return PUDN_PLAYER_ERR_NET;
-    }
-    off += (size_t)n;
-  }
-  return PUDN_PLAYER_OK;
-}
-
-static int wire_recv_all(int fd, uint8_t *buf, size_t len) {
-  size_t off = 0u;
-  while (off < len) {
-    ssize_t n = recv(fd, buf + off, len - off, 0);
-    if (n <= 0) {
-      return PUDN_PLAYER_ERR_NET;
-    }
-    off += (size_t)n;
-  }
   return PUDN_PLAYER_OK;
 }
 
@@ -226,13 +186,13 @@ static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_se
 
   uint8_t peer_hello[SECURE_HELLO_BYTES];
   if (is_client) {
-    if (wire_send_all(fd, hello, sizeof(hello)) != PUDN_PLAYER_OK ||
-        wire_recv_all(fd, peer_hello, sizeof(peer_hello)) != PUDN_PLAYER_OK) {
+    if (pudn_net_send_all(fd, hello, sizeof(hello)) != PUDN_PLAYER_OK ||
+        pudn_net_recv_all(fd, peer_hello, sizeof(peer_hello)) != PUDN_PLAYER_OK) {
       return PUDN_PLAYER_ERR_NET;
     }
   } else {
-    if (wire_recv_all(fd, peer_hello, sizeof(peer_hello)) != PUDN_PLAYER_OK ||
-        wire_send_all(fd, hello, sizeof(hello)) != PUDN_PLAYER_OK) {
+    if (pudn_net_recv_all(fd, peer_hello, sizeof(peer_hello)) != PUDN_PLAYER_OK ||
+        pudn_net_send_all(fd, hello, sizeof(hello)) != PUDN_PLAYER_OK) {
       return PUDN_PLAYER_ERR_NET;
     }
   }
@@ -372,9 +332,7 @@ int32_t pudn_secure_send_frame(
         if (clen > 0 && (size_t)clen < len) {
           comp_buf = (uint8_t *)malloc((size_t)clen);
           if (comp_buf != NULL) {
-            for (int32_t i = 0; i < clen; ++i) {
-              comp_buf[i] = (uint8_t)pudn_accel_output_byte(i);
-            }
+            (void)pudn_accel_output_copy(comp_buf, (size_t)clen);
             body = comp_buf;
             body_len = (size_t)clen;
             flags |= SECURE_FLAG_LZ77;
@@ -424,13 +382,11 @@ int32_t pudn_secure_send_frame(
   uint32_t ct_be = htonl((uint32_t)ct_len);
   memcpy(wire, &ct_be, 4u);
   memcpy(wire + 4, aad, sizeof(aad));
-  for (size_t i = 0u; i < ct_len; ++i) {
-    wire[SECURE_HDR_BYTES + i] = (uint8_t)pudn_accel_output_byte((int32_t)i);
-  }
+  (void)pudn_accel_output_copy(wire + SECURE_HDR_BYTES, ct_len);
   pthread_mutex_unlock(&g_accel_lock);
   free(comp_buf);
 
-  int send_rc = wire_send_all(conn->fd, wire, SECURE_HDR_BYTES + ct_len);
+  int send_rc = pudn_net_send_all(conn->fd, wire, SECURE_HDR_BYTES + ct_len);
   free(wire);
   return send_rc;
 }
@@ -464,7 +420,7 @@ int32_t pudn_secure_recv_frame(
     return PUDN_PLAYER_ERR_ARG;
   }
   uint8_t hdr[SECURE_HDR_BYTES];
-  if (wire_recv_all(conn->fd, hdr, sizeof(hdr)) != PUDN_PLAYER_OK) {
+  if (pudn_net_recv_all(conn->fd, hdr, sizeof(hdr)) != PUDN_PLAYER_OK) {
     return PUDN_PLAYER_ERR_NET;
   }
   uint32_t ct_be = 0u, plen_be = 0u;
@@ -483,7 +439,7 @@ int32_t pudn_secure_recv_frame(
   if (ct == NULL) {
     return PUDN_PLAYER_ERR_OOM;
   }
-  if (wire_recv_all(conn->fd, ct, ct_len) != PUDN_PLAYER_OK) {
+  if (pudn_net_recv_all(conn->fd, ct, ct_len) != PUDN_PLAYER_OK) {
     free(ct);
     return PUDN_PLAYER_ERR_NET;
   }
@@ -518,9 +474,7 @@ int32_t pudn_secure_recv_frame(
       pthread_mutex_unlock(&g_accel_lock);
       return PUDN_PLAYER_ERR_OOM;
     }
-    for (int32_t i = 0; i < dec_len; ++i) {
-      comp[i] = (uint8_t)pudn_accel_output_byte(i);
-    }
+    (void)pudn_accel_output_copy(comp, (size_t)dec_len);
     sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a(dec_len);
     if (sa == NULL) {
       free(comp);
@@ -534,18 +488,14 @@ int32_t pudn_secure_recv_frame(
       pthread_mutex_unlock(&g_accel_lock);
       return PUDN_PLAYER_ERR_INTEGRITY;
     }
-    for (int32_t i = 0; i < ulen; ++i) {
-      out_buf[i] = (uint8_t)pudn_accel_output_byte(i);
-    }
+    (void)pudn_accel_output_copy(out_buf, (size_t)ulen);
     *out_len = (size_t)ulen;
   } else {
     if (dec_len < 0 || (uint32_t)dec_len != plain_len) {
       pthread_mutex_unlock(&g_accel_lock);
       return PUDN_PLAYER_ERR_INTEGRITY;
     }
-    for (int32_t i = 0; i < dec_len; ++i) {
-      out_buf[i] = (uint8_t)pudn_accel_output_byte(i);
-    }
+    (void)pudn_accel_output_copy(out_buf, (size_t)dec_len);
     *out_len = (size_t)dec_len;
   }
 

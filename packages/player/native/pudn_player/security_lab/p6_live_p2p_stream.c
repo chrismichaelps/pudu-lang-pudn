@@ -5,7 +5,7 @@
  * P6 Live P2P Demand-Streaming, Seek-Reprioritization, Poisoned-Block &
  * Concurrent HTTP 206 Stress Suite (P6-STREAM-01..P6-STREAM-04):
  * Validates lock-free remote block provider fetches, out-of-order HTTP 206
- * random seeking before download completion, 1 MiB open-range chunk capping,
+ * random seeking before download completion, whole-file open-range delivery,
  * poisoned remote block rejection, and 8-thread concurrent HTTP 206 seeking.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -164,7 +164,7 @@ static void test_p6_stream_02_poisoned_remote_block_rejected(
  * DESCRIPTION
  *     Spawns SEEK_READERS threads issuing concurrent random reads across the
  *     remote P2P stream (testing lock release across network I/O) and verifies
- *     HTTP 206 open-ended Range requests cap strictly at 1 MiB.
+ *     HTTP 206 open-ended Range requests deliver the whole file.
  */
 typedef struct {
   pudn_stream_ctx *ctx;
@@ -214,7 +214,7 @@ static void test_p6_stream_03_open_range_cap_and_concurrent_seekers(
     pthread_join(threads[i], NULL);
   }
 
-  /* Verify open-ended "Range: bytes=0-" on 1.5 MiB caps strictly to 1 MiB (1048576 B) */
+  /* Verify open-ended "Range: bytes=0-" on 1.5 MiB delivers the whole file */
   uint16_t port = 0u;
   int32_t lfd = pudn_http_listen(0u, &port);
   assert(lfd >= 0);
@@ -232,7 +232,7 @@ static void test_p6_stream_03_open_range_cap_and_concurrent_seekers(
   addr.sin_addr.s_addr = htonl(PUDN_PLAYER_LOOPBACK_IPV4);
   assert(connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
 
-  const char *req = "GET /stream/movie.mp4 HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-\r\n\r\n";
+  const char *req = "GET /stream/pudn_p6_stream.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-\r\n\r\n";
   assert(send(cfd, req, strlen(req), 0) == (ssize_t)strlen(req));
 
   char hdr_buf[1024];
@@ -267,11 +267,11 @@ static void test_p6_stream_03_open_range_cap_and_concurrent_seekers(
   close(lfd);
 
   assert(strstr(hdr_buf, "HTTP/1.1 206 Partial Content") != NULL);
-  assert(strstr(hdr_buf, "Content-Range: bytes 0-1048575/1572864") != NULL);
-  assert(body_got == PUDN_HTTP_OPEN_RANGE_CAP_BYTES);
+  assert(strstr(hdr_buf, "Content-Range: bytes 0-1572863/1572864") != NULL);
+  assert(body_got == 1572864u);
 
   pudn_stream_close(ctx);
-  printf("  [OK] P6-STREAM-03: %d concurrent seekers x %d seeks race-free; open Range capped at 1 MiB\n",
+  printf("  [OK] P6-STREAM-03: %d concurrent seekers x %d seeks race-free; open Range delivered whole\n",
          SEEK_READERS, SEEKS_PER_READER);
 }
 

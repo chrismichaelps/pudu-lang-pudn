@@ -16,16 +16,19 @@
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 #include "pudn_player.h"
 
 #define LAN_ANNOUNCE_MAGIC "PUDN1"
 #define LAN_PACKET_MAX_BYTES 512u
 #define SIGNAL_QUEUE_CAP 64u
-#define SIGNAL_MSG_MAX_BYTES 2048u
+#define SIGNAL_MSG_MAX_BYTES 4097u
+#define SIGNAL_EXPIRY_SEC 60 /* An unread message must not hold its slot forever */
 
 typedef struct {
   int occupied;
+  time_t queued_at;
   char to_peer[64];
   char payload[SIGNAL_MSG_MAX_BYTES];
 } signal_slot;
@@ -218,13 +221,16 @@ int32_t pudn_lan_discover_once(int32_t mcast_fd, int32_t timeout_ms, pudn_lan_pe
  *      Returns PUDN_PLAYER_OK on success, or PUDN_PLAYER_ERR_OOM if full.
  */
 int32_t pudn_signal_enqueue(const char *to_peer, const char *payload_json) {
-  if (to_peer == NULL || payload_json == NULL || to_peer[0] == '\0') {
+  if (to_peer == NULL || payload_json == NULL || to_peer[0] == '\0' ||
+      strlen(payload_json) >= SIGNAL_MSG_MAX_BYTES) {
     return PUDN_PLAYER_ERR_ARG;
   }
+  time_t now = time(NULL);
   pthread_mutex_lock(&g_signal_lock);
   for (uint32_t i = 0; i < SIGNAL_QUEUE_CAP; ++i) {
-    if (!g_signal_queue[i].occupied) {
+    if (!g_signal_queue[i].occupied || now - g_signal_queue[i].queued_at > SIGNAL_EXPIRY_SEC) {
       g_signal_queue[i].occupied = 1;
+      g_signal_queue[i].queued_at = now;
       snprintf(g_signal_queue[i].to_peer, sizeof(g_signal_queue[i].to_peer), "%s", to_peer);
       snprintf(g_signal_queue[i].payload, sizeof(g_signal_queue[i].payload), "%s", payload_json);
       pthread_mutex_unlock(&g_signal_lock);

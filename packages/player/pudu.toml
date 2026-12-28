@@ -1,5 +1,5 @@
 [package]
-name = "@chrismichaelps/pudu-lang-pudn/player"
+name = "@chrismichaelps/pudu-lang-pudn-player"
 version = "0.1.0"
 description = "C11 verified media streaming engine, ISO-BMFF MP4 parser, HTTP 206 Range gateway, and POSIX TCP peer block exchange for PUDN"
 license = "Apache-2.0"
@@ -7,7 +7,3 @@ keywords = ["pudn", "streaming", "mp4", "http-range", "media", "p2p"]
 language = ">=0.1.5 <0.2.0"
 source = "src"
 root = "PudnPlayer"
-
-[dependencies]
-"@chrismichaelps/pudu-lang-pudn/core" = "^0.1.0"
-"@chrismichaelps/pudu-lang-validator" = "^0.1.1"

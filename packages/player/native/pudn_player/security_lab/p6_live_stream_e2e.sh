@@ -56,6 +56,11 @@ ORIG_SHA="$(sha256_file "$ROOT/movie_4m.bin")"
 "$NODE_BIN" seed --data-dir "$ROOT/seeder" --peer-port 7701 --input "$ROOT/movie_4m.bin" --out-pudn "$ROOT/movie.pudn" >/tmp/pudn_p6_seed.log 2>&1 &
 P_SEED=$!; PIDS+=("$P_SEED")
 wait_file "$ROOT/movie.pudn"
+# The link is printed after the descriptor is written, so wait for it as well
+for _ in $(seq 1 100); do
+  if grep -q 'SHARE LINK:' /tmp/pudn_p6_seed.log; then break; fi
+  sleep 0.1
+done
 
 # Extract ONLY the pudn:// share link (viewer gets ZERO local .pudn file!)
 SHARE_LINK="$(grep 'SHARE LINK:' /tmp/pudn_p6_seed.log | sed 's/.*SHARE LINK: //')"

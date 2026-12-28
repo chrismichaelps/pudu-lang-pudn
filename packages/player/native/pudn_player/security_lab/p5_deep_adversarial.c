@@ -158,19 +158,19 @@ static void test_p5_adv_02_http_range_dos_smuggling_traversal(void) {
   assert(lfd >= 0);
 
   pthread_t th;
-  http_worker_args wargs = { lfd, ctx, 5 };
+  http_worker_args wargs = { lfd, ctx, 6 };
   assert(pthread_create(&th, NULL, http_audit_server, &wargs) == 0);
 
   /* CVE-2011-3192 overlapping multi-range DoS -> 416 */
   send_http_and_expect(
     port,
-    "GET /stream/test.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-5,0-5,0-5,0-5\r\n\r\n",
+    "GET /stream/pudn_p5_http.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-5,0-5,0-5,0-5\r\n\r\n",
     "HTTP/1.1 416"
   );
   /* Out-of-bounds range -> 416 */
   send_http_and_expect(
     port,
-    "GET /stream/test.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=999999-999999\r\n\r\n",
+    "GET /stream/pudn_p5_http.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=999999-999999\r\n\r\n",
     "HTTP/1.1 416"
   );
   /* CL.TE HTTP Request Smuggling -> 400 */
@@ -188,8 +188,14 @@ static void test_p5_adv_02_http_range_dos_smuggling_traversal(void) {
   /* Valid single byte range -> 206 */
   send_http_and_expect(
     port,
-    "GET /stream/test.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-63\r\n\r\n",
+    "GET /stream/pudn_p5_http.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-63\r\n\r\n",
     "HTTP/1.1 206"
+  );
+  /* A name the object does not contain -> 404, never some other file */
+  send_http_and_expect(
+    port,
+    "GET /stream/other.bin HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    "HTTP/1.1 404"
   );
 
   pthread_join(th, NULL);

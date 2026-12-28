@@ -7,13 +7,13 @@ module PudnPlayer.Native.Bridge.PlayerEngine
 
 import Std.Show as Show
 
-foreign "native/pudn_player/libpudn_player.dylib" {
+foreign "native/pudn_player/libpudn_player" {
   fn playerAbiVersionRaw symbol "pudn_player_abi_version" () -> Int32
 }
 
 /** Expected C11 player library ABI version. */
 @since("0.1.0")
-export const EXPECTED_ABI_VERSION: Int32 = 5
+export const EXPECTED_ABI_VERSION: Int32 = 6
 
 /** Default loopback bind host for local browser and external player streaming. */
 @since("0.1.0")

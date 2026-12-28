@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
   if (argc < 2) {
     fprintf(
       stderr,
-      "Usage: %s <file-or-dir> [--publish <out.pudn>] [--pudn <descriptor.pudn>] [--sub <subs.srt|vtt>] [--port <8765>] [--lan] [--announce] [--dev]\n",
+      "Usage: %s <file-or-dir> [--publish <out.pudn>] [--pudn <descriptor.pudn>] [--sub <subs.srt|vtt>] [--block-size <bytes>] [--port <8765>] [--lan] [--announce] [--dev]\n",
       argv[0]
     );
     return 1;
@@ -26,6 +26,7 @@ int main(int argc, char **argv) {
   const char *pudn_path = NULL;
   const char *sub_path = NULL;
   uint16_t port = PUDN_PLAYER_DEFAULT_HTTP_PORT;
+  uint32_t block_size = 0u;
   int32_t allow_lan = 0;
   int32_t announce_lan = 0;
 
@@ -36,6 +37,8 @@ int main(int argc, char **argv) {
       pudn_path = argv[++i];
     } else if (strcmp(argv[i], "--sub") == 0 && i + 1 < argc) {
       sub_path = argv[++i];
+    } else if (strcmp(argv[i], "--block-size") == 0 && i + 1 < argc) {
+      block_size = (uint32_t)strtoul(argv[++i], NULL, 10);
     } else if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
       port = (uint16_t)atoi(argv[++i]);
     } else if (strcmp(argv[i], "--lan") == 0) {
@@ -51,7 +54,7 @@ int main(int argc, char **argv) {
 
   if (publish_out != NULL) {
     pudn_publish_result pub;
-    if (pudn_publish_path(input_path, publish_out, PUDN_PLAYER_DEFAULT_BLOCK_BYTES, &pub) != PUDN_PLAYER_OK) {
+    if (pudn_publish_path(input_path, publish_out, block_size, &pub) != PUDN_PLAYER_OK) {
       fprintf(stderr, "Failed publishing path: %s\n", input_path);
       return 1;
     }
@@ -65,7 +68,7 @@ int main(int argc, char **argv) {
     }
   }
 
-  pudn_stream_ctx *ctx = pudn_stream_open_file(input_path, pudn_path, PUDN_PLAYER_DEFAULT_BLOCK_BYTES);
+  pudn_stream_ctx *ctx = pudn_stream_open_file(input_path, pudn_path, block_size);
   if (ctx == NULL) {
     fprintf(stderr, "Failed opening path: %s\n", input_path);
     return 1;
