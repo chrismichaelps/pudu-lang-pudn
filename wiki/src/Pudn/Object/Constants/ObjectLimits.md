@@ -16,7 +16,7 @@ tags: [module, deep]
 
 ## Purpose
 
-Centralizes typed ID URI prefixes, max origin/rendezvous hint counts, and `PUDN3xxx` validation codes.
+Centralizes typed ID URI prefixes, max origin/rendezvous hint counts, bundle file count, share-link peer and relay caps (`MAX_LINK_PEERS` 8, `MAX_LINK_RELAYS` 4), and `PUDN3xxx` validation codes.
 
 ## Interface
 
@@ -26,6 +26,10 @@ Centralizes typed ID URI prefixes, max origin/rendezvous hint counts, and `PUDN3
 export const MAX_ORIGIN_HINTS: Int
 export const MAX_RENDEZVOUS_HINTS: Int
 export const MAX_SEEK_POINTS: Int
+export const MAX_BUNDLE_FILES: Int
+export const MAX_LINK_PEERS: Int
+export const MAX_LINK_RELAYS: Int
+export const PEER_ADDRESS_CHARACTERS: Str
 export const CODE_BAD_FORMAT_VERSION: Str
 export const CODE_BAD_MERKLE_ROOT: Str
 export const CODE_BAD_LOGICAL_SIZE: Str
@@ -52,4 +56,4 @@ DEPTH 0.78 (DEEP).
 
 ## Referenced by
 
-[[src/_MOC]] · [[domain/PudnFile]]
+[[src/_MOC]] · [[domain/PudnFile]] · [[src/Pudn/Object/Link/ShareLink]]

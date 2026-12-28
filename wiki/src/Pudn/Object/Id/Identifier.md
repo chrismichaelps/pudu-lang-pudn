@@ -28,10 +28,13 @@ export type IdKindSpec = { prefix: Str, domainTag: Str } derives Show, Ord, Enco
 export type TypedId = { kind: IdKind, version: Int, algorithm: HashAlgorithm, digestHex: Str } derives Show, Ord, Encode, Decode
 export fn kindSpec(kind: IdKind) -> IdKindSpec
 export fn derive(kind: IdKind, algorithm: HashAlgorithm, canonicalPayload: &Bytes) -> Fallible[TypedId]
+export fn fromMerkleRoot(rootHex: Str) -> Fallible[TypedId]
 export fn format(id: &TypedId) -> Str
 ```
 
 ## Algorithm
+
+Object IDs are not hashed from the manifest. `fromMerkleRoot` wraps the 64-hex Merkle root as the `ObjectId` digest, so the same content has one object ID under any name. Object IDs made before this version are different.
 
 Verifies `Profile.hashSpec(algorithm).available`, hashes `domainTag + "|" + version + "|" + canonicalPayload`, and formats `pudn:<kind>:v<version>:<algo>:<hex>`.
 
@@ -50,4 +53,4 @@ DEPTH 0.85 (DEEP).
 
 ## Referenced by
 
-[[src/_MOC]] · [[domain/Object]]
+[[src/_MOC]] · [[domain/Object]] · [[src/Pudn/Object/Link/ShareLink]]

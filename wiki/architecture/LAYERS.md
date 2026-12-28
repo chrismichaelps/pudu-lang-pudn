@@ -26,9 +26,22 @@ Every unit in `@root/units.toml` occupies a single numeric rank. A unit at rank 
 | Package | Path | Native Artifact | Depends On |
 | --- | --- | --- | --- |
 | `Pudn` | `packages/core` | `libpudn_accel` (ABI 6, `.dylib`/`.so`) | None |
-| `PudnPlayer` | `packages/player` | `libpudn_player` (ABI 4), `pudn_player`, `pudn_node` | `Pudn` |
-| `PudnWeb` | `packages/web` | Browser Service Worker + WebRTC `p2p.js` | `PudnPlayer` |
-| `PudnDesktop` | `packages/desktop` | `libpudn_webview` (ABI 1, cross-platform FFI) | `PudnPlayer`, `PudnWeb` |
+| `PudnPlayer` | `packages/player` | `libpudn_player` (ABI 6), `pudn_player`, `pudn_node` | None |
+| `PudnSdk` | `packages/sdk` | `libpudn_sdk` (ABI 1, `.dylib`/`.so`), `pudn` command, `@chrismichaelps/pudn` (JavaScript) | `Pudn`, `PudnPlayer` |
+| `PudnWeb` | `packages/web` | Browser Service Worker + WebRTC `p2p.js` | None |
+| `PudnDesktop` | `packages/desktop` | `libpudn_webview` (ABI 1, cross-platform FFI) | None |
+
+## SDK Module Order
+
+Inside `packages/sdk`, modules depend in this order (lowest first):
+
+1. `PudnSdk.Problem`
+2. `PudnSdk.Model`
+3. `PudnSdk.Native.Engine`
+4. `PudnSdk.Session` and `PudnSdk.Relay`
+5. `PudnSdk`
+
+`PudnSdk.Client` depends on `PudnSdk.Model` and `PudnSdk.Problem` only.
 
 ## Referenced by
 

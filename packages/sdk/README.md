@@ -1,0 +1,211 @@
+# PUDN SDK
+
+Share files and folders, download `pudn://` links, and play media while it downloads. The Pudu package `PudnSdk` runs the native engine inside your Pudu program, so you write only Pudu. There is no separate `pudn` process and no HTTP between your program and the engine.
+
+- [`src/`](src/PudnSdk.pudu): the Pudu package. `PudnSdk` opens sessions; `PudnSdk.Session` has every call; `PudnSdk.Relay` runs a meeting point; `PudnSdk.Client` attaches to a running `pudn` session (see below).
+- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 2, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
+- [`js/`](js/README.md): `@chrismichaelps/pudn`, a JavaScript package with no dependencies.
+
+## Pudu
+
+Each session needs its own state folder. Paths and folders must be absolute. A shared link works only while its session is open.
+
+```pudu
+import Std.Env as Env
+import Std.Io as Io
+import PudnSdk
+import PudnSdk.Problem {SdkError}
+import PudnSdk.Session as Session
+
+fn serve(session: &Session.Session, path: Str) -> Result[(), SdkError] {
+  let shared = PudnSdk.share(session, path, 600000)?
+  let _ = Io.writeLines(&[shared.link, shared.streamUrl, "Press Enter to stop."])
+  let _ = readLine()
+
+  Ok(())
+}
+
+fn run(home: Str, path: Str) -> Result[(), SdkError] {
+  let session = PudnSdk.open(home)?
+  let served = serve(&session, path)
+  Session.close(&session)
+
+  served
+}
+
+fn main() -> Int {
+  let (Some(home), Some(path)) = (Env.at(0), Env.at(1)) else {
+    let _ = Io.writeErrorLine("usage: ShareAndPlay <absolute folder for the session> <absolute path to share>")
+    return 2
+  }
+
+  match run(home, path) {
+    case Ok(_) => 0
+    case Err(problem) => {
+      let _ = Io.writeErrorLine(problem.message)
+      1
+    }
+  }
+}
+```
+
+The full example is in [`examples/ShareAndPlay.pudu`](examples/ShareAndPlay.pudu). Downloading and reading while it arrives is in [`examples/ReadWhileDownloading.pudu`](examples/ReadWhileDownloading.pudu).
+
+### Calls
+
+- `PudnSdk.open(home)` opens a session that keeps its state and downloads under the absolute folder `home`. `PudnSdk.Session.open(options)` takes full options: folders, ports (0 picks a free one), reach, advertise address, relay, and directory entry points.
+- `PudnSdk.share(session, path, millis)` shares a file or folder and waits up to `millis` for it to finish. The result's `link` works while the session is open.
+- `PudnSdk.fetch(session, link, millis)` downloads a `pudn://` link and waits for it to finish.
+- `PudnSdk.Session` has every call: `open`, `close`, `share`, `addLink`, `addDescriptor`, `list`, `get`, `files`, `descriptor`, `read`, `pause`, `resume`, `select`, `addPeer`, `remove`, `setLimits`, `awaitReady`, `awaitDone`, `peerPort`, `gatewayPort`, and `network`.
+- `PudnSdk.Relay.open(port, reach, &directory)`, `port`, and `close`. `PudnSdk.Reach` (`Announced`, `Quiet`, `ThisMachine`) sets how far a session or relay reaches.
+- Errors are `SdkError = { reason: Problem.Reason, message }` in `PudnSdk.Problem`. Share and fetch options and their defaults are in `PudnSdk.Model`.
+
+Rules:
+
+- Close each session once with `Session.close`. Do not use a session after close: the program stops.
+- Two sessions cannot use the same state folder. The second one fails with `InUse`.
+
+### Finding peers
+
+The directory lets a session find peers for a link that carries only its ids. It runs over UDP on the same port number as the peer port. A session needs at least one entry point to join: any relay, or another session's address. Set it with `directory` in the session options, `--directory HOST:PORT` on the command line, or `PUDN_DIRECTORY`. Good nodes are saved in the state folder (`directory` file), so later starts need no entry point.
+
+- Records expire after 30 minutes and are renewed every 10. Names are never published. An announcer can register only its own address.
+- Records are not signed. Downloaded content is always verified against the link.
+- `Quiet` and local-only sessions never use the directory.
+- An open session with no advertised address asks the home router to open the peer port, and closes it again at the end.
+
+`PudnSdk.Session.network()` and the gateway's `/status` `network` field report the directory's node count, whether the router port is open, and the address.
+
+### Attaching to a running session
+
+`PudnSdk.Client` attaches to a `pudn` session that is already running, through its local gateway. Use it only when several programs must share one session. `PudnSdk.Client.connect(command)` uses the running session, or starts `command` when none is running. Pass `Client.DEFAULT_COMMAND` (`pudn`) or a path to the program.
+
+### Use the package from another project
+
+In the project's `pudu.toml`, add:
+
+```toml
+[dependencies]
+pudn = { path = "<checkout>/packages/sdk/src" }
+```
+
+Then run `pudu install`. The path must end in `src`; the package folder itself does not work.
+
+### Install the engine
+
+```bash
+PREFIX=<folder> bash packages/sdk/native/pudn_sdk/build.sh
+```
+
+This puts the library in `<folder>/lib`, the header in `<folder>/include`, and `pudn` in `<folder>/bin`. The program finds the library by the name `pudn_sdk` through the system loader:
+
+- macOS: `export DYLD_LIBRARY_PATH=<folder>/lib`
+- Linux: `export LD_LIBRARY_PATH=<folder>/lib`, or install to a folder the loader already searches.
+
+If the library is missing, `PudnSdk.open`, `Session.open`, and `Relay.open` return `Err` with reason `Problem.NoEngine`. The program does not stop.
+
+Run with either:
+
+```bash
+pudu run app.pudu
+pudu build app.pudu --native -o app
+```
+
+### Package tests
+
+These need Pudu, so CI does not run them. CI covers the C side.
+
+```bash
+cd packages/sdk && DYLD_LIBRARY_PATH=$PWD/native/pudn_sdk pudu test test
+```
+
+The package is not published to a registry.
+
+## C
+
+The Pudu package calls the flat forms in `pudn_sdk.h`: scalar, text, and handle arguments only. Build and install with `build.sh` as above. Link the library with `-lm -pthread`. Error codes map to text with `pudn_sdk_error_text()`. The full set of calls is declared in the header.
+
+## JavaScript
+
+```js
+import { connect } from '@chrismichaelps/pudn/node';
+
+const client = await connect();
+const object = await client.share('/abs/path/file.mp4');
+await object.done();
+console.log(object.link);
+client.close();
+```
+
+See [`js/README.md`](js/README.md).
+
+## Command line
+
+Build with `bash packages/sdk/native/pudn_sdk/build.sh`, then add the built `pudn` to `PATH` for this shell, from the repository root:
+
+```bash
+export PATH="$PWD/packages/sdk/native/pudn_sdk:$PATH"
+```
+
+| Command | Purpose |
+| --- | --- |
+| `share <file-or-folder> [--name N] [--sign]` | Share it and print its link |
+| `get <link\|file.pudn> [--to DIR] [--files 0,2] [--detach]` | Download, then keep seeding |
+| `play <link\|file.pudn\|id> [--print]` | Watch while it downloads |
+| `list [--json]` | Show every object |
+| `info <id>` | Show one object as JSON |
+| `files <id>` | Show its files as JSON |
+| `select <id> [--files 0,2]` | Choose files; none means all |
+| `pause <id>` / `resume <id>` | Stop transferring, or continue after a pause or error |
+| `remove <id> [--delete]` | Forget it; `--delete` also deletes a finished download |
+| `limit [--down BYTES] [--up BYTES]` | Cap speed per second; no value means no cap |
+| `create <file-or-folder> [-o out.pudn] [--sign]` | Write a descriptor without sharing |
+| `verify <file.pudn> <file-or-folder>` | Check files against a descriptor |
+| `daemon [--relay H:P] [--advertise H:P] [--directory H:P,...] [--no-discovery]` | Run the session in the foreground |
+| `stop` | Stop the background session |
+| `relay [--port N] [--directory H:P,...] [--no-discovery]` | Run a meeting point for peers behind NAT, and a directory entry point |
+
+A background session starts when a command needs one. Its state is kept in `$PUDN_HOME` (default `~/.pudn`).
+
+```bash
+pudn share ./movie.mp4                       # prints a pudn:// link
+pudn get "pudn://v1/..." --to ~/Videos       # download, then keep seeding
+pudn play "pudn://v1/..."                    # watch while it downloads
+```
+
+Environment variables: `PUDN_HOME`, `PUDN_DOWNLOADS` (default download folder), `PUDN_LOCAL_ONLY=1`, `PUDN_NO_DISCOVERY=1`, `PUDN_ADVERTISE` (`host:port` to put in links), `PUDN_RELAY` (`host:port` of a relay to use), and `PUDN_DIRECTORY` (comma-separated `host:port` entry points).
+
+Default ports: peers 47700, gateway 47780 (loopback), relay 47790.
+
+## Gateway
+
+The `pudn` session serves HTTP on `127.0.0.1` at the gateway port. Routes are defined in [`native/pudn_sdk/src/gateway.c`](native/pudn_sdk/src/gateway.c). The Pudu package does not use the gateway; only `PudnSdk.Client` and the command line do.
+
+- Under `/v1`, every request needs `Authorization: Bearer <token>`. The token is in the state folder. The gateway checks `Host` and `Origin`, and answers only local origins.
+  - `GET /v1/status` (includes `network`), `GET` and `POST /v1/objects`, `GET /v1/events`, `POST /v1/limits`, `POST /v1/shutdown`
+  - `GET` and `DELETE /v1/objects/{id}`, `GET /v1/objects/{id}/files`, `GET /v1/objects/{id}/descriptor`, `POST /v1/objects/{id}/pause`, `POST /v1/objects/{id}/resume`, `POST /v1/objects/{id}/peers`, `POST /v1/objects/{id}/select`
+- `/stream/<token>/<id>/<file path>` needs no header and supports HTTP ranges. Media players can use it directly. Both HTTP servers open only video, audio, images except SVG, PDF, plain text, WebVTT, and JSON in place; every other published type is sent as a download, and every file except PDF carries a Content-Security-Policy sandbox header.
+
+## Tests
+
+```bash
+bash packages/sdk/native/pudn_sdk/test/run.sh undefined     # also: address, thread, memory
+bash packages/sdk/native/pudn_sdk/test/interop.sh           # SDK and pudn_node, both directions
+cd packages/sdk/js && npm test
+cd packages/sdk && DYLD_LIBRARY_PATH=$PWD/native/pudn_sdk pudu test test
+```
+
+On macOS, `run.sh` first tries the default compiler. If that compiler cannot start the address or thread check, it uses the Command Line Tools compiler. `run.sh` exits with 77 when no installed compiler can run that check. CI runs the address and thread checks on Linux. The Pudu tests are not run by CI. On Linux arm64 with gcc 15, the engine, player, SDK, security lab, and the SDK and standalone node exchange test pass.
+
+## Limits
+
+- No public entry point or relay is run by the project. Someone must run one for strangers to meet.
+- No hole punching. Peers behind NAT need a relay, or the router port an open session opens for itself.
+- The directory and router port are tested on one machine with simulated routers, not across the real internet.
+- Peers are not identity-checked. Content is: every block is hash-checked.
+- A shared link works only while its session is open.
+- Paths must be absolute. Each session needs its own state folder.
+- The browser page must be served from this computer or localhost, and both browsers must reach the same gateway.
+- Browser and native sessions do not transfer to each other directly.
+- `pudn_node` holds one object per process.
+- Listeners are IPv4.
