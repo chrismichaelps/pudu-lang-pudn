@@ -10,7 +10,7 @@ Mirror of `packages/player/src/PudnPlayer.pudu` and its C11 native engine (`pack
 
 ## Responsibilities
 
-- Universal format-agnostic verified media/file streaming via constant-RAM `pread()` + bounded 256-slot LRU cache (`stream_engine.c`), plus lock-free demand-driven remote P2P streaming (`pudn_stream_open_descriptor`, `pudn_node stream`, `in_flight` deduplication, and seek-redirected sliding-window prefetching).
+- Universal format-agnostic verified media/file streaming via constant-RAM `pread()` + bounded 256-slot LRU cache (`stream_engine.c`), plus lock-free demand-driven remote P2P streaming (`pudn_stream_open_descriptor`, `pudn_node stream`, `in_flight` deduplication, seek-redirected sliding-window prefetching, and zero-trust `pudn://` URI resolution via `PUDN_WIRE_DESC`).
 - Single-file and recursive directory publishing in constant RAM with `lstat()` symlink/FIFO protection (`publisher.c`).
 - Hardened HTTP/1.1 `206 Partial Content` streaming server (`http_server.c`) with 1 MiB open-range cap, 256 KiB constant-RAM slicing, concurrent `pudn_http_serve_fd`, CVE-2011-3192 `416` multi-range rejection, CL.TE smuggling & traversal `400` defense, `3 s` timeouts, and JSON/header escaping.
 - Persistent X25519 + HKDF + ChaCha20-Poly1305 AEAD + entropy-gated LZ77 wire framing (`secure_wire.c`), WAN STUN probe & stateless E2E relay (`wan_relay.c`), LAN UDP multicast discovery (`lan_discovery.c`), and standalone `pudn_node` daemon.

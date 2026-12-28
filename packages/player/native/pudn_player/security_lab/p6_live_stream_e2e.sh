@@ -53,11 +53,16 @@ echo "=== P6-STREAM-04: End-to-End Encrypted Live P2P HTTP 206 Streaming ==="
 dd if=/dev/urandom of="$ROOT/movie_4m.bin" bs=1048576 count=4 2>/dev/null
 ORIG_SHA="$(sha256_file "$ROOT/movie_4m.bin")"
 
-"$NODE_BIN" seed --data-dir "$ROOT/seeder" --peer-port 7701 --input "$ROOT/movie_4m.bin" --out-pudn "$ROOT/movie.pudn" >/dev/null 2>&1 &
+"$NODE_BIN" seed --data-dir "$ROOT/seeder" --peer-port 7701 --input "$ROOT/movie_4m.bin" --out-pudn "$ROOT/movie.pudn" >/tmp/pudn_p6_seed.log 2>&1 &
 P_SEED=$!; PIDS+=("$P_SEED")
 wait_file "$ROOT/movie.pudn"
 
-"$NODE_BIN" stream --data-dir "$ROOT/viewer" --peer-port 7702 --pudn "$ROOT/movie.pudn" --peers 127.0.0.1:7701 --http-port 8795 --out "$ROOT/reconstructed.bin" >/tmp/pudn_p6_viewer.log 2>&1 &
+# Extract ONLY the pudn:// share link (viewer gets ZERO local .pudn file!)
+SHARE_LINK="$(grep 'SHARE LINK:' /tmp/pudn_p6_seed.log | sed 's/.*SHARE LINK: //')"
+[[ "$SHARE_LINK" == pudn://v1/* ]]
+echo "  >>> Resolving strictly from URI: ${SHARE_LINK}"
+
+"$NODE_BIN" stream --data-dir "$ROOT/viewer" --peer-port 7702 --uri "$SHARE_LINK" --http-port 8795 --out "$ROOT/reconstructed.bin" >/tmp/pudn_p6_viewer.log 2>&1 &
 P_VIEW=$!; PIDS+=("$P_VIEW")
 
 python3 -c '
@@ -103,5 +108,5 @@ echo "  [OK] P6-STREAM-04b: Background prefetcher reconstructed all 4 MiB (256 b
 kill "$P_VIEW" "$P_SEED" 2>/dev/null || true
 wait "$P_VIEW" "$P_SEED" 2>/dev/null || true
 cat /tmp/pudn_p6_viewer.log | grep -E "Stopped|ALL" || true
-rm -f /tmp/pudn_p6_viewer.log
+rm -f /tmp/pudn_p6_viewer.log /tmp/pudn_p6_seed.log
 echo "P6 LIVE P2P E2E STREAMING PASSED."

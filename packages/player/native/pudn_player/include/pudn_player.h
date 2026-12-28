@@ -261,6 +261,11 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
 #define PUDN_WIRE_PEX   4u
 #define PUDN_WIRE_REG   5u
 #define PUDN_WIRE_BYE   6u
+#define PUDN_WIRE_DESC  7u
+
+#define PUDN_MAX_DESC_BYTES (4u * 1024u * 1024u) /* 4 MiB descriptor cap */
+#define PUDN_DESC_CHUNK_BYTES 12288u
+#define PUDN_URI_MAX_PEERS 8u
 
 typedef struct {
   int fd;
@@ -272,8 +277,20 @@ typedef struct {
   uint64_t lz_compressed_frames;
 } pudn_secure_conn;
 
-/* Thread-safe SHA-256 helper synchronized with the AEAD staging lock */
+typedef struct {
+  char object_id[160];
+  char root_hex[65];
+  char peers[PUDN_URI_MAX_PEERS][96];
+  uint32_t peer_count;
+} pudn_parsed_uri;
+
+/* Thread-safe SHA-256 and Merkle helpers synchronized with the AEAD staging lock */
 int32_t pudn_secure_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]);
+int32_t pudn_secure_merkle_root_hex(const char *leaf_hex_concat, uint32_t leaf_count, char out_hex[65]);
+
+/* Zero-trust pudn:// URI parser and canonical descriptor Merkle root verifier */
+int32_t pudn_uri_parse(const char *uri, pudn_parsed_uri *out);
+int32_t pudn_verify_descriptor_root(const char *json, size_t json_len, const char expected_root[65]);
 
 /* Persistent X25519 + HKDF + ChaCha20-Poly1305 AEAD wire sessions */
 int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, pudn_secure_conn *out);

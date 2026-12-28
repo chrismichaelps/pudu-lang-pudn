@@ -275,6 +275,69 @@ static void test_p6_stream_03_open_range_cap_and_concurrent_seekers(
          SEEK_READERS, SEEKS_PER_READER);
 }
 
+/*
+ * NAME
+ *     test_p6_uri_01_parser_and_swap_defense - P6-URI-01
+ *
+ * DESCRIPTION
+ *     Tests pudn_uri_parse against malformed schemes, non-hex roots, and
+ *     mismatched objectId roots, and verifies pudn_verify_descriptor_root
+ *     rejects both wrong-root swaps and 1-byte tampered block hashes.
+ */
+static void test_p6_uri_01_parser_and_swap_defense(const char *pudn_path) {
+  FILE *fp = fopen(pudn_path, "rb");
+  assert(fp != NULL);
+  assert(fseek(fp, 0, SEEK_END) == 0);
+  long sz = ftell(fp);
+  assert(sz > 0 && fseek(fp, 0, SEEK_SET) == 0);
+  char *json = (char *)malloc((size_t)sz + 1u);
+  assert(json != NULL);
+  size_t rd = fread(json, 1u, (size_t)sz, fp);
+  fclose(fp);
+  json[rd] = '\0';
+
+  const char *rk = strstr(json, "\"merkleRoot\":\"");
+  assert(rk != NULL);
+  char root_hex[65];
+  memcpy(root_hex, rk + 14, 64u);
+  root_hex[64] = '\0';
+
+  char valid_uri[384];
+  snprintf(valid_uri, sizeof(valid_uri),
+           "pudn://v1/pudn:obj:v1:sha256-v1:%s?root=%s&peer=127.0.0.1:7001&peer=127.0.0.1%%3A7002",
+           root_hex, root_hex);
+  pudn_parsed_uri parsed;
+  assert(pudn_uri_parse(valid_uri, &parsed) == PUDN_PLAYER_OK);
+  assert(strcmp(parsed.root_hex, root_hex) == 0);
+  assert(parsed.peer_count == 2u);
+  assert(strcmp(parsed.peers[0], "127.0.0.1:7001") == 0);
+  assert(strcmp(parsed.peers[1], "127.0.0.1:7002") == 0);
+
+  /* Malformed scheme, non-hex root, and objectId/root mismatch must fail */
+  assert(pudn_uri_parse("http://example.com/movie.mp4", &parsed) == PUDN_PLAYER_ERR_ARG);
+  assert(pudn_uri_parse("pudn://v1/obj?root=../../../../etc/passwd", &parsed) == PUDN_PLAYER_ERR_ARG);
+  char fake_root[65];
+  memset(fake_root, '0', 64u);
+  fake_root[64] = '\0';
+  char mismatch_uri[320];
+  snprintf(mismatch_uri, sizeof(mismatch_uri),
+           "pudn://v1/pudn:obj:v1:sha256-v1:%s?root=%s", root_hex, fake_root);
+  assert(pudn_uri_parse(mismatch_uri, &parsed) == PUDN_PLAYER_ERR_INTEGRITY);
+
+  /* Genuine descriptor verifies cleanly against matching root */
+  assert(pudn_verify_descriptor_root(json, rd, root_hex) == PUDN_PLAYER_OK);
+  /* Descriptor-swap attack (valid JSON against wrong expected root) rejected */
+  assert(pudn_verify_descriptor_root(json, rd, fake_root) == PUDN_PLAYER_ERR_INTEGRITY);
+  /* Single-hex-digit tamper inside a block digestHex rejected */
+  char *dk = strstr(json, "\"digestHex\":\"");
+  assert(dk != NULL);
+  dk[13] = (dk[13] == 'a') ? 'b' : 'a';
+  assert(pudn_verify_descriptor_root(json, rd, root_hex) == PUDN_PLAYER_ERR_INTEGRITY);
+
+  free(json);
+  printf("  [OK] P6-URI-01: pudn:// URI parser, root binding, & descriptor-swap defense passed\n");
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   printf("=== P6 LIVE P2P DEMAND-STREAMING & SEEK STRESS SUITE ===\n");
@@ -299,6 +362,7 @@ int main(void) {
   test_p6_stream_01_instant_seek_before_download(pudn_path, truth);
   test_p6_stream_02_poisoned_remote_block_rejected(pudn_path, truth);
   test_p6_stream_03_open_range_cap_and_concurrent_seekers(pudn_path, truth);
+  test_p6_uri_01_parser_and_swap_defense(pudn_path);
 
   (void)remove(pudn_path);
   free(truth);

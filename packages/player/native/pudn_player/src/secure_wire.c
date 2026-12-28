@@ -83,6 +83,56 @@ int32_t pudn_secure_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]
   return PUDN_PLAYER_OK;
 }
 
+/*
+ * NAME
+ *      pudn_secure_merkle_root_hex - thread-safe batch Merkle root computation
+ *
+ * SYNOPSIS
+ *      int32_t pudn_secure_merkle_root_hex(const char *leaf_hex_concat,
+ *                                          uint32_t leaf_count,
+ *                                          char out_hex[65]);
+ *
+ * DESCRIPTION
+ *      Serializes libpudn_accel staging access under g_accel_lock to reduce
+ *      leaf_count concatenated 64-byte lowercase hex block digests into the
+ *      domain-separated canonical SHA-256 Merkle root hex string.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
+ */
+int32_t pudn_secure_merkle_root_hex(const char *leaf_hex_concat, uint32_t leaf_count, char out_hex[65]) {
+  static const char HEX[17] = "0123456789abcdef";
+  if (leaf_hex_concat == NULL || out_hex == NULL || leaf_count == 0u ||
+      leaf_count > (PUDN_ACCEL_MAX_STAGE_BYTES / 64u)) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  size_t byte_len = (size_t)leaf_count * 64u;
+  pthread_mutex_lock(&g_accel_lock);
+  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)byte_len);
+  if (sa == NULL) {
+    pthread_mutex_unlock(&g_accel_lock);
+    return PUDN_PLAYER_ERR_OOM;
+  }
+  memcpy(sa, leaf_hex_concat, byte_len);
+  int32_t rc = pudn_accel_merkle_root_batch((int32_t)leaf_count);
+  if (rc != PUDN_RC_OK) {
+    pthread_mutex_unlock(&g_accel_lock);
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  for (int i = 0; i < 32; ++i) {
+    int32_t b = pudn_accel_output_byte(i);
+    if (b < 0) {
+      pthread_mutex_unlock(&g_accel_lock);
+      return PUDN_PLAYER_ERR_INTEGRITY;
+    }
+    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
+    out_hex[i * 2 + 1] = HEX[b & 0x0F];
+  }
+  pthread_mutex_unlock(&g_accel_lock);
+  out_hex[64] = '\0';
+  return PUDN_PLAYER_OK;
+}
+
 static int wire_send_all(int fd, const uint8_t *buf, size_t len) {
   size_t off = 0u;
   while (off < len) {
