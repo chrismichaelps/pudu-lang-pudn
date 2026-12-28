@@ -51,6 +51,13 @@ run_suite() {
 echo "=== PUDN SECURITY LAB: STRICT UBSan (P0 / P1 / P2) ==="
 run_suite "p0_rfc"      "${ACCEL_DIR}/bench/verify_native.c"         "undefined"
 run_suite "p0_memory"   "${LAB_DIR}/p0_memory_bounds.c"              "undefined"
+echo "--- [undefined] p0_fuzz_corpus ---"
+clang -std=c11 -O1 -g -DPUDN_FUZZ_STANDALONE -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+  -Wall -Wextra -Werror -pthread \
+  -I"${ACCEL_DIR}/include" -I"${PLAYER_DIR}/include" \
+  "${SOURCES[@]}" "${LAB_DIR}/fuzz_parsers.c" -lm -o /tmp/pudn_lab_p0_fuzz
+/tmp/pudn_lab_p0_fuzz "${LAB_DIR}/corpus"
+rm -f /tmp/pudn_lab_p0_fuzz
 run_suite "p0_crypto"   "${LAB_DIR}/p0_crypto_integrity.c"           "undefined"
 run_suite "p0_security" "${PLAYER_DIR}/bench/verify_security.c"      "undefined"
 run_suite "p1_dist"     "${LAB_DIR}/p1_distributed_adversarial.c"    "undefined"

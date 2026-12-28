@@ -100,5 +100,38 @@ jobs:
             -lm -o /tmp/p0_mem_asan
           /tmp/p0_mem_asan
 
+      - name: Run coverage-guided libFuzzer (10s ASan+UBSan) on Linux
+        if: runner.os == 'Linux'
+        run: |
+          clang -std=c11 -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+            -Wall -Wextra -Werror -pthread \
+            -Ipackages/core/native/pudn_accel/include -Ipackages/player/native/pudn_player/include \
+            packages/core/native/pudn_accel/src/core/staging.c \
+            packages/core/native/pudn_accel/src/core/hw_probe.c \
+            packages/core/native/pudn_accel/src/chunking/fastcdc.c \
+            packages/core/native/pudn_accel/src/crypto/sha256.c \
+            packages/core/native/pudn_accel/src/crypto/envelope.c \
+            packages/core/native/pudn_accel/src/crypto/aead.c \
+            packages/core/native/pudn_accel/src/crypto/curve25519.c \
+            packages/core/native/pudn_accel/src/coding/erasure.c \
+            packages/core/native/pudn_accel/src/coding/reed_solomon.c \
+            packages/core/native/pudn_accel/src/compression/lz_codec.c \
+            packages/core/native/pudn_accel/src/geo/haversine.c \
+            packages/core/native/pudn_accel/src/sync/bloom.c \
+            packages/core/native/pudn_accel/src/sync/custody.c \
+            packages/player/native/pudn_player/src/mp4_probe.c \
+            packages/player/native/pudn_player/src/media_probe.c \
+            packages/player/native/pudn_player/src/subtitle.c \
+            packages/player/native/pudn_player/src/publisher.c \
+            packages/player/native/pudn_player/src/lan_discovery.c \
+            packages/player/native/pudn_player/src/secure_wire.c \
+            packages/player/native/pudn_player/src/wan_relay.c \
+            packages/player/native/pudn_player/src/stream_engine.c \
+            packages/player/native/pudn_player/src/peer_wire.c \
+            packages/player/native/pudn_player/src/http_server.c \
+            packages/player/native/pudn_player/security_lab/fuzz_parsers.c \
+            -lm -o /tmp/pudn_libfuzzer
+          /tmp/pudn_libfuzzer -max_total_time=10 packages/player/native/pudn_player/security_lab/corpus
+
       - name: Run Multi-Node Chaos, Resume & Self-Healing Stress Suite
         run: bash packages/player/native/pudn_player/bench/stress_nodes.sh
