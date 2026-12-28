@@ -103,6 +103,39 @@ static void http_range_check(uint16_t port, const char *filename, uint64_t start
   assert(body_len == (size_t)(end - start + 1u));
 }
 
+static void *stun_worker(void *arg) {
+  int32_t fd = *(int32_t *)arg;
+  (void)pudn_stun_serve_once(fd);
+  return NULL;
+}
+
+static void *relay_worker(void *arg) {
+  int32_t fd = *(int32_t *)arg;
+  (void)pudn_relay_serve_pair(fd);
+  return NULL;
+}
+
+typedef struct {
+  uint16_t relay_port;
+  char session_id[32];
+} relay_peer_args;
+
+static void *relay_server_peer(void *arg) {
+  relay_peer_args *a = (relay_peer_args *)arg;
+  int32_t fd = pudn_relay_connect(PUDN_PLAYER_LOOPBACK_HOST, a->relay_port, a->session_id);
+  assert(fd >= 0);
+  pudn_secure_conn sc;
+  assert(pudn_secure_handshake_server(fd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &sc) == PUDN_PLAYER_OK);
+  uint8_t msg[4096];
+  uint8_t mtype = 0u;
+  size_t mlen = 0u;
+  assert(pudn_secure_recv_frame(&sc, &mtype, msg, sizeof(msg), &mlen) == PUDN_PLAYER_OK);
+  assert(mtype == PUDN_WIRE_BLOCK && mlen == 2048u);
+  assert(pudn_secure_send_frame(&sc, PUDN_WIRE_BLOCK, msg, mlen) == PUDN_PLAYER_OK);
+  close(fd);
+  return NULL;
+}
+
 int main(void) {
   assert(pudn_player_abi_version() == PUDN_PLAYER_ABI_VERSION);
 
@@ -251,6 +284,50 @@ int main(void) {
     }
     close(mfd);
   }
+
+  /* WAN NAT reflexive UDP binding probe */
+  uint16_t stun_port = 0u;
+  int32_t stun_fd = pudn_stun_listen(0u, &stun_port);
+  assert(stun_fd >= 0 && stun_port > 0u);
+  pthread_t sth;
+  assert(pthread_create(&sth, NULL, stun_worker, &stun_fd) == 0);
+  char refl_ip[64];
+  uint16_t refl_port = 0u;
+  assert(pudn_stun_probe(PUDN_PLAYER_LOOPBACK_HOST, stun_port, refl_ip, &refl_port) == PUDN_PLAYER_OK);
+  assert(refl_port > 0u);
+  pthread_join(sth, NULL);
+  close(stun_fd);
+  printf("  [OK] WAN NAT reflexive UDP probe verified (%s:%u)\n", refl_ip, (unsigned)refl_port);
+
+  /* Stateless circuit relay carrying E2E X25519 + ChaCha20-Poly1305 + LZ77 frames */
+  uint16_t relay_port = 0u;
+  int32_t relay_fd = pudn_relay_listen(0u, &relay_port);
+  assert(relay_fd >= 0 && relay_port > 0u);
+  pthread_t rth, rpeer;
+  assert(pthread_create(&rth, NULL, relay_worker, &relay_fd) == 0);
+  relay_peer_args rpa;
+  rpa.relay_port = relay_port;
+  memcpy(rpa.session_id, "pudn-relay-session-0123456789ab", 32u);
+  assert(pthread_create(&rpeer, NULL, relay_server_peer, &rpa) == 0);
+  int32_t cfd = pudn_relay_connect(PUDN_PLAYER_LOOPBACK_HOST, relay_port, rpa.session_id);
+  assert(cfd >= 0);
+  pudn_secure_conn csc;
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &csc) == PUDN_PLAYER_OK);
+  uint8_t compressible[2048];
+  memset(compressible, 'P', sizeof(compressible));
+  assert(pudn_secure_send_frame(&csc, PUDN_WIRE_BLOCK, compressible, sizeof(compressible)) == PUDN_PLAYER_OK);
+  assert(csc.lz_compressed_frames == 1u);
+  uint8_t echoed[2048];
+  uint8_t etype = 0u;
+  size_t elen = 0u;
+  assert(pudn_secure_recv_frame(&csc, &etype, echoed, sizeof(echoed), &elen) == PUDN_PLAYER_OK);
+  assert(etype == PUDN_WIRE_BLOCK && elen == sizeof(compressible) && memcmp(echoed, compressible, elen) == 0);
+  close(cfd);
+  pthread_join(rpeer, NULL);
+  pthread_join(rth, NULL);
+  close(relay_fd);
+  printf("  [OK] Stateless WAN relay + E2E X25519/AEAD/LZ77 verified (compressed=%llu)\n",
+         (unsigned long long)csc.lz_compressed_frames);
 
   printf("ALL C11 PLAYER, PUBLISHER, LAN DISCOVERY, SIGNALING, AND TCP PEER VERIFICATION CHECKS PASSED.\n");
   return 0;

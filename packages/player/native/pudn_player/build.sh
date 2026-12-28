@@ -11,7 +11,7 @@ if [[ "$(uname -m)" == "arm64" ]]; then
   ARCH_FLAGS="-mcpu=native"
 fi
 
-clang -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared \
+clang -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared -pthread \
   -I"${SCRIPT_DIR}/include" \
   -I"${ACCEL_DIR}/include" \
   "${SCRIPT_DIR}/src/mp4_probe.c" \
@@ -19,6 +19,8 @@ clang -std=c11 -O3 ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared \
   "${SCRIPT_DIR}/src/subtitle.c" \
   "${SCRIPT_DIR}/src/publisher.c" \
   "${SCRIPT_DIR}/src/lan_discovery.c" \
+  "${SCRIPT_DIR}/src/secure_wire.c" \
+  "${SCRIPT_DIR}/src/wan_relay.c" \
   "${SCRIPT_DIR}/src/stream_engine.c" \
   "${SCRIPT_DIR}/src/peer_wire.c" \
   "${SCRIPT_DIR}/src/http_server.c" \

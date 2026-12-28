@@ -13,7 +13,7 @@ foreign "native/pudn_player/libpudn_player.dylib" {
 
 /** Expected C11 player library ABI version. */
 @since("0.1.0")
-export const EXPECTED_ABI_VERSION: Int32 = 3
+export const EXPECTED_ABI_VERSION: Int32 = 4
 
 /** Default loopback bind host for local browser and external player streaming. */
 @since("0.1.0")

@@ -17,7 +17,7 @@
 extern "C" {
 #endif
 
-#define PUDN_PLAYER_ABI_VERSION 3
+#define PUDN_PLAYER_ABI_VERSION 4
 #define PUDN_PLAYER_MAX_BLOCKS 65536u
 #define PUDN_PLAYER_MAX_BUNDLE_FILES 512u
 #define PUDN_PLAYER_DEFAULT_BLOCK_BYTES 16384u
@@ -213,6 +213,61 @@ int32_t pudn_lan_discover_once(int32_t mcast_fd, int32_t timeout_ms, pudn_lan_pe
 /* WebRTC signaling queue helpers */
 int32_t pudn_signal_enqueue(const char *to_peer, const char *payload_json);
 int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t max_out);
+
+/* Negotiated wire capability flags */
+#define PUDN_CAP_AEAD   (1u << 0)
+#define PUDN_CAP_LZ77   (1u << 1)
+#define PUDN_CAP_RS_FEC (1u << 2)
+#define PUDN_CAP_PEX    (1u << 3)
+#define PUDN_CAP_DTN    (1u << 4)
+
+/* Encrypted persistent wire frame types */
+#define PUDN_WIRE_HAVE  1u
+#define PUDN_WIRE_GETB  2u
+#define PUDN_WIRE_BLOCK 3u
+#define PUDN_WIRE_PEX   4u
+#define PUDN_WIRE_REG   5u
+#define PUDN_WIRE_BYE   6u
+
+typedef struct {
+  int fd;
+  uint32_t caps_mask;
+  uint8_t tx_key[32];
+  uint8_t rx_key[32];
+  uint64_t tx_nonce;
+  uint64_t rx_nonce;
+  uint64_t lz_compressed_frames;
+} pudn_secure_conn;
+
+/* Persistent X25519 + HKDF + ChaCha20-Poly1305 AEAD wire sessions */
+int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, pudn_secure_conn *out);
+int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps, pudn_secure_conn *out);
+int32_t pudn_secure_send_frame(
+  pudn_secure_conn *conn,
+  uint8_t msg_type,
+  const uint8_t *payload,
+  size_t len
+);
+int32_t pudn_secure_recv_frame(
+  pudn_secure_conn *conn,
+  uint8_t *out_type,
+  uint8_t *out_buf,
+  size_t max_len,
+  size_t *out_len
+);
+
+/* WAN NAT reflexive UDP binding probe and stateless E2E circuit relay */
+int32_t pudn_stun_listen(uint16_t port, uint16_t *bound_port);
+int32_t pudn_stun_serve_once(int32_t udp_fd);
+int32_t pudn_stun_probe(
+  const char *server_host,
+  uint16_t server_port,
+  char out_reflexive_ip[64],
+  uint16_t *out_reflexive_port
+);
+int32_t pudn_relay_listen(uint16_t port, uint16_t *bound_port);
+int32_t pudn_relay_serve_pair(int32_t listen_fd);
+int32_t pudn_relay_connect(const char *relay_host, uint16_t relay_port, const char session_id[32]);
 
 #ifdef __cplusplus
 }

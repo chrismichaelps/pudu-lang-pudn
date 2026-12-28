@@ -4,21 +4,38 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "pudn_accel.h"
 #include "pudn_player.h"
 
+#define PUDN_LRU_CACHE_SLOTS 256u
+#define PUDN_PROBE_PREFIX_BYTES 65536u
+
+typedef struct {
+  int valid;
+  uint32_t block_index;
+  size_t length;
+  uint64_t last_used_tick;
+  uint8_t *data;
+} lru_block_slot;
+
 struct pudn_stream_ctx {
-  uint8_t *source_bytes;   /* Backing origin payload bytes */
+  int *file_fds;                 /* Open POSIX O_RDONLY descriptors for pread() */
   uint64_t total_bytes;
   uint32_t block_size;
   uint32_t block_count;
-  char (*expected_digests)[65]; /* Canonical SHA-256 hex per block */
-  uint8_t *verified_flags;      /* 1 once block passes SHA-256 verification */
-  uint64_t last_end_offset;     /* Tracks sequential vs seek reads */
+  char (*expected_digests)[65];  /* Canonical SHA-256 hex per block */
+  uint8_t *verified_flags;       /* 1 once block passes SHA-256 verification */
+  uint8_t *fault_inject_flags;   /* Adversarial test hook: flips byte 0 on read */
+  lru_block_slot *lru_slots;     /* Fixed-capacity bounded LRU block cache */
+  uint32_t lru_capacity;
+  uint64_t lru_clock;
+  uint64_t last_end_offset;      /* Tracks sequential vs seek reads */
   pudn_stream_stats stats;
   pudn_mp4_info mp4;
   pudn_media_info media;
@@ -29,62 +46,6 @@ struct pudn_stream_ctx {
   char *descriptor_json;
   char *subtitle_vtt;
 };
-
-/* Compute 64-char lowercase SHA-256 hex digest using libpudn_accel */
-static int compute_block_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
-  static const char HEX[17] = "0123456789abcdef";
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)len);
-  if (len > 0u && sa == NULL) {
-    return PUDN_PLAYER_ERR_OOM;
-  }
-  if (len > 0u) {
-    memcpy(sa, data, len);
-  }
-  if (pudn_accel_sha256_stage_a((int32_t)len) != PUDN_RC_OK) {
-    return PUDN_PLAYER_ERR_INTEGRITY;
-  }
-  for (int i = 0; i < 32; ++i) {
-    int32_t b = pudn_accel_output_byte(i);
-    if (b < 0) {
-      return PUDN_PLAYER_ERR_INTEGRITY;
-    }
-    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
-    out_hex[i * 2 + 1] = HEX[b & 0x0F];
-  }
-  out_hex[64] = '\0';
-  return PUDN_PLAYER_OK;
-}
-
-/* Extract a JSON string value by key into dst (bounded, zero external deps) */
-static void extract_json_str(const char *json, const char *key, char *dst, size_t dst_cap) {
-  if (json == NULL || key == NULL || dst == NULL || dst_cap == 0u) {
-    return;
-  }
-  char pat[64];
-  snprintf(pat, sizeof(pat), "\"%s\"", key);
-  const char *hit = strstr(json, pat);
-  if (hit == NULL) {
-    return;
-  }
-  const char *colon = strchr(hit + strlen(pat), ':');
-  if (colon == NULL) {
-    return;
-  }
-  const char *q1 = strchr(colon + 1, '"');
-  if (q1 == NULL) {
-    return;
-  }
-  const char *q2 = strchr(q1 + 1, '"');
-  if (q2 == NULL) {
-    return;
-  }
-  size_t n = (size_t)(q2 - (q1 + 1));
-  if (n >= dst_cap) {
-    n = dst_cap - 1u;
-  }
-  memcpy(dst, q1 + 1, n);
-  dst[n] = '\0';
-}
 
 typedef struct {
   char full[512];
@@ -146,9 +107,150 @@ static int collect_dir_files(const char *dir_path, dir_entry_item **out_items, u
   return count > 0u ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_IO;
 }
 
+static int compute_block_sha256_hex(const uint8_t *data, size_t len, char out_hex[65]) {
+  static const char HEX[17] = "0123456789abcdef";
+  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)len);
+  if (len > 0u && sa == NULL) {
+    return PUDN_PLAYER_ERR_OOM;
+  }
+  if (len > 0u) {
+    memcpy(sa, data, len);
+  }
+  if (pudn_accel_sha256_stage_a((int32_t)len) != PUDN_RC_OK) {
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  for (int i = 0; i < 32; ++i) {
+    int32_t b = pudn_accel_output_byte(i);
+    if (b < 0) {
+      return PUDN_PLAYER_ERR_INTEGRITY;
+    }
+    out_hex[i * 2] = HEX[(b >> 4) & 0x0F];
+    out_hex[i * 2 + 1] = HEX[b & 0x0F];
+  }
+  out_hex[64] = '\0';
+  return PUDN_PLAYER_OK;
+}
+
+static void extract_json_str(const char *json, const char *key, char *dst, size_t dst_cap) {
+  if (json == NULL || key == NULL || dst == NULL || dst_cap == 0u) {
+    return;
+  }
+  char pat[64];
+  snprintf(pat, sizeof(pat), "\"%s\"", key);
+  const char *hit = strstr(json, pat);
+  if (hit == NULL) {
+    return;
+  }
+  const char *colon = strchr(hit + strlen(pat), ':');
+  if (colon == NULL) {
+    return;
+  }
+  const char *q1 = strchr(colon + 1, '"');
+  if (q1 == NULL) {
+    return;
+  }
+  const char *q2 = strchr(q1 + 1, '"');
+  if (q2 == NULL) {
+    return;
+  }
+  size_t n = (size_t)(q2 - (q1 + 1));
+  if (n >= dst_cap) {
+    n = dst_cap - 1u;
+  }
+  memcpy(dst, q1 + 1, n);
+  dst[n] = '\0';
+}
+
+/* Read [offset, offset + len) directly from backing file descriptors via pread() */
+static int pread_logical_range(const pudn_stream_ctx *ctx, uint64_t offset, size_t len, uint8_t *dst) {
+  size_t copied = 0u;
+  uint64_t cur = offset;
+  for (uint32_t i = 0; i < ctx->file_count && copied < len; ++i) {
+    uint64_t fstart = ctx->files[i].offset;
+    uint64_t fend = fstart + ctx->files[i].length;
+    if (cur >= fend || cur < fstart) {
+      continue;
+    }
+    uint64_t rel_off = cur - fstart;
+    size_t avail = (size_t)(fend - cur);
+    size_t want = len - copied;
+    if (want > avail) {
+      want = avail;
+    }
+    size_t got = 0u;
+    while (got < want) {
+      ssize_t n = pread(ctx->file_fds[i], dst + copied + got, want - got, (off_t)(rel_off + got));
+      if (n <= 0) {
+        return PUDN_PLAYER_ERR_IO;
+      }
+      got += (size_t)n;
+    }
+    copied += want;
+    cur += want;
+  }
+  return copied == len ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_IO;
+}
+
+static lru_block_slot *lru_lookup_or_load(pudn_stream_ctx *ctx, uint32_t bidx) {
+  /* Check bounded LRU cache first */
+  uint32_t victim = 0u;
+  uint64_t oldest_tick = UINT64_MAX;
+  for (uint32_t i = 0; i < ctx->lru_capacity; ++i) {
+    if (ctx->lru_slots[i].valid && ctx->lru_slots[i].block_index == bidx) {
+      ctx->lru_slots[i].last_used_tick = ++ctx->lru_clock;
+      ctx->stats.cache_hits++;
+      return &ctx->lru_slots[i];
+    }
+    if (!ctx->lru_slots[i].valid) {
+      victim = i;
+      oldest_tick = 0u;
+    } else if (ctx->lru_slots[i].last_used_tick < oldest_tick) {
+      oldest_tick = ctx->lru_slots[i].last_used_tick;
+      victim = i;
+    }
+  }
+
+  uint64_t boff = (uint64_t)bidx * (uint64_t)ctx->block_size;
+  size_t blen = (size_t)(ctx->total_bytes - boff);
+  if (blen > ctx->block_size) {
+    blen = ctx->block_size;
+  }
+  lru_block_slot *slot = &ctx->lru_slots[victim];
+  if (slot->data == NULL) {
+    slot->data = (uint8_t *)malloc(ctx->block_size);
+    if (slot->data == NULL) {
+      return NULL;
+    }
+  }
+  if (pread_logical_range(ctx, boff, blen, slot->data) != PUDN_PLAYER_OK) {
+    return NULL;
+  }
+  if (ctx->fault_inject_flags[bidx] != 0u && blen > 0u) {
+    slot->data[0] ^= 0xFFu;
+  }
+
+  char actual[65];
+  if (compute_block_sha256_hex(slot->data, blen, actual) != PUDN_PLAYER_OK ||
+      memcmp(actual, ctx->expected_digests[bidx], 64u) != 0) {
+    ctx->stats.corrupt_rejected++;
+    slot->valid = 0;
+    return NULL;
+  }
+
+  slot->valid = 1;
+  slot->block_index = bidx;
+  slot->length = blen;
+  slot->last_used_tick = ++ctx->lru_clock;
+  if (ctx->verified_flags[bidx] == 0u) {
+    ctx->verified_flags[bidx] = 1u;
+    ctx->stats.verified_blocks++;
+  }
+  return slot;
+}
+
 /*
  * NAME
- *      pudn_stream_open_file - open a file or directory bundle for verified streaming
+ *      pudn_stream_open_file - open a file or folder with constant-RAM pread()
  *
  * SYNOPSIS
  *      pudn_stream_ctx *pudn_stream_open_file(const char *media_path,
@@ -156,10 +258,11 @@ static int collect_dir_files(const char *dir_path, dir_entry_item **out_items, u
  *                                             uint32_t block_size);
  *
  * DESCRIPTION
- *      Loads media_path (either a single regular file or a directory of files),
- *      classifies all entries via the media factory prober, auto-attaches any
- *      bundled SRT/WebVTT subtitle track, indexes all blocks with SHA-256 via
- *      libpudn_accel, and loads an optional .pudn descriptor from pudn_path.
+ *      Opens media_path (regular file or directory bundle) using POSIX file
+ *      descriptors and a bounded LRU block cache so resident memory remains
+ *      constant regardless of object size. Streams through a single block
+ *      buffer to index canonical SHA-256 block digests, auto-attaches bundled
+ *      subtitles, and optionally loads descriptor metadata from pudn_path.
  *
  * RETURN VALUE
  *      Returns an initialized pudn_stream_ctx pointer, or NULL on error.
@@ -175,7 +278,6 @@ pudn_stream_ctx *pudn_stream_open_file(
   if (block_size == 0u) {
     block_size = PUDN_PLAYER_DEFAULT_BLOCK_BYTES;
   }
-
   struct stat path_st;
   if (stat(media_path, &path_st) != 0) {
     return NULL;
@@ -185,42 +287,57 @@ pudn_stream_ctx *pudn_stream_open_file(
   if (ctx == NULL) {
     return NULL;
   }
+  ctx->lru_capacity = PUDN_LRU_CACHE_SLOTS;
+  ctx->lru_slots = (lru_block_slot *)calloc(ctx->lru_capacity, sizeof(lru_block_slot));
+  if (ctx->lru_slots == NULL) {
+    pudn_stream_close(ctx);
+    return NULL;
+  }
+
+  uint8_t *prefix_buf = (uint8_t *)malloc(PUDN_PROBE_PREFIX_BYTES);
+  if (prefix_buf == NULL) {
+    pudn_stream_close(ctx);
+    return NULL;
+  }
 
   if (S_ISDIR(path_st.st_mode)) {
     dir_entry_item *items = NULL;
     uint32_t count = 0u;
     if (collect_dir_files(media_path, &items, &count) != PUDN_PLAYER_OK) {
+      free(prefix_buf);
       pudn_stream_close(ctx);
       return NULL;
     }
-    uint64_t total = 0u;
-    for (uint32_t i = 0; i < count; ++i) {
-      total += items[i].size;
-    }
-    ctx->source_bytes = total > 0u ? (uint8_t *)malloc((size_t)total) : NULL;
     ctx->files = (pudn_bundle_file *)calloc(count, sizeof(pudn_bundle_file));
-    if ((total > 0u && ctx->source_bytes == NULL) || ctx->files == NULL) {
+    ctx->file_fds = (int *)malloc((size_t)count * sizeof(int));
+    if (ctx->files == NULL || ctx->file_fds == NULL) {
       free(items);
+      free(prefix_buf);
       pudn_stream_close(ctx);
       return NULL;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+      ctx->file_fds[i] = -1;
     }
     ctx->file_count = count;
-    ctx->total_bytes = total;
+
     uint64_t cursor = 0u;
     int primary_picked = 0;
     for (uint32_t i = 0; i < count; ++i) {
-      FILE *fp = fopen(items[i].full, "rb");
-      if (fp == NULL || (items[i].size > 0u && fread(ctx->source_bytes + cursor, 1u, (size_t)items[i].size, fp) != (size_t)items[i].size)) {
-        if (fp != NULL) {
-          fclose(fp);
-        }
+      int fd = open(items[i].full, O_RDONLY);
+      if (fd < 0) {
         free(items);
+        free(prefix_buf);
         pudn_stream_close(ctx);
         return NULL;
       }
-      fclose(fp);
+      ctx->file_fds[i] = fd;
+      size_t pwant = items[i].size < PUDN_PROBE_PREFIX_BYTES ? (size_t)items[i].size : PUDN_PROBE_PREFIX_BYTES;
+      ssize_t prd = pwant > 0u ? pread(fd, prefix_buf, pwant, 0) : 0;
       pudn_media_info minfo;
-      (void)pudn_media_probe_buf(ctx->source_bytes + cursor, (size_t)items[i].size, items[i].rel, &minfo);
+      (void)pudn_media_probe_buf(prefix_buf, prd > 0 ? (size_t)prd : 0u, items[i].rel, &minfo);
+      minfo.file_size = items[i].size;
+
       ctx->files[i].index = i;
       ctx->files[i].offset = cursor;
       ctx->files[i].length = items[i].size;
@@ -240,40 +357,36 @@ pudn_stream_ctx *pudn_stream_open_file(
       }
       cursor += items[i].size;
     }
+    ctx->total_bytes = cursor;
     free(items);
   } else {
-    FILE *fp = fopen(media_path, "rb");
-    if (fp == NULL) {
+    int fd = open(media_path, O_RDONLY);
+    if (fd < 0 || path_st.st_size <= 0) {
+      if (fd >= 0) {
+        close(fd);
+      }
+      free(prefix_buf);
       pudn_stream_close(ctx);
       return NULL;
     }
-    if (fseek(fp, 0, SEEK_END) != 0) {
-      fclose(fp);
-      pudn_stream_close(ctx);
-      return NULL;
-    }
-    long sz = ftell(fp);
-    if (sz <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
-      fclose(fp);
-      pudn_stream_close(ctx);
-      return NULL;
-    }
-    ctx->source_bytes = (uint8_t *)malloc((size_t)sz);
     ctx->files = (pudn_bundle_file *)calloc(1u, sizeof(pudn_bundle_file));
-    if (ctx->source_bytes == NULL || ctx->files == NULL) {
-      fclose(fp);
+    ctx->file_fds = (int *)malloc(sizeof(int));
+    if (ctx->files == NULL || ctx->file_fds == NULL) {
+      close(fd);
+      free(prefix_buf);
       pudn_stream_close(ctx);
       return NULL;
     }
-    if (fread(ctx->source_bytes, 1u, (size_t)sz, fp) != (size_t)sz) {
-      fclose(fp);
-      pudn_stream_close(ctx);
-      return NULL;
-    }
-    fclose(fp);
-    ctx->total_bytes = (uint64_t)sz;
+    ctx->file_fds[0] = fd;
     ctx->file_count = 1u;
-    (void)pudn_media_probe_buf(ctx->source_bytes, (size_t)ctx->total_bytes, media_path, &ctx->media);
+    ctx->total_bytes = (uint64_t)path_st.st_size;
+
+    size_t pwant = ctx->total_bytes < PUDN_PROBE_PREFIX_BYTES ? (size_t)ctx->total_bytes : PUDN_PROBE_PREFIX_BYTES;
+    ssize_t prd = pread(fd, prefix_buf, pwant, 0);
+    (void)pudn_media_probe_buf(prefix_buf, prd > 0 ? (size_t)prd : 0u, media_path, &ctx->media);
+    ctx->media.file_size = ctx->total_bytes;
+    (void)pudn_mp4_probe_file(media_path, &ctx->mp4);
+
     ctx->files[0].index = 0u;
     ctx->files[0].offset = 0u;
     ctx->files[0].length = ctx->total_bytes;
@@ -283,6 +396,7 @@ pudn_stream_ctx *pudn_stream_open_file(
     snprintf(ctx->files[0].mime_type, sizeof(ctx->files[0].mime_type), "%s", ctx->media.mime_type);
     snprintf(ctx->files[0].container, sizeof(ctx->files[0].container), "%s", ctx->media.container);
   }
+  free(prefix_buf);
 
   ctx->block_size = block_size;
   ctx->block_count = (uint32_t)((ctx->total_bytes + block_size - 1u) / block_size);
@@ -293,30 +407,31 @@ pudn_stream_ctx *pudn_stream_open_file(
 
   ctx->expected_digests = (char (*)[65])calloc(ctx->block_count, 65u);
   ctx->verified_flags = (uint8_t *)calloc(ctx->block_count, 1u);
-  if (ctx->expected_digests == NULL || ctx->verified_flags == NULL) {
+  ctx->fault_inject_flags = (uint8_t *)calloc(ctx->block_count, 1u);
+  uint8_t *scan_buf = (uint8_t *)malloc(block_size);
+  if (ctx->expected_digests == NULL || ctx->verified_flags == NULL ||
+      ctx->fault_inject_flags == NULL || scan_buf == NULL) {
+    free(scan_buf);
     pudn_stream_close(ctx);
     return NULL;
   }
 
-  /* Index every block digest via hardware-accelerated SHA-256 */
+  /* Constant-RAM single-block scan to index canonical block digests */
   for (uint32_t i = 0; i < ctx->block_count; ++i) {
     uint64_t off = (uint64_t)i * (uint64_t)block_size;
     size_t blen = (size_t)(ctx->total_bytes - off);
     if (blen > block_size) {
       blen = block_size;
     }
-    if (compute_block_sha256_hex(ctx->source_bytes + off, blen, ctx->expected_digests[i]) != PUDN_PLAYER_OK) {
+    if (pread_logical_range(ctx, off, blen, scan_buf) != PUDN_PLAYER_OK ||
+        compute_block_sha256_hex(scan_buf, blen, ctx->expected_digests[i]) != PUDN_PLAYER_OK) {
+      free(scan_buf);
       pudn_stream_close(ctx);
       return NULL;
     }
   }
+  free(scan_buf);
 
-  /* Probe ISO-BMFF layout only for single-file ISO-BMFF streams */
-  if (ctx->file_count == 1u) {
-    (void)pudn_mp4_probe_buf(ctx->source_bytes, (size_t)ctx->total_bytes, &ctx->mp4);
-  }
-
-  /* Load optional signed .pudn descriptor from disk */
   char merkle_root[96] = "0000000000000000000000000000000000000000000000000000000000000000";
   if (pudn_path != NULL) {
     FILE *dfp = fopen(pudn_path, "rb");
@@ -349,55 +464,42 @@ pudn_stream_ctx *pudn_stream_open_file(
 
 /*
  * NAME
- *      pudn_stream_close - release all memory owned by a stream context
+ *      pudn_stream_close - release descriptors, LRU cache, and stream metadata
  *
  * SYNOPSIS
  *      void pudn_stream_close(pudn_stream_ctx *ctx);
  *
  * DESCRIPTION
- *      Frees backing buffers, digest tables, verified flags, and descriptor
- *      text. Safe to call with NULL.
+ *      Closes all open POSIX file descriptors and frees the bounded LRU cache,
+ *      digest tables, subtitle track, and descriptor JSON. Safe with NULL.
  */
 void pudn_stream_close(pudn_stream_ctx *ctx) {
   if (ctx == NULL) {
     return;
   }
-  free(ctx->source_bytes);
+  if (ctx->file_fds != NULL) {
+    for (uint32_t i = 0; i < ctx->file_count; ++i) {
+      if (ctx->file_fds[i] >= 0) {
+        close(ctx->file_fds[i]);
+      }
+    }
+    free(ctx->file_fds);
+  }
+  if (ctx->lru_slots != NULL) {
+    for (uint32_t i = 0; i < ctx->lru_capacity; ++i) {
+      free(ctx->lru_slots[i].data);
+    }
+    free(ctx->lru_slots);
+  }
   free(ctx->expected_digests);
   free(ctx->verified_flags);
+  free(ctx->fault_inject_flags);
   free(ctx->files);
   free(ctx->descriptor_json);
   free(ctx->subtitle_vtt);
   free(ctx);
 }
 
-uint32_t pudn_stream_file_count(const pudn_stream_ctx *ctx) {
-  return ctx != NULL ? ctx->file_count : 0u;
-}
-
-int32_t pudn_stream_get_file(const pudn_stream_ctx *ctx, uint32_t index, pudn_bundle_file *out) {
-  if (ctx == NULL || out == NULL || index >= ctx->file_count) {
-    return PUDN_PLAYER_ERR_ARG;
-  }
-  *out = ctx->files[index];
-  return PUDN_PLAYER_OK;
-}
-
-/*
- * NAME
- *      pudn_stream_attach_subtitle_file - load and convert a subtitle track
- *
- * SYNOPSIS
- *      int32_t pudn_stream_attach_subtitle_file(pudn_stream_ctx *ctx,
- *                                               const char *sub_path);
- *
- * DESCRIPTION
- *      Reads an SRT or WebVTT file from sub_path, converts it to WebVTT via
- *      pudn_subtitle_srt_to_vtt(), and stores the resulting track on ctx.
- *
- * RETURN VALUE
- *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
- */
 int32_t pudn_stream_attach_subtitle_file(pudn_stream_ctx *ctx, const char *sub_path) {
   if (ctx == NULL || sub_path == NULL) {
     return PUDN_PLAYER_ERR_ARG;
@@ -448,17 +550,21 @@ const char *pudn_stream_subtitle_vtt(const pudn_stream_ctx *ctx) {
   return (ctx != NULL && ctx->subtitle_vtt != NULL) ? ctx->subtitle_vtt : "";
 }
 
-int32_t pudn_stream_get_media_info(const pudn_stream_ctx *ctx, pudn_media_info *out) {
-  if (ctx == NULL || out == NULL) {
+uint32_t pudn_stream_file_count(const pudn_stream_ctx *ctx) {
+  return ctx != NULL ? ctx->file_count : 0u;
+}
+
+int32_t pudn_stream_get_file(const pudn_stream_ctx *ctx, uint32_t index, pudn_bundle_file *out) {
+  if (ctx == NULL || out == NULL || index >= ctx->file_count) {
     return PUDN_PLAYER_ERR_ARG;
   }
-  *out = ctx->media;
+  *out = ctx->files[index];
   return PUDN_PLAYER_OK;
 }
 
 /*
  * NAME
- *      pudn_stream_read_range - read and cryptographically verify a byte range
+ *      pudn_stream_read_range - read and verify a byte range via LRU + pread()
  *
  * SYNOPSIS
  *      int32_t pudn_stream_read_range(pudn_stream_ctx *ctx, uint64_t offset,
@@ -466,14 +572,12 @@ int32_t pudn_stream_get_media_info(const pudn_stream_ctx *ctx, pudn_media_info *
  *                                     size_t *out_read);
  *
  * DESCRIPTION
- *      Maps [offset, offset + length) onto covering PUDN blocks. For each
- *      unverified block, recomputes its SHA-256 digest via libpudn_accel and
- *      refuses to expose any byte if the digest disagrees with the manifest.
- *      Records non-sequential jumps as seek events in stream telemetry.
+ *      Maps [offset, offset + length) onto covering blocks, serves hits from
+ *      the bounded LRU cache, and loads/verifies misses via pread() and
+ *      libpudn_accel SHA-256. Refuses to expose any byte from tampered blocks.
  *
  * RETURN VALUE
- *      Returns PUDN_PLAYER_OK on success, PUDN_PLAYER_ERR_INTEGRITY if any
- *      covering block fails SHA-256 verification, or PUDN_PLAYER_ERR_ARG.
+ *      Returns PUDN_PLAYER_OK on success, or an error code on integrity/I/O error.
  */
 int32_t pudn_stream_read_range(
   pudn_stream_ctx *ctx,
@@ -482,67 +586,46 @@ int32_t pudn_stream_read_range(
   uint8_t *out_buf,
   size_t *out_read
 ) {
-  if (ctx == NULL || out_buf == NULL || out_read == NULL || offset >= ctx->total_bytes) {
+  if (ctx == NULL || out_buf == NULL || out_read == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
-  size_t avail = (size_t)(ctx->total_bytes - offset);
-  size_t want = length < avail ? length : avail;
-  if (want == 0u) {
+  if (offset >= ctx->total_bytes || length == 0u) {
     *out_read = 0u;
     return PUDN_PLAYER_OK;
   }
-
-  /* Detect non-sequential playback seek */
-  if (offset != ctx->last_end_offset && (offset != 0u || ctx->stats.bytes_streamed > 0u)) {
+  size_t clamped = length;
+  if (offset + (uint64_t)clamped > ctx->total_bytes) {
+    clamped = (size_t)(ctx->total_bytes - offset);
+  }
+  if (ctx->last_end_offset > 0u && offset != ctx->last_end_offset) {
     ctx->stats.seek_count++;
   }
 
-  uint32_t first_blk = (uint32_t)(offset / ctx->block_size);
-  uint32_t last_blk = (uint32_t)((offset + want - 1u) / ctx->block_size);
+  uint32_t first = (uint32_t)(offset / ctx->block_size);
+  uint32_t last = (uint32_t)((offset + clamped - 1u) / ctx->block_size);
+  size_t copied = 0u;
 
-  /* Verify every covering block before copying a single byte to caller */
-  for (uint32_t b = first_blk; b <= last_blk; ++b) {
-    if (ctx->verified_flags[b]) {
-      ctx->stats.cache_hits++;
-      continue;
-    }
-    uint64_t boff = (uint64_t)b * (uint64_t)ctx->block_size;
-    size_t blen = (size_t)(ctx->total_bytes - boff);
-    if (blen > ctx->block_size) {
-      blen = ctx->block_size;
-    }
-    char actual[65];
-    if (compute_block_sha256_hex(ctx->source_bytes + boff, blen, actual) != PUDN_PLAYER_OK
-        || memcmp(actual, ctx->expected_digests[b], 64u) != 0) {
-      ctx->stats.corrupt_rejected++;
+  for (uint32_t b = first; b <= last; ++b) {
+    lru_block_slot *slot = lru_lookup_or_load(ctx, b);
+    if (slot == NULL) {
+      *out_read = 0u;
       return PUDN_PLAYER_ERR_INTEGRITY;
     }
-    ctx->verified_flags[b] = 1u;
-    ctx->stats.verified_blocks++;
+    uint64_t boff = (uint64_t)b * (uint64_t)ctx->block_size;
+    size_t start_in_blk = (offset > boff) ? (size_t)(offset - boff) : 0u;
+    size_t avail = slot->length - start_in_blk;
+    size_t need = clamped - copied;
+    size_t take = need < avail ? need : avail;
+    memcpy(out_buf + copied, slot->data + start_in_blk, take);
+    copied += take;
   }
 
-  memcpy(out_buf, ctx->source_bytes + offset, want);
-  ctx->last_end_offset = offset + want;
-  ctx->stats.bytes_streamed += want;
-  *out_read = want;
+  ctx->last_end_offset = offset + copied;
+  ctx->stats.bytes_streamed += copied;
+  *out_read = copied;
   return PUDN_PLAYER_OK;
 }
 
-/*
- * NAME
- *      pudn_stream_get_stats - copy live streaming and verification counters
- *
- * SYNOPSIS
- *      int32_t pudn_stream_get_stats(const pudn_stream_ctx *ctx,
- *                                    pudn_stream_stats *out);
- *
- * DESCRIPTION
- *      Copies total_bytes, block_count, verified_blocks, bytes_streamed,
- *      seek_count, corrupt_rejected, and cache_hits into *out.
- *
- * RETURN VALUE
- *      Returns PUDN_PLAYER_OK on success or PUDN_PLAYER_ERR_ARG on NULL.
- */
 int32_t pudn_stream_get_stats(const pudn_stream_ctx *ctx, pudn_stream_stats *out) {
   if (ctx == NULL || out == NULL) {
     return PUDN_PLAYER_ERR_ARG;
@@ -551,20 +634,6 @@ int32_t pudn_stream_get_stats(const pudn_stream_ctx *ctx, pudn_stream_stats *out
   return PUDN_PLAYER_OK;
 }
 
-/*
- * NAME
- *      pudn_stream_get_mp4_info - copy probed ISO-BMFF MP4 container metadata
- *
- * SYNOPSIS
- *      int32_t pudn_stream_get_mp4_info(const pudn_stream_ctx *ctx,
- *                                       pudn_mp4_info *out);
- *
- * DESCRIPTION
- *      Copies faststart flag, duration_ms, moov/mdat offsets, and brand.
- *
- * RETURN VALUE
- *      Returns PUDN_PLAYER_OK on success or PUDN_PLAYER_ERR_ARG on NULL.
- */
 int32_t pudn_stream_get_mp4_info(const pudn_stream_ctx *ctx, pudn_mp4_info *out) {
   if (ctx == NULL || out == NULL) {
     return PUDN_PLAYER_ERR_ARG;
@@ -573,20 +642,14 @@ int32_t pudn_stream_get_mp4_info(const pudn_stream_ctx *ctx, pudn_mp4_info *out)
   return PUDN_PLAYER_OK;
 }
 
-/*
- * NAME
- *      pudn_stream_block_digest_hex - query canonical SHA-256 hex for block index
- *
- * SYNOPSIS
- *      int32_t pudn_stream_block_digest_hex(const pudn_stream_ctx *ctx,
- *                                           uint32_t index, char out_hex[65]);
- *
- * DESCRIPTION
- *      Copies the 64-char lowercase SHA-256 hex digest and NUL terminator.
- *
- * RETURN VALUE
- *      Returns PUDN_PLAYER_OK on success or PUDN_PLAYER_ERR_ARG out of range.
- */
+int32_t pudn_stream_get_media_info(const pudn_stream_ctx *ctx, pudn_media_info *out) {
+  if (ctx == NULL || out == NULL) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  *out = ctx->media;
+  return PUDN_PLAYER_OK;
+}
+
 int32_t pudn_stream_block_digest_hex(const pudn_stream_ctx *ctx, uint32_t index, char out_hex[65]) {
   if (ctx == NULL || out_hex == NULL || index >= ctx->block_count) {
     return PUDN_PLAYER_ERR_ARG;
@@ -595,20 +658,6 @@ int32_t pudn_stream_block_digest_hex(const pudn_stream_ctx *ctx, uint32_t index,
   return PUDN_PLAYER_OK;
 }
 
-/*
- * NAME
- *      pudn_stream_is_block_verified - check whether block index has been verified
- *
- * SYNOPSIS
- *      int32_t pudn_stream_is_block_verified(const pudn_stream_ctx *ctx,
- *                                            uint32_t index);
- *
- * DESCRIPTION
- *      Returns verification bit for block index (used by player UI bitmap).
- *
- * RETURN VALUE
- *      Returns 1 if verified, 0 if pending, or PUDN_PLAYER_ERR_ARG.
- */
 int32_t pudn_stream_is_block_verified(const pudn_stream_ctx *ctx, uint32_t index) {
   if (ctx == NULL || index >= ctx->block_count) {
     return PUDN_PLAYER_ERR_ARG;
@@ -630,15 +679,15 @@ const char *pudn_stream_descriptor_json(const pudn_stream_ctx *ctx) {
 
 /*
  * NAME
- *      pudn_stream_corrupt_source_block_for_test - flip one source byte to test tamper defense
+ *      pudn_stream_corrupt_source_block_for_test - inject a tamper fault on block index
  *
  * SYNOPSIS
  *      int32_t pudn_stream_corrupt_source_block_for_test(pudn_stream_ctx *ctx,
  *                                                        uint32_t index);
  *
  * DESCRIPTION
- *      Clears verified_flags[index] and flips the first byte of block index
- *      so tests can verify pudn_stream_read_range() refuses corrupted blocks.
+ *      Evicts block index from the LRU cache and arms a byte-flip fault so
+ *      subsequent reads verify that SHA-256 tamper rejection triggers cleanly.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK on success or PUDN_PLAYER_ERR_ARG.
@@ -647,8 +696,12 @@ int32_t pudn_stream_corrupt_source_block_for_test(pudn_stream_ctx *ctx, uint32_t
   if (ctx == NULL || index >= ctx->block_count) {
     return PUDN_PLAYER_ERR_ARG;
   }
-  uint64_t boff = (uint64_t)index * (uint64_t)ctx->block_size;
   ctx->verified_flags[index] = 0u;
-  ctx->source_bytes[boff] ^= 0xFFu;
+  ctx->fault_inject_flags[index] = 1u;
+  for (uint32_t i = 0; i < ctx->lru_capacity; ++i) {
+    if (ctx->lru_slots[i].valid && ctx->lru_slots[i].block_index == index) {
+      ctx->lru_slots[i].valid = 0;
+    }
+  }
   return PUDN_PLAYER_OK;
 }
