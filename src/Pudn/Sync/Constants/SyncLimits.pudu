@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Sync.Constants.SyncLimits — feed retention bounds and sync validation codes */
+@since("0.1.0")
+module Pudn.Sync.Constants.SyncLimits
+
+/// Default maximum events retained in a feed log before bounded compaction.
+@since("0.1.0")
+export const DEFAULT_RETENTION_EVENTS: Int = 10000
+
+/// Validation code: feedId, authorId, or eventId must be non-empty.
+@since("0.1.0")
+export const CODE_EMPTY_FEED_ID: Str = "PUDN9001"
+
+/// Validation code: per-author monotonic sequence number must be positive.
+@since("0.1.0")
+export const CODE_BAD_AUTHOR_SEQ: Str = "PUDN9002"
+
+/// Validation code: causal logical clock must be positive.
+@since("0.1.0")
+export const CODE_BAD_LOGICAL_CLOCK: Str = "PUDN9003"

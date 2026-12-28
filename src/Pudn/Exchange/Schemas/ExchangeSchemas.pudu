@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Exchange.Schemas.ExchangeSchemas — fluent validation schemas for exchange options */
+@since("0.1.0")
+module Pudn.Exchange.Schemas.ExchangeSchemas
+
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Exchange.Constants.ExchangeLimits as ExLimits
+import Pudn.Exchange.Scheduler.Workload {ExchangeOptions}
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `ExchangeOptions`. */
+@since("0.1.0")
+export fn exchangeOptionsSchema() -> Validator.Validator[ExchangeOptions] {
+  Rules.schema([
+      Rules.check("maxConcurrentRequests", |o: ExchangeOptions| o.maxConcurrentRequests, |n: Int| Predicates.isWithin(n, 1, Limits.MAX_CONCURRENT_REQUESTS), ExLimits.CODE_BAD_WINDOW, "maxConcurrentRequests out of bounds."),
+      Rules.check("maxPerPeerInFlight", |o: ExchangeOptions| o.maxPerPeerInFlight >= 1 && o.maxPerPeerInFlight <= o.maxConcurrentRequests, Rules.isTrue, ExLimits.CODE_BAD_WINDOW, "maxPerPeerInFlight must be in [1, maxConcurrentRequests].")
+    ])
+}
+
+/** Enforces `exchangeOptionsSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceExchangeOptions(options: &ExchangeOptions) -> Fallible[ExchangeOptions] {
+  Rules.enforce(&exchangeOptionsSchema(), *options)
+}

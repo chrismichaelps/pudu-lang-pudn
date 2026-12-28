@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Exchange.Scoring.ProviderScore — expected completion cost model and peer quarantine circuit breaker */
+@since("0.1.0")
+module Pudn.Exchange.Scoring.ProviderScore
+
+import Std.Json {Decode, Encode}
+import Std.Math.Float as F
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Discovery.Topology.Hierarchy as Topologies
+import Pudn.Discovery.Topology.Hierarchy {TopologyTier}
+import Pudn.Exchange.Constants.ExchangeLimits as ExLimits
+
+const BITS_PER_BYTE_MS: Float64 = 8000.0
+
+/** @Pudn.Exchange.Scoring.ProviderScore.ProviderMetrics — live performance, trust, and locality inputs for scoring */
+@since("0.1.0")
+export type ProviderMetrics = {
+  peerId: Str,
+  tier: TopologyTier,
+  rttMs: Float64,
+  throughputBps: Float64,
+  queueDepth: Int,
+  failureRate: Float64,
+  corruptStrikes: Int,
+  sourceCostTier: Float64,
+  authorized: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Exchange.Scoring.ProviderScore.ScoredProvider — provider metrics paired with its computed completion cost */
+@since("0.1.0")
+export type ScoredProvider = { metrics: ProviderMetrics, estimatedCostMs: Float64 } derives Show, Ord, Encode, Decode
+
+/**
+ * Reports whether `metrics` has reached the corrupt-block quarantine threshold.
+ *
+ * @param metrics provider performance and strike metrics
+ * @returns `true` if quarantined
+ */
+
+@since("0.1.0")
+export fn isQuarantined(metrics: &ProviderMetrics) -> Bool { metrics.corruptStrikes >= Limits.MAX_CORRUPT_STRIKES }
+
+/**
+ * Computes normalized, clamped expected completion cost in milliseconds:
+ * `transfer_time + latency_penalty + queue_penalty + failure_risk + policy_cost + locality_penalty`.
+ *
+ * @param metrics candidate provider telemetry
+ * @param blockBytes size of the requested block in bytes
+ * @returns expected completion cost in milliseconds (lower is better)
+ */
+
+@since("0.1.0")
+export fn score(metrics: &ProviderMetrics, blockBytes: Int) -> Float64 {
+  let safeBps = if metrics.throughputBps > ExLimits.MIN_THROUGHPUT_BPS { metrics.throughputBps } else { ExLimits.MIN_THROUGHPUT_BPS }
+  let safeBytes = if blockBytes > 0 { F.fromInt(blockBytes) } else { 0.0 }
+  let transferTime = (safeBytes * BITS_PER_BYTE_MS) / safeBps
+  let latencyPenalty = (if metrics.rttMs > 0.0 { metrics.rttMs } else { 0.0 }) * ExLimits.LATENCY_WEIGHT
+  let queuePenalty = (if metrics.queueDepth > 0 { F.fromInt(metrics.queueDepth) } else { 0.0 }) * ExLimits.QUEUE_STEP_MS
+  let clampedFail = if metrics.failureRate < 0.0 { 0.0 } else if metrics.failureRate > 1.0 { 1.0 } else { metrics.failureRate }
+  let failureRisk = clampedFail * ExLimits.FAILURE_PENALTY_MS + F.fromInt(metrics.corruptStrikes) * ExLimits.CORRUPT_STRIKE_PENALTY_MS
+  let policyCost = (if metrics.sourceCostTier > 0.0 { metrics.sourceCostTier } else { 0.0 }) * ExLimits.POLICY_COST_WEIGHT
+  let localityPenalty = Topologies.tierSpec(metrics.tier).localityPenaltyMs
+
+  transferTime + latencyPenalty + queuePenalty + failureRisk + policyCost + localityPenalty
+}
+
+/**
+ * Filters `candidates` to authorized, non-quarantined providers and ranks them ascending by expected cost.
+ *
+ * @param candidates available candidate providers
+ * @param blockBytes size of block being scheduled
+ * @returns ascending cost-ordered array of `ScoredProvider`
+ */
+
+@since("0.1.0")
+export fn rankEligible(candidates: &Array[ProviderMetrics], blockBytes: Int) -> Array[ScoredProvider] {
+  var eligible: Array[ScoredProvider] = []
+
+  for m in *candidates {
+    if !m.authorized || isQuarantined(&m) { continue }
+
+    eligible = eligible.push(ScoredProvider{metrics: m, estimatedCostMs: score(&m, blockBytes)})
+  }
+
+  sortAscending(&eligible)
+}
+
+fn sortAscending(items: &Array[ScoredProvider]) -> Array[ScoredProvider] {
+  var arr = *items
+  let n = arr.length()
+  var i = 1
+
+  while i < n {
+    let key = arr[i]
+    var j = i - 1
+
+    while j >= 0 && arr[j].estimatedCostMs > key.estimatedCostMs {
+      arr[j + 1] = arr[j]
+      j = j - 1
+    }
+
+    arr[j + 1] = key
+    i = i + 1
+  }
+
+  arr
+}

@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Sync.Reconcile.Diff — Merkleized revision summary comparison and missing-event diffing */
+@since("0.1.0")
+module Pudn.Sync.Reconcile.Diff
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Merkle.Tree as Tree
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+import Pudn.Sync.Feed.EventLog {FeedLog}
+
+/** @Pudn.Sync.Reconcile.Diff.SyncSummary — compact Merkleized index summary exchanged before transferring payloads */
+@since("0.1.0")
+export type SyncSummary = {
+  feedId: Str,
+  eventCount: Int,
+  indexMerkleRoot: Str,
+  eventIds: Array[Str]
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Reconcile.Diff.SyncDelta — exact missing event IDs and sync lag between two peers */
+@since("0.1.0")
+export type SyncDelta = {
+  inSync: Bool,
+  missingLocally: Array[Str],
+  missingRemotely: Array[Str],
+  syncLag: Int
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Builds a compact Merkleized `SyncSummary` over all events in `log`.
+ *
+ * @param log feed log
+ * @returns `SyncSummary`
+ */
+
+@since("0.1.0")
+export fn summarize(log: &FeedLog) -> SyncSummary {
+  var ids: Array[Str] = []
+
+  for ev in log.events { ids = ids.push(ev.eventId) }
+
+  let root = Tree.buildRoot(&ids)
+
+  SyncSummary{feedId: log.feedId, eventCount: ids.length(), indexMerkleRoot: root, eventIds: ids}
+}
+
+/**
+ * Compares `local` and `remote` summaries, fast-pathing when Merkle roots match and otherwise
+ * returning only the exact missing event IDs on each side.
+ *
+ * @param local local peer summary
+ * @param remote remote peer summary
+ * @returns `SyncDelta`
+ */
+
+@since("0.1.0")
+export fn diff(local: &SyncSummary, remote: &SyncSummary) -> SyncDelta {
+  if local.indexMerkleRoot == remote.indexMerkleRoot && local.eventCount == remote.eventCount {
+    return SyncDelta{inSync: true, missingLocally: [], missingRemotely: [], syncLag: 0}
+  }
+
+  let localSet = buildIdSet(&local.eventIds)
+  let remoteSet = buildIdSet(&remote.eventIds)
+  var missingLocal: Array[Str] = []
+
+  for id in remote.eventIds {
+    if !hasId(&localSet, id) { missingLocal = missingLocal.push(id) }
+  }
+
+  var missingRemote: Array[Str] = []
+
+  for id in local.eventIds {
+    if !hasId(&remoteSet, id) { missingRemote = missingRemote.push(id) }
+  }
+
+  SyncDelta {
+    inSync: missingLocal.isEmpty() && missingRemote.isEmpty(),
+    missingLocally: missingLocal,
+    missingRemotely: missingRemote,
+    syncLag: missingLocal.length()
+  }
+}
+
+/**
+ * Prefilters `remoteIds` against `localIds` using the native C11 64-bit Bloom filter,
+ * returning IDs definitely absent locally without exchanging full event payloads.
+ *
+ * @param localIds event IDs already held locally
+ * @param remoteIds event IDs advertised by remote peer
+ * @param bitCount native Bloom filter bit capacity in `[64, 8388608]`
+ * @returns subset of `remoteIds` definitely missing locally
+ */
+
+@since("0.1.0")
+export fn bloomPrefilterMissing(localIds: &Array[Str], remoteIds: &Array[Str], bitCount: Int) -> Fallible[Array[Str]] {
+  let _ = Accel.bloomInit(bitCount)?
+
+  for id in *localIds {
+    let b = Bytes.fromText(id)
+    let _ = Accel.bloomInsert(&b)?
+  }
+
+  var definitelyMissing: Array[Str] = []
+
+  for id in *remoteIds {
+    let b = Bytes.fromText(id)
+
+    if !Accel.bloomContains(&b) { definitelyMissing = definitelyMissing.push(id) }
+  }
+
+  Ok(definitelyMissing)
+}
+
+fn buildIdSet(items: &Array[Str]) -> Map[Str, Bool] {
+  var set: Map[Str, Bool] = mapOf([])
+
+  for s in *items { set = set.insert(s, true) }
+
+  set
+}
+
+fn hasId(set: &Map[Str, Bool], target: Str) -> Bool {
+  match set.get(target) {
+    case Some(v) => v
+    case None => false
+  }
+}

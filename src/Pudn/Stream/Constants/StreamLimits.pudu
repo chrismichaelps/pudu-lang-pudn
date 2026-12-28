@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Stream.Constants.StreamLimits — lookahead window bounds, buffer caps, and stream validation codes */
+@since("0.1.0")
+module Pudn.Stream.Constants.StreamLimits
+
+/// Maximum speculative lookahead blocks permitted for a progressive stream.
+@since("0.1.0")
+export const MAX_LOOKAHEAD_BLOCKS: Int = 32
+
+/// Default maximum in-memory stream buffer budget in bytes (8 MiB).
+@since("0.1.0")
+export const DEFAULT_MAX_BUFFER_BYTES: Int = 8388608
+
+/// Validation code: lookahead block count out of bounds.
+@since("0.1.0")
+export const CODE_BAD_LOOKAHEAD: Str = "PUDN8001"
+
+/// Validation code: stream buffer byte budget must be positive.
+@since("0.1.0")
+export const CODE_BAD_BUFFER_BUDGET: Str = "PUDN8002"

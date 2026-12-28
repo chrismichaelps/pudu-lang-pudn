@@ -1,0 +1,337 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Sync.Feed.EventLog — signed causal event feeds, ordering/conflict strategies, idempotency, and gap detection */
+@since("0.1.0")
+module Pudn.Sync.Feed.EventLog
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+
+/** @Pudn.Sync.Feed.EventLog.OrderKind — closed set of feed ordering semantics */
+@since("0.1.0")
+export type OrderKind =
+  | Total
+  | PerAuthor
+  | Causal
+  | Timestamp
+  | ApplicationDefined
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Feed.EventLog.OrderSpec — causal guarantees of an ordering mode */
+@since("0.1.0")
+export type OrderSpec = { name: Str, requiresParents: Bool, usesWallClockOnly: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Feed.EventLog.ConflictStrategyKind — application-selected mutable state conflict resolution strategy */
+@since("0.1.0")
+export type ConflictStrategyKind =
+  | SingleWriter
+  | CausalMerge
+  | AppendOnly
+  | CustomDriver
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Feed.EventLog.ConflictSpec — convergence properties of a conflict strategy */
+@since("0.1.0")
+export type ConflictSpec = { name: Str, allowsConcurrentWriters: Bool, deterministicMerge: Bool } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Feed.EventLog.FeedEvent — signed immutable causal event carrying logical clock and parent hashes */
+@since("0.1.0")
+export type FeedEvent = {
+  eventId: Str,
+  feedId: Str,
+  authorId: Str,
+  authorKeyHex: Str,
+  authorSeq: Int,
+  logicalClock: Int,
+  parentIds: Array[Str],
+  schemaVersion: Int,
+  payloadHex: Str,
+  tombstone: Bool,
+  signatureHex: Str
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Feed.EventLog.FeedLog — bounded append-only causal feed with idempotent deduplication */
+@since("0.1.0")
+export type FeedLog = {
+  feedId: Str,
+  order: OrderKind,
+  conflict: ConflictStrategyKind,
+  events: Array[FeedEvent],
+  seenIds: Map[Str, Bool],
+  authorSeqs: Map[Str, Int],
+  maxRetention: Int
+}
+
+const ORDERS: Map[OrderKind, OrderSpec] = mapOf([
+    (Total, OrderSpec{name: "total", requiresParents: true, usesWallClockOnly: false}),
+    (PerAuthor, OrderSpec{name: "per-author", requiresParents: false, usesWallClockOnly: false}),
+    (Causal, OrderSpec{name: "causal", requiresParents: true, usesWallClockOnly: false}),
+    (Timestamp, OrderSpec{name: "timestamp", requiresParents: false, usesWallClockOnly: true}),
+    (ApplicationDefined, OrderSpec{name: "application-defined", requiresParents: false, usesWallClockOnly: false})
+  ])
+
+const CONFLICTS: Map[ConflictStrategyKind, ConflictSpec] = mapOf([
+    (SingleWriter, ConflictSpec{name: "single-writer", allowsConcurrentWriters: false, deterministicMerge: true}),
+    (CausalMerge, ConflictSpec{name: "causal-merge", allowsConcurrentWriters: true, deterministicMerge: true}),
+    (AppendOnly, ConflictSpec{name: "append-only", allowsConcurrentWriters: true, deterministicMerge: true}),
+    (CustomDriver, ConflictSpec{name: "custom-driver", allowsConcurrentWriters: true, deterministicMerge: false})
+  ])
+
+const DEFAULT_ORDER: OrderSpec = OrderSpec{name: "causal", requiresParents: true, usesWallClockOnly: false}
+const DEFAULT_CONFLICT: ConflictSpec = ConflictSpec{name: "causal-merge", allowsConcurrentWriters: true, deterministicMerge: true}
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind feed ordering mode
+ * @returns `OrderSpec`
+ */
+
+@since("0.1.0")
+export fn orderSpec(kind: OrderKind) -> OrderSpec { Option.unwrapOr(ORDERS.get(kind), DEFAULT_ORDER) }
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind conflict resolution strategy
+ * @returns `ConflictSpec`
+ */
+
+@since("0.1.0")
+export fn conflictSpec(kind: ConflictStrategyKind) -> ConflictSpec { Option.unwrapOr(CONFLICTS.get(kind), DEFAULT_CONFLICT) }
+
+/**
+ * Initializes an empty `FeedLog` with bounded retention.
+ *
+ * @param feedId logical feed identifier
+ * @param order event ordering semantics
+ * @param conflict conflict resolution strategy
+ * @param maxRetention maximum retained events
+ * @returns empty `FeedLog`
+ */
+
+@since("0.1.0")
+export fn createFeed(feedId: Str, order: OrderKind, conflict: ConflictStrategyKind, maxRetention: Int) -> FeedLog {
+  FeedLog {
+    feedId: feedId,
+    order: order,
+    conflict: conflict,
+    events: [],
+    seenIds: mapOf([]),
+    authorSeqs: mapOf([]),
+    maxRetention: maxRetention
+  }
+}
+
+/**
+ * Signs a causal `FeedEvent` under `Limits.DOMAIN_FEED_EVENT` and derives its stable content-addressed `eventId`.
+ *
+ * @param seedHex 32-byte author Ed25519 seed
+ * @param feedId target feed identifier
+ * @param authorId logical author identifier
+ * @param authorKeyHex 32-byte author public key
+ * @param authorSeq monotonic per-author sequence number (>= 1)
+ * @param logicalClock Lamport logical clock (>= 1)
+ * @param parentIds causal parent event IDs
+ * @param schemaVersion event schema version (>= 1)
+ * @param payload raw event payload bytes
+ * @param tombstone whether this event marks deletion
+ * @returns signed `FeedEvent`
+ */
+
+@since("0.1.0")
+export fn signEvent(
+  seedHex: Str,
+  feedId: Str,
+  authorId: Str,
+  authorKeyHex: Str,
+  authorSeq: Int,
+  logicalClock: Int,
+  parentIds: Array[Str],
+  schemaVersion: Int,
+  payload: &Bytes,
+  tombstone: Bool
+) -> Fallible[FeedEvent] {
+  if feedId.isEmpty() || authorId.isEmpty() || authorSeq < 1 || logicalClock < 1 || schemaVersion < 1 {
+    return Error.fail(Error.InvalidArgument, "feed event requires non-empty ids and positive sequence/clock/schemaVersion")
+  }
+
+  let payloadHex = Bytes.encodeHex(payload)
+  let body = canonicalEvent(feedId, authorId, authorKeyHex, authorSeq, logicalClock, &parentIds, schemaVersion, payloadHex, tombstone)
+  let eventId = Bytes.encodeHex(&sha256Of(body))
+  let sig = Signer.signDomain(seedHex, Limits.DOMAIN_FEED_EVENT, &body)?
+
+  Ok(FeedEvent {
+      eventId: eventId,
+      feedId: feedId,
+      authorId: authorId,
+      authorKeyHex: authorKeyHex,
+      authorSeq: authorSeq,
+      logicalClock: logicalClock,
+      parentIds: parentIds,
+      schemaVersion: schemaVersion,
+      payloadHex: payloadHex,
+      tombstone: tombstone,
+      signatureHex: sig
+    })
+}
+
+/**
+ * Verifies and applies `event` to `log` idempotently, rejecting invalid signatures, untrusted keys,
+ * and per-author sequence regressions (rollback/equivocation).
+ *
+ * @param log current feed log
+ * @param event candidate signed event
+ * @param root active author trust root
+ * @returns updated `FeedLog`
+ */
+
+@since("0.1.0")
+export fn applyEvent(log: &FeedLog, event: &FeedEvent, root: &TrustRoot) -> Fallible[FeedLog] {
+  if event.feedId != log.feedId {
+    return Error.fail(Error.InvalidArgument, "event feedId does not match target FeedLog")
+  }
+
+  // Idempotent duplicate delivery: same eventId is already applied.
+  if hasSeen(log, event.eventId) { return Ok(*log) }
+
+  Identities.isKeyTrusted(root, event.authorKeyHex)?
+
+  let body = canonicalEvent(
+    event.feedId,
+    event.authorId,
+    event.authorKeyHex,
+    event.authorSeq,
+    event.logicalClock,
+      &event.parentIds,
+    event.schemaVersion,
+    event.payloadHex,
+    event.tombstone
+  )
+
+  if Bytes.encodeHex(&sha256Of(body)) != event.eventId {
+    return Error.fail(Error.IntegrityFailure, "feed eventId does not match canonical event digest")
+  }
+
+  if !Signer.verifyDomain(event.authorKeyHex, Limits.DOMAIN_FEED_EVENT, &body, event.signatureHex) {
+    return Error.fail(Error.SignatureInvalid, "feed event Ed25519 signature invalid")
+  }
+
+  let lastSeq = Option.unwrapOr(log.authorSeqs.get(event.authorId), 0)
+
+  if event.authorSeq <= lastSeq {
+    return Error.fail(Error.RollbackDetected, "author sequence regression detected for " + event.authorId)
+  }
+
+  var nextEvents = log.events.push(*event)
+
+  if log.maxRetention > 0 && nextEvents.length() > log.maxRetention {
+    nextEvents = trimOldest(&nextEvents, log.maxRetention)
+  }
+
+  Ok(FeedLog {
+      ..*log,
+      events: nextEvents,
+      seenIds: log.seenIds.insert(event.eventId, true),
+      authorSeqs: log.authorSeqs.insert(event.authorId, event.authorSeq)
+    })
+}
+
+/**
+ * Replays events starting at `cursorIndex` and returns `(nextCursor, events)`.
+ *
+ * @param log feed log
+ * @param cursorIndex zero-based starting offset
+ * @returns updated cursor and slice of events
+ */
+
+@since("0.1.0")
+export fn replayFrom(log: &FeedLog, cursorIndex: Int) -> (Int, Array[FeedEvent]) {
+  let total = log.events.length()
+  let start = if cursorIndex < 0 { 0 } else if cursorIndex > total { total } else { cursorIndex }
+  var out: Array[FeedEvent] = []
+
+  for i in start..total { out = out.push(log.events[i]) }
+
+  (total, out)
+}
+
+/**
+ * Scans causal `parentIds` across `log.events` and returns any ancestor event IDs missing locally for gap repair.
+ *
+ * @param log feed log
+ * @returns array of missing parent event IDs
+ */
+
+@since("0.1.0")
+export fn detectMissingParents(log: &FeedLog) -> Array[Str] {
+  var missing: Array[Str] = []
+  var added: Map[Str, Bool] = mapOf([])
+
+  for ev in log.events {
+    for parentId in ev.parentIds {
+      if !hasSeen(log, parentId) && !hasFlag(&added, parentId) {
+        missing = missing.push(parentId)
+        added = added.insert(parentId, true)
+      }
+    }
+  }
+
+  missing
+}
+
+fn hasSeen(log: &FeedLog, eventId: Str) -> Bool {
+  match log.seenIds.get(eventId) {
+    case Some(v) => v
+    case None => false
+  }
+}
+
+fn hasFlag(flags: &Map[Str, Bool], key: Str) -> Bool {
+  match flags.get(key) {
+    case Some(v) => v
+    case None => false
+  }
+}
+
+fn trimOldest(events: &Array[FeedEvent], keep: Int) -> Array[FeedEvent] {
+  let start = events.length() - keep
+  var out: Array[FeedEvent] = []
+
+  for i in start..events.length() { out = out.push(events[i]) }
+
+  out
+}
+
+fn canonicalEvent(
+  feedId: Str,
+  authorId: Str,
+  authorKeyHex: Str,
+  authorSeq: Int,
+  logicalClock: Int,
+  parentIds: &Array[Str],
+  schemaVersion: Int,
+  payloadHex: Str,
+  tombstone: Bool
+) -> Bytes {
+  var parents = ""
+
+  for p in *parentIds { parents = if parents.isEmpty() { p } else { parents + "," + p } }
+
+  let tomb = if tombstone { "1" } else { "0" }
+  let text =
+  feedId + "|" + authorId + "|" + authorKeyHex + "|" + authorSeq.toText() + "|" + logicalClock.toText()
+    + "|" + parents + "|" + schemaVersion.toText() + "|" + tomb + "|" + payloadHex
+
+  Bytes.fromText(text)
+}

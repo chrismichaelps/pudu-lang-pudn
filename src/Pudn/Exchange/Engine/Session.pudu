@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Exchange.Engine.Session — multi-provider retrieval, resume, corruption rejection, quarantine, and origin fallback */
+@since("0.1.0")
+module Pudn.Exchange.Engine.Session
+
+import Std.Bytes as Bytes
+import Std.Option as Option
+import Pudn.Block.Merkle.Tree as Tree
+import Pudn.Block.Verify.Verifier as Verifier
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Discovery.Topology.Hierarchy as Topologies
+import Pudn.Exchange.Scheduler.Workload {ExchangeOptions, TransferState}
+import Pudn.Exchange.Scheduler.Workload as Workloads
+import Pudn.Exchange.Scoring.ProviderScore {ProviderMetrics}
+import Pudn.Exchange.Scoring.ProviderScore as Scoring
+import Pudn.Object.Manifest.Document {BlockEntry, Manifest}
+import Pudn.Observability.Metrics.Registry as Metrics
+import Pudn.Observability.Metrics.Registry {MetricsSnapshot}
+import Pudn.Storage.Store.BlockStore {BlockStore}
+import Pudn.Storage.Store.BlockStore as Stores
+
+/** @Pudn.Exchange.Engine.Session.ProviderSource — candidate peer or origin carrying metrics and available blocks */
+@since("0.1.0")
+export type ProviderSource = { metrics: ProviderMetrics, blocks: Map[Str, Bytes] }
+
+/** @Pudn.Exchange.Engine.Session.ExchangeResult — verified retrieval outcome, updated store, telemetry, and quarantine report */
+@since("0.1.0")
+export type ExchangeResult = {
+  state: TransferState,
+  store: BlockStore,
+  metrics: MetricsSnapshot,
+  verifiedBlocks: Int,
+  resumedBlocks: Int,
+  rejectedAttempts: Int,
+  quarantinedPeers: Array[Str],
+  assembledPayload: Bytes
+}
+
+/**
+ * Executes a verified multi-provider retrieval for `manifest`:
+ * resumes retained verified blocks from `existingStore`, selects optimal providers by completion cost,
+ * enforces fairness, verifies digests and Merkle proofs, quarantines corrupt providers, and falls back to origins.
+ *
+ * @param manifest verified object manifest
+ * @param tenantId active tenant security domain
+ * @param existingStore local verifying block store (may hold previously retained blocks)
+ * @param initialMetrics starting telemetry snapshot
+ * @param providers candidate peer and origin sources
+ * @param options bounded exchange options
+ * @returns `ExchangeResult` with fully verified assembled payload
+ */
+
+@since("0.1.0")
+export fn retrieve(
+  manifest: &Manifest,
+  tenantId: Str,
+  existingStore: &BlockStore,
+  initialMetrics: &MetricsSnapshot,
+  providers: &Array[ProviderSource],
+  options: &ExchangeOptions
+) -> Fallible[ExchangeResult] {
+  var store = *existingStore
+  var metrics = *initialMetrics
+  var strikes: Map[Str, Int] = mapOf([])
+  var dispatchCounts: Map[Str, Int] = mapOf([])
+  var quarantined: Array[Str] = []
+  var parts: Array[Bytes] = []
+  var verifiedBlocks = 0
+  var resumedBlocks = 0
+  var rejectedAttempts = 0
+  let allDigests = collectDigests(&manifest.blocks)
+
+  for entry in manifest.blocks {
+    if Stores.hasBlock(&store, tenantId, entry.digestHex) {
+      let cached = Stores.getVerified(&store, tenantId, entry.digestHex)?
+
+      metrics = Metrics.recordCacheAccess(&metrics, true, entry.length)
+      parts = parts.push(cached)
+      resumedBlocks = resumedBlocks + 1
+      verifiedBlocks = verifiedBlocks + 1
+      continue
+    }
+
+    metrics = Metrics.recordCacheAccess(&metrics, false, entry.length)
+
+    let fetched = fetchVerifiedBlock(
+      manifest.merkleRoot,
+        &allDigests,
+        &entry,
+      providers,
+      options,
+        &strikes,
+        &dispatchCounts
+    )
+    let (blockBytes, sourcePeerId, isOrigin, nextStrikes, nextDispatch, blockRejects, newlyQuarantined) = fetched?
+
+    strikes = nextStrikes
+    dispatchCounts = nextDispatch
+    rejectedAttempts = rejectedAttempts + blockRejects
+    quarantined = appendUnique(&quarantined, &newlyQuarantined)
+    store = Stores.putVerified(&store, tenantId, entry.digestHex, &blockBytes)?
+    metrics = if isOrigin {
+      Metrics.recordTransfer(&metrics, 0, entry.length, entry.length)
+    } else {
+      Metrics.recordTransfer(&metrics, entry.length, 0, entry.length)
+    }
+    let _ = sourcePeerId
+    parts = parts.push(blockBytes)
+    verifiedBlocks = verifiedBlocks + 1
+  }
+
+  let assembled = if parts.isEmpty() { Bytes.fromArray(&[]) } else { Bytes.join(&parts) }
+
+  if Bytes.length(&assembled) != manifest.totalSize {
+    return Error.fail(Error.IntegrityFailure, "assembled payload byte length disagrees with manifest totalSize")
+  }
+
+  Ok(ExchangeResult {
+      state: Workloads.Completed,
+      store: store,
+      metrics: metrics,
+      verifiedBlocks: verifiedBlocks,
+      resumedBlocks: resumedBlocks,
+      rejectedAttempts: rejectedAttempts,
+      quarantinedPeers: quarantined,
+      assembledPayload: assembled
+    })
+}
+
+fn fetchVerifiedBlock(
+  merkleRoot: Str,
+  allDigests: &Array[Str],
+  entry: &BlockEntry,
+  providers: &Array[ProviderSource],
+  options: &ExchangeOptions,
+  strikes: &Map[Str, Int],
+  dispatchCounts: &Map[Str, Int]
+) -> Fallible[(Bytes, Str, Bool, Map[Str, Int], Map[Str, Int], Int, Array[Str])] {
+  var currentStrikes = *strikes
+  var currentDispatch = *dispatchCounts
+  var rejected = 0
+  var quarantinedNow: Array[Str] = []
+  let candidates = eligibleCandidatesForBlock(entry, providers, options, &currentStrikes, &currentDispatch)
+  let ranked = Scoring.rankEligible(&candidates, entry.length)
+
+  for scored in ranked {
+    let Some(payload) = findProviderBlock(providers, scored.metrics.peerId, entry.digestHex) else { continue }
+    let ok = verifyCandidate(merkleRoot, allDigests, entry, &payload, options.verifyMerkleProofs)
+
+    if ok {
+      let prev = Option.unwrapOr(currentDispatch.get(scored.metrics.peerId), 0)
+      let nextDispatch = currentDispatch.insert(scored.metrics.peerId, prev + 1)
+      let isOrigin = Topologies.tierSpec(scored.metrics.tier).isOrigin
+
+      return Ok((payload, scored.metrics.peerId, isOrigin, currentStrikes, nextDispatch, rejected, quarantinedNow))
+    }
+
+    rejected = rejected + 1
+
+    let nextCount = Option.unwrapOr(currentStrikes.get(scored.metrics.peerId), scored.metrics.corruptStrikes) + 1
+
+    currentStrikes = currentStrikes.insert(scored.metrics.peerId, nextCount)
+
+    if Scoring.isQuarantined(&ProviderMetrics{..scored.metrics, corruptStrikes: nextCount}) {
+      quarantinedNow = quarantinedNow.push(scored.metrics.peerId)
+    }
+  }
+
+  Error.fail(Error.NotFound, "no authorized healthy provider served verified block " + entry.digestHex)
+}
+
+fn eligibleCandidatesForBlock(
+  entry: &BlockEntry,
+  providers: &Array[ProviderSource],
+  options: &ExchangeOptions,
+  strikes: &Map[Str, Int],
+  dispatchCounts: &Map[Str, Int]
+) -> Array[ProviderMetrics] {
+  var out: Array[ProviderMetrics] = []
+
+  for p in *providers {
+    if !hasBlockInMap(&p.blocks, entry.digestHex) { continue }
+
+    let isOrigin = Topologies.tierSpec(p.metrics.tier).isOrigin
+
+    if isOrigin && !options.allowOriginFallback { continue }
+
+    let s = Option.unwrapOr(strikes.get(p.metrics.peerId), p.metrics.corruptStrikes)
+    let assigned = Option.unwrapOr(dispatchCounts.get(p.metrics.peerId), 0)
+    let effective = ProviderMetrics{..p.metrics, corruptStrikes: s, queueDepth: p.metrics.queueDepth + assigned}
+
+    out = out.push(effective)
+  }
+
+  out
+}
+
+fn verifyCandidate(merkleRoot: Str, allDigests: &Array[Str], entry: &BlockEntry, payload: &Bytes, checkMerkle: Bool) -> Bool {
+  if !checkMerkle {
+    return match Verifier.verifyBlock(entry.digestHex, payload) {
+      case Ok(_) => true
+      case Err(_) => false
+    }
+  }
+
+  let Ok(proof) = Tree.generateProof(allDigests, entry.index) else { return false }
+
+  match Verifier.verifyBlockWithProof(merkleRoot, entry.digestHex, payload, &proof) {
+    case Ok(_) => true
+    case Err(_) => false
+  }
+}
+
+fn findProviderBlock(providers: &Array[ProviderSource], peerId: Str, digestHex: Str) -> Option[Bytes] {
+  for p in *providers {
+    if p.metrics.peerId == peerId { return p.blocks.get(digestHex) }
+  }
+
+  None
+}
+
+fn hasBlockInMap(blocks: &Map[Str, Bytes], digestHex: Str) -> Bool {
+  match blocks.get(digestHex) {
+    case Some(_) => true
+    case None => false
+  }
+}
+
+fn collectDigests(entries: &Array[BlockEntry]) -> Array[Str] {
+  var out: Array[Str] = []
+
+  for e in *entries { out = out.push(e.digestHex) }
+
+  out
+}
+
+fn appendUnique(base: &Array[Str], added: &Array[Str]) -> Array[Str] {
+  var out = *base
+
+  for item in *added {
+    if !containsStr(&out, item) { out = out.push(item) }
+  }
+
+  out
+}
+
+fn containsStr(items: &Array[Str], target: Str) -> Bool {
+  for s in *items {
+    if s == target { return true }
+  }
+
+  false
+}

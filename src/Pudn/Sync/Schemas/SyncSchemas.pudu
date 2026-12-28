@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Sync.Schemas.SyncSchemas — fluent validation schemas for signed causal feed events */
+@since("0.1.0")
+module Pudn.Sync.Schemas.SyncSchemas
+
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Sync.Constants.SyncLimits as SyncLimits
+import Pudn.Sync.Feed.EventLog {FeedEvent}
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `FeedEvent`. */
+@since("0.1.0")
+export fn feedEventSchema() -> Validator.Validator[FeedEvent] {
+  Rules.schema([
+      Rules.check("feedId", |e: FeedEvent| e.feedId, Predicates.isNonEmptyText, SyncLimits.CODE_EMPTY_FEED_ID, "feedId must be non-empty."),
+      Rules.check("authorId", |e: FeedEvent| e.authorId, Predicates.isNonEmptyText, SyncLimits.CODE_EMPTY_FEED_ID, "authorId must be non-empty."),
+      Rules.check("authorSeq", |e: FeedEvent| e.authorSeq, Predicates.isPositive, SyncLimits.CODE_BAD_AUTHOR_SEQ, "authorSeq must be positive."),
+      Rules.check("logicalClock", |e: FeedEvent| e.logicalClock, Predicates.isPositive, SyncLimits.CODE_BAD_LOGICAL_CLOCK, "logicalClock must be positive.")
+    ])
+}
+
+/** Enforces `feedEventSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceFeedEvent(event: &FeedEvent) -> Fallible[FeedEvent] { Rules.enforce(&feedEventSchema(), *event) }

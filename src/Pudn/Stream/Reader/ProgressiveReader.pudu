@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Stream.Reader.ProgressiveReader — verified partial reads, bounded lookahead, backpressure, and seek cancellation */
+@since("0.1.0")
+module Pudn.Stream.Reader.ProgressiveReader
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Verify.Verifier as Verifier
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible, Threaded}
+import Pudn.Exchange.Engine.Session {ProviderSource}
+import Pudn.Exchange.Scoring.ProviderScore as Scoring
+import Pudn.Object.Manifest.Document {BlockEntry, Manifest}
+import Pudn.Storage.Store.BlockStore {BlockStore}
+import Pudn.Storage.Store.BlockStore as Stores
+import Pudn.Stream.Constants.StreamLimits as StreamLimits
+import Pudn.Stream.Range.SpanMap {ByteRange}
+import Pudn.Stream.Range.SpanMap as SpanMap
+
+/** @Pudn.Stream.Reader.ProgressiveReader.StreamOptions — bounded lookahead and buffer backpressure settings */
+@since("0.1.0")
+export type StreamOptions = { lookaheadBlocks: Int, maxBufferBytes: Int } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Stream.Reader.ProgressiveReader.ProgressiveReader — progressive verified range reader state */
+@since("0.1.0")
+export type ProgressiveReader = {
+  manifest: Manifest,
+  tenantId: Str,
+  cursorOffset: Int,
+  options: StreamOptions,
+  store: BlockStore,
+  prefetchQueue: Array[Int],
+  cancelledBlocks: Array[Int]
+}
+
+/**
+ * Returns default bounded `StreamOptions`.
+ *
+ * @returns `StreamOptions`
+ */
+
+@since("0.1.0")
+export fn defaultOptions() -> StreamOptions {
+  StreamOptions{lookaheadBlocks: Limits.DEFAULT_LOOKAHEAD_BLOCKS, maxBufferBytes: StreamLimits.DEFAULT_MAX_BUFFER_BYTES}
+}
+
+/**
+ * Opens a `ProgressiveReader` positioned at offset `0` over `manifest` and `store`.
+ *
+ * @param manifest verified object manifest
+ * @param tenantId active tenant security domain
+ * @param store local verifying block store
+ * @param options bounded lookahead and buffer options
+ * @returns initialized `ProgressiveReader`
+ */
+
+@since("0.1.0")
+export fn open(manifest: &Manifest, tenantId: Str, store: &BlockStore, options: StreamOptions) -> Fallible[ProgressiveReader] {
+  if options.lookaheadBlocks < 0 || options.lookaheadBlocks > StreamLimits.MAX_LOOKAHEAD_BLOCKS || options.maxBufferBytes <= 0 {
+    return Error.fail(Error.InvalidArgument, "stream options lookahead or buffer budget out of bounds")
+  }
+
+  let initialPrefetch = buildPrefetchWindow(manifest, 0, options.lookaheadBlocks, options.maxBufferBytes)
+
+  Ok(ProgressiveReader {
+      manifest: *manifest,
+      tenantId: tenantId,
+      cursorOffset: 0,
+      options: options,
+      store: *store,
+      prefetchQueue: initialPrefetch,
+      cancelledBlocks: []
+    })
+}
+
+/**
+ * Reads and verifies only the blocks overlapping `range` (never downloading the full object),
+ * persists verified blocks to `reader.store`, updates the bounded lookahead window, and returns exact slice bytes.
+ *
+ * @param reader active progressive reader
+ * @param range requested byte range
+ * @param providers candidate providers for on-demand missing blocks
+ * @returns `(updatedReader, verifiedSliceBytes)`
+ */
+
+@since("0.1.0")
+export fn readRange(
+  reader: &ProgressiveReader,
+  range: &ByteRange,
+  providers: &Array[ProviderSource]
+) -> Threaded[ProgressiveReader, Bytes] {
+  let needed = SpanMap.blocksForRange(&reader.manifest, range)?
+  let endOffset = if range.offset + range.length < reader.manifest.totalSize {
+    range.offset + range.length
+  } else {
+    reader.manifest.totalSize
+  }
+  var store = reader.store
+  var pieces: Array[Bytes] = []
+  var lastBlockIndex = 0
+
+  for entry in needed {
+    let blockBytes = if Stores.hasBlock(&store, reader.tenantId, entry.digestHex) {
+      Stores.getVerified(&store, reader.tenantId, entry.digestHex)?
+    } else {
+      let fetched = fetchSingleBlock(&entry, providers)?
+
+      store = Stores.putVerified(&store, reader.tenantId, entry.digestHex, &fetched)?
+      fetched
+    }
+    let sliceStart = if range.offset > entry.offset { range.offset - entry.offset } else { 0 }
+    let sliceEnd = if endOffset < entry.offset + entry.length { endOffset - entry.offset } else { entry.length }
+
+    pieces = pieces.push(blockBytes.slice(sliceStart, sliceEnd))
+    lastBlockIndex = entry.index
+  }
+
+  let nextPrefetch = buildPrefetchWindow(&reader.manifest, lastBlockIndex + 1, reader.options.lookaheadBlocks, reader.options.maxBufferBytes)
+  let outBytes = if pieces.isEmpty() { Bytes.fromArray(&[]) } else { Bytes.join(&pieces) }
+  let nextReader = ProgressiveReader{..*reader, cursorOffset: endOffset, store: store, prefetchQueue: nextPrefetch}
+
+  Ok((nextReader, outBytes))
+}
+
+/**
+ * Repositions the reader to `targetOffset`, cancelling obsolete queued prefetch blocks and reprioritizing
+ * the new bounded lookahead window.
+ *
+ * @param reader active progressive reader
+ * @param targetOffset new logical byte offset
+ * @returns updated `ProgressiveReader` with cancelled block indices recorded
+ */
+
+@since("0.1.0")
+export fn seek(reader: &ProgressiveReader, targetOffset: Int) -> Fallible[ProgressiveReader] {
+  if targetOffset < 0 || targetOffset >= reader.manifest.totalSize {
+    return Error.fail(Error.OutOfBounds, "seek targetOffset out of object bounds")
+  }
+
+  let targetBlock = blockIndexAtOffset(&reader.manifest, targetOffset)
+  let nextWindow = buildPrefetchWindow(&reader.manifest, targetBlock, reader.options.lookaheadBlocks, reader.options.maxBufferBytes)
+  var cancelled = reader.cancelledBlocks
+
+  for queued in reader.prefetchQueue {
+    if !containsInt(&nextWindow, queued) { cancelled = cancelled.push(queued) }
+  }
+
+  Ok(ProgressiveReader{..*reader, cursorOffset: targetOffset, prefetchQueue: nextWindow, cancelledBlocks: cancelled})
+}
+
+fn fetchSingleBlock(entry: &BlockEntry, providers: &Array[ProviderSource]) -> Fallible[Bytes] {
+  var cands: Array[Scoring.ProviderMetrics] = []
+
+  for p in *providers {
+    if let Some(_) = p.blocks.get(entry.digestHex) { cands = cands.push(p.metrics) }
+  }
+
+  let ranked = Scoring.rankEligible(&cands, entry.length)
+
+  for scored in ranked {
+    for p in *providers {
+      if p.metrics.peerId != scored.metrics.peerId { continue }
+
+      let Some(payload) = p.blocks.get(entry.digestHex) else { continue }
+
+      if let Ok(_) = Verifier.verifyBlock(entry.digestHex, &payload) { return Ok(payload) }
+    }
+  }
+
+  Error.fail(Error.NotFound, "no healthy provider served stream block " + entry.digestHex)
+}
+
+fn buildPrefetchWindow(manifest: &Manifest, startBlock: Int, lookahead: Int, maxBufferBytes: Int) -> Array[Int] {
+  var window: Array[Int] = []
+  var bufferedBytes = 0
+  let total = manifest.blocks.length()
+  var idx = startBlock
+
+  while idx < total && window.length() < lookahead {
+    let bLen = manifest.blocks[idx].length
+
+    if bufferedBytes + bLen > maxBufferBytes { break }
+
+    window = window.push(idx)
+    bufferedBytes = bufferedBytes + bLen
+    idx = idx + 1
+  }
+
+  window
+}
+
+fn blockIndexAtOffset(manifest: &Manifest, offset: Int) -> Int {
+  for b in manifest.blocks {
+    if offset >= b.offset && offset < b.offset + b.length { return b.index }
+  }
+
+  0
+}
+
+fn containsInt(items: &Array[Int], target: Int) -> Bool {
+  for v in *items {
+    if v == target { return true }
+  }
+
+  false
+}

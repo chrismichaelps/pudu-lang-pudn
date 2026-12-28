@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Exchange.Constants.ExchangeLimits — provider scoring weights, window bounds, and exchange validation codes */
+@since("0.1.0")
+module Pudn.Exchange.Constants.ExchangeLimits
+
+/// Floor throughput in bits per second used to avoid division-by-zero in transfer-time estimation (64 Kbps).
+@since("0.1.0")
+export const MIN_THROUGHPUT_BPS: Float64 = 65536.0
+
+/// Weight multiplier applied to observed RTT milliseconds.
+@since("0.1.0")
+export const LATENCY_WEIGHT: Float64 = 1.5
+
+/// Millisecond penalty per queued in-flight request at a candidate provider.
+@since("0.1.0")
+export const QUEUE_STEP_MS: Float64 = 12.0
+
+/// Millisecond scale factor for observed provider failure rate in `[0.0, 1.0]`.
+@since("0.1.0")
+export const FAILURE_PENALTY_MS: Float64 = 500.0
+
+/// Millisecond penalty per prior corrupt block strike before quarantine.
+@since("0.1.0")
+export const CORRUPT_STRIKE_PENALTY_MS: Float64 = 1000.0
+
+/// Millisecond penalty multiplier per unit of source policy/egress cost tier.
+@since("0.1.0")
+export const POLICY_COST_WEIGHT: Float64 = 25.0
+
+/// Default maximum simultaneous requests assigned to any single peer for fairness.
+@since("0.1.0")
+export const DEFAULT_MAX_PER_PEER_INFLIGHT: Int = 8
+
+/// Validation code: exchange concurrency window or fairness cap out of bounds.
+@since("0.1.0")
+export const CODE_BAD_WINDOW: Str = "PUDN7001"

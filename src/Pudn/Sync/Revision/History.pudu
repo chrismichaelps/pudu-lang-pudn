@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Sync.Revision.History — immutable revision pointers, lineage, tombstones, and compaction */
+@since("0.1.0")
+module Pudn.Sync.Revision.History
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+
+/** @Pudn.Sync.Revision.History.RevisionEntry — single immutable revision pointing to an object snapshot */
+@since("0.1.0")
+export type RevisionEntry = {
+  revisionId: Str,
+  objectId: Str,
+  parentRevisionId: Option[Str],
+  version: Int,
+  tombstone: Bool,
+  createdAtMs: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Revision.History.RevisionHistory — ordered lineage of immutable revisions for one logical object */
+@since("0.1.0")
+export type RevisionHistory = {
+  logicalId: Str,
+  revisions: Array[RevisionEntry],
+  deleted: Bool
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Creates an empty `RevisionHistory` for `logicalId`.
+ *
+ * @param logicalId stable logical object identifier
+ * @returns fresh `RevisionHistory`
+ */
+
+@since("0.1.0")
+export fn create(logicalId: Str) -> RevisionHistory {
+  RevisionHistory{logicalId: logicalId, revisions: [], deleted: false}
+}
+
+/**
+ * Appends `entry` to `history`, enforcing strictly monotonic `version` progression.
+ *
+ * @param history current revision history
+ * @param entry next immutable revision
+ * @returns updated `RevisionHistory` or `RollbackDetected`
+ */
+
+@since("0.1.0")
+export fn append(history: &RevisionHistory, entry: RevisionEntry) -> Fallible[RevisionHistory] {
+  if !history.revisions.isEmpty() {
+    let latest = history.revisions[history.revisions.length() - 1]
+
+    if entry.version <= latest.version {
+      return Error.fail(Error.RollbackDetected, "revision version must strictly advance")
+    }
+  }
+
+  Ok(RevisionHistory{..*history, revisions: history.revisions.push(entry), deleted: entry.tombstone})
+}
+
+/**
+ * Compacts `history` to retain only the newest `keepLatest` revisions while preserving tombstone state.
+ *
+ * @param history revision history
+ * @param keepLatest number of latest revisions to retain
+ * @returns compacted `RevisionHistory`
+ */
+
+@since("0.1.0")
+export fn compact(history: &RevisionHistory, keepLatest: Int) -> RevisionHistory {
+  if keepLatest <= 0 || history.revisions.length() <= keepLatest { return *history }
+
+  let start = history.revisions.length() - keepLatest
+  var kept: Array[RevisionEntry] = []
+
+  for i in start..history.revisions.length() { kept = kept.push(history.revisions[i]) }
+
+  RevisionHistory{..*history, revisions: kept}
+}
+
+/** @Pudn.Sync.Revision.History.LwwValue — Last-Writer-Wins CRDT register with deterministic author tie-breaker */
+@since("0.1.0")
+export type LwwValue = {
+  key: Str,
+  value: Str,
+  timestampMs: Int,
+  authorId: Str
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Sync.Revision.History.OrSet — Observed-Remove CRDT set guaranteeing add-wins convergence across partitions */
+@since("0.1.0")
+export type OrSet = {
+  adds: Map[Str, Array[Str]],
+  removes: Map[Str, Array[Str]]
+}
+
+/**
+ * Merges two concurrent `LwwValue` updates commutatively, associatively, and idempotently.
+ * Higher `timestampMs` wins; equal timestamps break ties lexicographically on `authorId` then `value`.
+ *
+ * @param left first replica register value
+ * @param right second replica register value
+ * @returns deterministic winning `LwwValue`
+ */
+
+@since("0.1.0")
+export fn mergeLww(left: &LwwValue, right: &LwwValue) -> LwwValue {
+  if right.timestampMs > left.timestampMs { return *right }
+
+  if left.timestampMs > right.timestampMs { return *left }
+
+  if right.authorId > left.authorId { return *right }
+
+  if left.authorId > right.authorId { return *left }
+
+  if right.value > left.value { *right } else { *left }
+}
+
+/**
+ * Creates an empty Observed-Remove CRDT set (`OrSet`).
+ *
+ * @returns empty `OrSet`
+ */
+
+@since("0.1.0")
+export fn createOrSet() -> OrSet { OrSet{adds: mapOf([]), removes: mapOf([])} }
+
+/**
+ * Adds `element` with unique causal `tag` to `set`.
+ *
+ * @param set current OR-Set
+ * @param element member value
+ * @param tag globally unique addition tag (e.g. `peerId:seq`)
+ * @returns updated `OrSet`
+ */
+
+@since("0.1.0")
+export fn orAdd(set: &OrSet, element: Str, tag: Str) -> OrSet {
+  let existing = Option.unwrapOr(set.adds.get(element), [])
+  let next = pushUniqueStr(&existing, tag)
+
+  OrSet{..*set, adds: set.adds.insert(element, next)}
+}
+
+/**
+ * Removes `element` by tombstoning all currently observed addition tags for `element`.
+ * Concurrent adds with unseen tags survive merge (add-wins semantics).
+ *
+ * @param set current OR-Set
+ * @param element member value to remove
+ * @returns updated `OrSet`
+ */
+
+@since("0.1.0")
+export fn orRemove(set: &OrSet, element: Str) -> OrSet {
+  let observed = Option.unwrapOr(set.adds.get(element), [])
+  var rem = Option.unwrapOr(set.removes.get(element), [])
+
+  for tag in observed { rem = pushUniqueStr(&rem, tag) }
+
+  OrSet{..*set, removes: set.removes.insert(element, rem)}
+}
+
+/**
+ * Merges two `OrSet` replicas by taking the union of observed adds and observed removes per element.
+ *
+ * @param left first replica OR-Set
+ * @param right second replica OR-Set
+ * @returns converged `OrSet`
+ */
+
+@since("0.1.0")
+export fn orMerge(left: &OrSet, right: &OrSet) -> OrSet {
+  var mergedAdds = left.adds
+
+  for entry in right.adds.entries() {
+    let k = entry[0]
+    let rightTags = entry[1]
+    var acc = Option.unwrapOr(mergedAdds.get(k), [])
+
+    for t in rightTags { acc = pushUniqueStr(&acc, t) }
+
+    mergedAdds = mergedAdds.insert(k, acc)
+  }
+
+  var mergedRemoves = left.removes
+
+  for entry in right.removes.entries() {
+    let k = entry[0]
+    let rightTags = entry[1]
+    var acc = Option.unwrapOr(mergedRemoves.get(k), [])
+
+    for t in rightTags { acc = pushUniqueStr(&acc, t) }
+
+    mergedRemoves = mergedRemoves.insert(k, acc)
+  }
+
+  OrSet{adds: mergedAdds, removes: mergedRemoves}
+}
+
+/**
+ * Tests whether `element` is active in `set` (at least one added tag not present in `removes`).
+ *
+ * @param set OR-Set replica
+ * @param element member value
+ * @returns `true` if `element` is present
+ */
+
+@since("0.1.0")
+export fn orContains(set: &OrSet, element: Str) -> Bool {
+  let added = Option.unwrapOr(set.adds.get(element), [])
+  let removed = Option.unwrapOr(set.removes.get(element), [])
+
+  for tag in added {
+    if !containsStr(&removed, tag) { return true }
+  }
+
+  false
+}
+
+fn containsStr(items: &Array[Str], target: Str) -> Bool {
+  for s in *items {
+    if s == target { return true }
+  }
+
+  false
+}
+
+fn pushUniqueStr(items: &Array[Str], value: Str) -> Array[Str] {
+  if containsStr(items, value) { return *items }
+
+  items.push(value)
+}

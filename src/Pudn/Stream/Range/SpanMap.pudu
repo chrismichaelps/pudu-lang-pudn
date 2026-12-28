@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Stream.Range.SpanMap — maps arbitrary byte ranges to required blocks and verified readable spans */
+@since("0.1.0")
+module Pudn.Stream.Range.SpanMap
+
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Object.Manifest.Document {BlockEntry, Manifest}
+import Pudn.Storage.Store.BlockStore {BlockStore}
+import Pudn.Storage.Store.BlockStore as Stores
+
+/** @Pudn.Stream.Range.SpanMap.ByteRange — requested logical byte range `[offset, offset + length)` */
+@since("0.1.0")
+export type ByteRange = { offset: Int, length: Int } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Stream.Range.SpanMap.AvailabilityReport — explicit partial verified availability summary */
+@since("0.1.0")
+export type AvailabilityReport = {
+  totalBlocks: Int,
+  verifiedBlocks: Int,
+  verifiedBytes: Int,
+  isComplete: Bool
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Resolves the ordered `BlockEntry` items intersecting `range` in `manifest`.
+ *
+ * @param manifest object manifest
+ * @param range requested byte range
+ * @returns intersecting `BlockEntry` array or `OutOfBounds`
+ */
+
+@since("0.1.0")
+export fn blocksForRange(manifest: &Manifest, range: &ByteRange) -> Fallible[Array[BlockEntry]] {
+  if range.offset < 0 || range.length <= 0 || range.offset >= manifest.totalSize {
+    return Error.fail(Error.OutOfBounds, "requested byte range is out of object bounds")
+  }
+
+  let endOffset = if range.offset + range.length < manifest.totalSize { range.offset + range.length } else { manifest.totalSize }
+  var needed: Array[BlockEntry] = []
+
+  for b in manifest.blocks {
+    let bEnd = b.offset + b.length
+
+    if bEnd > range.offset && b.offset < endOffset { needed = needed.push(b) }
+  }
+
+  Ok(needed)
+}
+
+/**
+ * Reports how many blocks and bytes of `manifest` are currently verified and readable in `store`.
+ *
+ * @param manifest object manifest
+ * @param store verifying block store
+ * @param tenantId active tenant security domain
+ * @returns `AvailabilityReport`
+ */
+
+@since("0.1.0")
+export fn availability(manifest: &Manifest, store: &BlockStore, tenantId: Str) -> AvailabilityReport {
+  var verifiedCount = 0
+  var verifiedBytes = 0
+
+  for b in manifest.blocks {
+    if Stores.hasBlock(store, tenantId, b.digestHex) {
+      verifiedCount = verifiedCount + 1
+      verifiedBytes = verifiedBytes + b.length
+    }
+  }
+
+  let total = manifest.blocks.length()
+
+  AvailabilityReport {
+    totalBlocks: total,
+    verifiedBlocks: verifiedCount,
+    verifiedBytes: verifiedBytes,
+    isComplete: verifiedCount == total
+  }
+}

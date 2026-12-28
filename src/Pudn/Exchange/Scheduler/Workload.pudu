@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Exchange.Scheduler.Workload — workload scheduling strategies and transfer lifecycle via Factory tables */
+@since("0.1.0")
+module Pudn.Exchange.Scheduler.Workload
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Exchange.Constants.ExchangeLimits as ExLimits
+
+/** @Pudn.Exchange.Scheduler.Workload.WorkloadKind — closed set of workload scheduling profiles */
+@since("0.1.0")
+export type WorkloadKind =
+  | ColdStatic
+  | PopularStatic
+  | SequentialStream
+  | RandomAccess
+  | MutableFeed
+  | ModelDataset
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Exchange.Scheduler.Workload.WorkloadSpec — scheduling policy attributes for a workload kind */
+@since("0.1.0")
+export type WorkloadSpec = {
+  name: Str,
+  allowsParallelMultiSource: Bool,
+  allowsOriginFallback: Bool,
+  prefersSequential: Bool,
+  hedgingEnabled: Bool,
+  defaultWindow: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Exchange.Scheduler.Workload.TransferState — explicit retrieval session lifecycle state */
+@since("0.1.0")
+export type TransferState =
+  | Pending
+  | Active
+  | Paused
+  | Completed
+  | Cancelled
+  | Failed
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Exchange.Scheduler.Workload.ExchangeOptions — bounded runtime configuration for an exchange transfer */
+@since("0.1.0")
+export type ExchangeOptions = {
+  workload: WorkloadKind,
+  maxConcurrentRequests: Int,
+  maxPerPeerInFlight: Int,
+  allowOriginFallback: Bool,
+  verifyMerkleProofs: Bool
+} derives Show, Ord, Encode, Decode
+
+const WORKLOADS: Map[WorkloadKind, WorkloadSpec] = mapOf([
+    (ColdStatic, WorkloadSpec{name: "cold-static", allowsParallelMultiSource: true, allowsOriginFallback: true, prefersSequential: false, hedgingEnabled: false, defaultWindow: 8}),
+    (PopularStatic, WorkloadSpec{name: "popular-static", allowsParallelMultiSource: true, allowsOriginFallback: true, prefersSequential: false, hedgingEnabled: false, defaultWindow: 16}),
+    (SequentialStream, WorkloadSpec{name: "sequential-stream", allowsParallelMultiSource: true, allowsOriginFallback: true, prefersSequential: true, hedgingEnabled: true, defaultWindow: 6}),
+    (RandomAccess, WorkloadSpec{name: "random-access", allowsParallelMultiSource: true, allowsOriginFallback: true, prefersSequential: false, hedgingEnabled: true, defaultWindow: 4}),
+    (MutableFeed, WorkloadSpec{name: "mutable-feed", allowsParallelMultiSource: false, allowsOriginFallback: true, prefersSequential: true, hedgingEnabled: false, defaultWindow: 4}),
+    (ModelDataset, WorkloadSpec{name: "model-dataset", allowsParallelMultiSource: true, allowsOriginFallback: true, prefersSequential: false, hedgingEnabled: false, defaultWindow: 32})
+  ])
+
+const DEFAULT_WORKLOAD: WorkloadSpec = WorkloadSpec{name: "popular-static", allowsParallelMultiSource: true, allowsOriginFallback: true, prefersSequential: false, hedgingEnabled: false, defaultWindow: 16}
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind workload profile
+ * @returns `WorkloadSpec`
+ */
+
+@since("0.1.0")
+export fn workloadSpec(kind: WorkloadKind) -> WorkloadSpec { Option.unwrapOr(WORKLOADS.get(kind), DEFAULT_WORKLOAD) }
+
+/**
+ * Builds default bounded `ExchangeOptions` tailored to `workload`.
+ *
+ * @param workload workload profile
+ * @returns `ExchangeOptions`
+ */
+
+@since("0.1.0")
+export fn defaultOptions(workload: WorkloadKind) -> ExchangeOptions {
+  let spec = workloadSpec(workload)
+  let perPeer = if spec.defaultWindow < ExLimits.DEFAULT_MAX_PER_PEER_INFLIGHT { spec.defaultWindow } else { ExLimits.DEFAULT_MAX_PER_PEER_INFLIGHT }
+
+  ExchangeOptions {
+    workload: workload,
+    maxConcurrentRequests: spec.defaultWindow,
+    maxPerPeerInFlight: perPeer,
+    allowOriginFallback: spec.allowsOriginFallback,
+    verifyMerkleProofs: true
+  }
+}
