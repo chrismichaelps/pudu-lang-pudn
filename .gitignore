@@ -1,0 +1,23 @@
+.pudu/
+.build/
+.probe/
+deps/
+*.o
+*.a
+*.dylib
+*.so
+*.dll
+*.dSYM/
+*.log
+*.tmp
+
+.DS_Store
+*.swp
+
+# Local governance and discovery documents; never committed.
+docs/
+fmcf.md
+spec.pdf
+
+# Local agent workspace; never committed.
+.claude/

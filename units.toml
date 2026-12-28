@@ -1,0 +1,200 @@
+# Unit manifests: every internal unit of the PUDN package, its layer, and what it may import.
+# `pudu run tools/Dag.pudu check` builds the dependency graph from this file and from the
+# import lines under src/, and refuses cycles, undeclared imports, and layer violations.
+#
+# `tiers` lists a unit's folders, lowest first: a module imports only its own folder or the
+# ones listed before it, and a module directly under the unit prefix sits above them all.
+
+[[layer]]
+rank = 0
+name = "Foundation"
+
+[[layer]]
+rank = 1
+name = "Security and identity"
+
+[[layer]]
+rank = 2
+name = "Block and object model"
+
+[[layer]]
+rank = 3
+name = "Storage and replication"
+
+[[layer]]
+rank = 4
+name = "Transport and wire protocol"
+
+[[layer]]
+rank = 5
+name = "Discovery and routing"
+
+[[layer]]
+rank = 6
+name = "Exchange, streaming, and synchronization"
+
+[[layer]]
+rank = 7
+name = "Control plane and multi-tenancy"
+
+[[layer]]
+rank = 8
+name = "Coding acceleration"
+
+[[layer]]
+rank = 9
+name = "Entry facade"
+
+[[unit]]
+name = "core"
+module = "Pudn.Core"
+layer = 0
+status = "active"
+summary = "Shared function aliases, protocol limits, diagnostic codes, errors, fluent validation root, and operating profiles"
+requires = []
+external = ["PuduLangValidator"]
+tiers = ["Functions", "Constants", "Errors", "Validation", "Types"]
+
+[[unit]]
+name = "native"
+module = "Pudn.Native"
+layer = 0
+status = "active"
+summary = "Optional C11 native accelerator bridge for FastCDC chunking, SHA-256, Merkle hashing, and XOR parity"
+requires = ["core"]
+tiers = ["Constants", "Bridge"]
+
+[[unit]]
+name = "observability"
+module = "Pudn.Observability"
+layer = 0
+status = "active"
+summary = "Low-cardinality PUDN telemetry metrics, transfer economics, and structured trace spans"
+requires = ["core"]
+tiers = ["Constants", "Metrics", "Trace"]
+
+[[unit]]
+name = "security"
+module = "Pudn.Security"
+layer = 1
+status = "active"
+summary = "Peer and publisher identities, Ed25519 signatures, trust roles, scoped capabilities, RBAC/ABAC policy, and envelope encryption"
+requires = ["core", "native"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Identity", "Crypto", "Capability", "Policy", "Schemas"]
+
+[[unit]]
+name = "block"
+module = "Pudn.Block"
+layer = 2
+status = "active"
+summary = "Bounded blocks, explicit block state machine, chunking strategies, domain-separated Merkle trees, and verification"
+requires = ["core", "native"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "State", "Chunking", "Merkle", "Verify", "Schemas"]
+
+[[unit]]
+name = "object"
+module = "Pudn.Object"
+layer = 2
+status = "active"
+summary = "Domain-separated identifiers, canonical manifests, object categories, and standard .pudn descriptor files"
+requires = ["core", "security", "block"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Id", "Manifest", "PudnFile", "Schemas"]
+
+[[unit]]
+name = "storage"
+module = "Pudn.Storage"
+layer = 3
+status = "active"
+summary = "Verifying block stores, tenant-isolated cache eviction strategies, and failure-domain replication planning"
+requires = ["core", "block"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Policy", "Store", "Cache", "Replication", "Schemas"]
+
+[[unit]]
+name = "transport"
+module = "Pudn.Transport"
+layer = 4
+status = "active"
+summary = "Transport-agnostic channels, deterministic binary wire framing, authenticated handshakes, multiplexing, DTN store-carry-forward bundles, and origin HTTP gateway"
+requires = ["core", "security", "block"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Wire", "Handshake", "Channel", "Dtn", "Gateway", "Schemas"]
+
+[[unit]]
+name = "discovery"
+module = "Pudn.Discovery"
+layer = 5
+status = "active"
+summary = "Signed expiring peer and provider records, enterprise topology hierarchy, geo proximity/residency, and local-first discovery pipeline"
+requires = ["core", "native", "security", "transport"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Record", "Topology", "Pipeline", "Schemas"]
+
+[[unit]]
+name = "exchange"
+module = "Pudn.Exchange"
+layer = 6
+status = "active"
+summary = "Multi-factor provider cost scorer, workload-specific schedulers, bounded-window adaptive exchange engine, and resumable transfers"
+requires = ["core", "observability", "block", "object", "storage", "discovery"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Scoring", "Scheduler", "Engine", "Schemas"]
+
+[[unit]]
+name = "stream"
+module = "Pudn.Stream"
+layer = 6
+status = "active"
+summary = "Verified progressive retrieval, range reads, bounded lookahead, consumer backpressure, and seek reprioritization"
+requires = ["core", "block", "object", "storage", "exchange"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Range", "Reader", "Schemas"]
+
+[[unit]]
+name = "sync"
+module = "Pudn.Sync"
+layer = 6
+status = "active"
+summary = "Immutable revisions, CRDT convergence, signed causal event feeds, gap repair, and Bloom/Merkle incremental reconciliation"
+requires = ["core", "native", "security", "block"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Feed", "Revision", "Reconcile", "Schemas"]
+
+[[unit]]
+name = "control"
+module = "Pudn.Control"
+layer = 7
+status = "active"
+summary = "Control-plane and data-plane separation, cached policy leases, multi-tenant quotas, degraded mode, and audit trail"
+requires = ["core", "security"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Tenant", "Lease", "Plane", "Schemas"]
+
+[[unit]]
+name = "coding"
+module = "Pudn.Coding"
+layer = 8
+status = "active"
+summary = "Optional XOR parity, systematic Cauchy Reed-Solomon erasure coding, and bomb-safe LZ block compression via native C11 FFI"
+requires = ["core", "native", "block"]
+external = ["PuduLangValidator"]
+tiers = ["Constants", "Erasure", "Compression", "Schemas"]
+
+[[unit]]
+name = "node"
+module = "Pudn.Node"
+layer = 8
+status = "active"
+summary = "High-level PUDN node runtime: lifecycle, publish, file.pudn export/import, pudn:// links, retrieve, stream, and pin"
+requires = ["core", "observability", "security", "block", "object", "storage", "discovery", "exchange", "stream", "control"]
+
+[[unit]]
+name = "entry"
+module = "Pudn"
+layer = 9
+status = "active"
+summary = "PUDN public entry facade: version, accelerator info, node lifecycle, .pudn descriptors, and pudn:// share links"
+requires = ["core", "native", "security", "object", "node"]
