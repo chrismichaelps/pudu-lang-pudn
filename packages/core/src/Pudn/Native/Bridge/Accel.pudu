@@ -16,7 +16,7 @@ import Pudn.Core.Errors.Error as Error
 import Pudn.Core.Errors.Error {Fallible}
 import Pudn.Native.Constants.Abi as Abi
 
-foreign "native/pudn_accel/libpudn_accel.dylib" {
+foreign "native/pudn_accel/libpudn_accel" {
   fn accelAbiVersionRaw symbol "pudn_accel_abi_version" () -> Int32
   fn accelStageARaw symbol "pudn_accel_stage_a" (byteLen: Int32) -> UInt64
   fn accelStageBRaw symbol "pudn_accel_stage_b" (byteLen: Int32) -> UInt64

@@ -135,27 +135,19 @@ static void sha512_init(sha512_ctx *ctx) {
 
 static void sha512_update(sha512_ctx *ctx, const uint8_t *data, size_t len) {
   ctx->total_len += (uint64_t)len;
-  size_t off = 0u;
-  if (ctx->buf_len > 0u) {
+  while (len > 0u) {
     size_t take = 128u - ctx->buf_len;
     if (take > len) {
       take = len;
     }
     memcpy(ctx->buf + ctx->buf_len, data, take);
     ctx->buf_len += take;
-    off += take;
+    data += take;
+    len -= take;
     if (ctx->buf_len == 128u) {
       sha512_compress(ctx, ctx->buf);
       ctx->buf_len = 0u;
     }
-  }
-  while (off + 128u <= len) {
-    sha512_compress(ctx, data + off);
-    off += 128u;
-  }
-  if (off < len) {
-    ctx->buf_len = len - off;
-    memcpy(ctx->buf, data + off, ctx->buf_len);
   }
 }
 

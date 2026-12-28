@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Test.Pudn.PortableLink — proves descriptors and links agree byte-for-byte with native nodes */
+module Pudn.PortableLinkTest
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Option as Option
+import Std.Result as Result
+import Std.Test as Test
+import Pudn
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Object.Link.ShareLink as Links
+import Pudn.Object.PudnFile.Portable {PortableDescriptor, PortableFile}
+import Pudn.Object.PudnFile.Portable as Portables
+import PuduLangValidator.Validator as Validator
+
+/** Written by a native node and signed with TEST_SEED_HEX. */
+const NATIVE_DESCRIPTOR_PATH: Str = "test/fixtures/portable_signed.pudn"
+const NATIVE_META_HEX: Str = "b3c88c4cf5701cf555cdb6b8b7ede0ad7ea544b1bf4f7bfd34b5b118182d99f4"
+const TEST_SEED_HEX: Str = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+const TEST_BLOCK_BYTES: Int = 1024
+const IPV6_PEER: Str = "[2001:db8::1]:7001"
+const DNS_PEER: Str = "seed.example.org:7002"
+const RELAY: Str = "relay.example.org:47790"
+
+/** @Test.Pudn.PortableFacts — codec agreement and tamper rejection */
+type PortableFacts = {
+  nativeDescriptorVerifies: Bool,
+  reencodesIdentically: Bool,
+  signaturesIdentical: Bool,
+  editsRejected: Bool,
+  emptyObjectOk: Bool,
+  unsafePathsRefused: Bool
+}
+
+/** @Test.Pudn.LinkFacts — share link round trip and refusal rules */
+type LinkFacts = {
+  metaMatchesNative: Bool,
+  roundTripOk: Bool,
+  repeatedRootRefused: Bool,
+  mismatchedIdRefused: Bool,
+  badPeersIgnored: Bool
+}
+
+fn rejects(text: Str, from: Str, to: Str) -> Bool {
+  text.contains(from) && Result.isErr(&Portables.decodeText(text.replace(from, to)))
+}
+
+fn emptyFile(path: Str) -> PortableFile {
+  PortableFile{index: 0, path: path, offset: 0, length: 0, kind: "binary", mimeType: "application/octet-stream", container: "binary"}
+}
+
+fn buildsEmpty(path: Str) -> Bool { Result.isOk(&Portables.build("empty", [emptyFile(path)], &Bytes.empty(), TEST_BLOCK_BYTES)) }
+
+fn portableFacts(text: Str, native: &PortableDescriptor) -> PortableFacts {
+  let unsigned = PortableDescriptor{..*native, publisherKeyHex: None, signatureHex: None}
+  let resigned = Portables.sign(TEST_SEED_HEX, &unsigned)
+
+  PortableFacts {
+    nativeDescriptorVerifies: Result.isOk(&Portables.verify(native)) && Option.isSome(&native.signatureHex),
+    reencodesIdentically: Portables.encodeText(native) == Ok(text),
+    signaturesIdentical: resigned == Ok(*native),
+    editsRejected: rejects(text, "\"name\":\"Album\"", "\"name\":\"Other\"")
+      && rejects(text, "a one.txt", "a two.txt")
+      && rejects(text, "a one.txt", "../one.txt")
+      && rejects(text, "\"totalSize\":3010", "\"totalSize\":3011")
+      && rejects(text, "\"blockCount\":3", "\"blockCount\":2"),
+    emptyObjectOk: buildsEmpty("empty.txt"),
+    unsafePathsRefused: !buildsEmpty("/etc/x") && !buildsEmpty("a/../b") && !buildsEmpty("C:x") && !buildsEmpty("a\\b") && !Predicates.isPortablePath("")
+  }
+}
+
+fn portableSchema() -> Validator.Validator[PortableFacts] {
+  Rules.schema([
+      Rules.check("nativeDescriptorVerifies", |f: PortableFacts| f.nativeDescriptorVerifies, Rules.isTrue, "Port1", "A native signed folder descriptor verifies."),
+      Rules.check("reencodesIdentically", |f: PortableFacts| f.reencodesIdentically, Rules.isTrue, "Port2", "Re-encoding yields the native bytes exactly."),
+      Rules.check("signaturesIdentical", |f: PortableFacts| f.signaturesIdentical, Rules.isTrue, "Port3", "Signing with the same seed yields the native signature."),
+      Rules.check("editsRejected", |f: PortableFacts| f.editsRejected, Rules.isTrue, "Port4", "Edited names, paths, sizes, and counts are rejected."),
+      Rules.check("emptyObjectOk", |f: PortableFacts| f.emptyObjectOk, Rules.isTrue, "Port5", "An empty object is one empty block."),
+      Rules.check("unsafePathsRefused", |f: PortableFacts| f.unsafePathsRefused, Rules.isTrue, "Port6", "Paths that leave the download folder are refused.")
+    ])
+}
+
+fn linkFacts(text: Str, native: &PortableDescriptor) -> LinkFacts {
+  let uri = Result.unwrapOr(Pudn.portableLink(native, [IPV6_PEER, DNS_PEER], [RELAY]), "")
+  let parsed = Pudn.parseShareLink(uri)
+  let otherId = uri.replace("sha256-v1:" + native.merkleRoot, "sha256-v1:" + NATIVE_META_HEX)
+  let badPeers = match Pudn.parseShareLink(uri + "&peer=nohost&peer=::1:80&peer=h:70000&relay=nohost") {
+    case Ok(link) => link.peers == [IPV6_PEER, DNS_PEER] && link.relays == [RELAY]
+    case Err(_) => false
+  }
+  let roundTrip = match parsed {
+    case Ok(link) => Links.format(&link) == uri && link.name == Some("Album") && link.peers == [IPV6_PEER, DNS_PEER] && link.relays == [RELAY]
+    case Err(_) => false
+  }
+
+  LinkFacts {
+    metaMatchesNative: Links.metaOf(text) == NATIVE_META_HEX && uri.contains("&meta=" + NATIVE_META_HEX),
+    roundTripOk: roundTrip,
+    repeatedRootRefused: Result.isErr(&Pudn.parseShareLink(uri + "&root=" + native.merkleRoot)),
+    mismatchedIdRefused: otherId != uri && Result.isErr(&Pudn.parseShareLink(otherId)),
+    badPeersIgnored: badPeers
+  }
+}
+
+fn linkSchema() -> Validator.Validator[LinkFacts] {
+  Rules.schema([
+      Rules.check("metaMatchesNative", |f: LinkFacts| f.metaMatchesNative, Rules.isTrue, "Link1", "meta is the SHA-256 of the exact descriptor bytes."),
+      Rules.check("roundTripOk", |f: LinkFacts| f.roundTripOk, Rules.isTrue, "Link2", "Links keep name, IPv6 peers, DNS peers, and relays."),
+      Rules.check("repeatedRootRefused", |f: LinkFacts| f.repeatedRootRefused, Rules.isTrue, "Link3", "A repeated root is refused."),
+      Rules.check("mismatchedIdRefused", |f: LinkFacts| f.mismatchedIdRefused, Rules.isTrue, "Link4", "An objectId that disagrees with root is refused."),
+      Rules.check("badPeersIgnored", |f: LinkFacts| f.badPeersIgnored, Rules.isTrue, "Link5", "Malformed peers and relays are ignored.")
+    ])
+}
+
+fn portableHolds(text: Str) -> Bool {
+  match Pudn.readPortable(text) {
+    case Ok(native) => Rules.holds(&portableSchema(), portableFacts(text, &native))
+    case Err(_) => false
+  }
+}
+
+fn linksHold(text: Str) -> Bool {
+  match Pudn.readPortable(text) {
+    case Ok(native) => Rules.holds(&linkSchema(), linkFacts(text, &native))
+    case Err(_) => false
+  }
+}
+
+fn main() -> Int {
+  let text = Result.unwrapOr(Io.read(NATIVE_DESCRIPTOR_PATH), "")
+  let checks = Test.suite("PortableLink", &[
+      Test.that("portable descriptors match native nodes byte-for-byte", portableHolds(text)),
+      Test.that("share links commit to content and descriptor bytes", linksHold(text))
+    ])
+  let ran = Test.run(&checks)
+
+  for failure in Test.failuresOf(&ran) {
+    let _ = Io.writeErrorLine(failure)
+  }
+
+  Test.report(&ran)
+}

@@ -12,7 +12,7 @@ import Pudn.Core.Errors.Error as Error
 import Pudn.Core.Errors.Error {Fallible}
 
 /**
- * Verifies that `payload` matches `expectedDigestHex` under domain-separated block hashing.
+ * Verifies that `payload` matches `expectedDigestHex` under SHA-256.
  *
  * @param expectedDigestHex expected 64-character lowercase hex digest
  * @param payload received block bytes

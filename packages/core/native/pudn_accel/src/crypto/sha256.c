@@ -212,6 +212,29 @@ int32_t pudn_accel_sha256_stage_a(int32_t byte_len) {
 }
 
 /* Format 32-byte digest into 64 lowercase ASCII hex characters */
+/*
+ * NAME
+ *      pudn_accel_sha256_raw - reentrant SHA-256 over caller memory
+ *
+ * SYNOPSIS
+ *      int32_t pudn_accel_sha256_raw(uint8_t out[32], const uint8_t *data,
+ *                                    size_t len);
+ *
+ * DESCRIPTION
+ *      Touches no staging arena, so threads may hash concurrently.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_RC_OK, or PUDN_RC_INVALID_ARG on NULL input.
+ */
+int32_t pudn_accel_sha256_raw(uint8_t out[32], const uint8_t *data, size_t len) {
+  static const uint8_t EMPTY[1] = {0u};
+  if (out == NULL || (data == NULL && len > 0u)) {
+    return PUDN_RC_INVALID_ARG;
+  }
+  pudn_sha256_compute(data != NULL ? data : EMPTY, len, out);
+  return PUDN_RC_OK;
+}
+
 static void to_lower_hex32(const uint8_t digest[32], uint8_t hex64[64]) {
   static const char HEX[17] = "0123456789abcdef";
   for (int i = 0; i < 32; ++i) {

@@ -36,6 +36,7 @@ uint64_t pudn_accel_stage_a(int32_t byte_len);
 uint64_t pudn_accel_stage_b(int32_t byte_len);
 int32_t pudn_accel_output_len(void);
 int32_t pudn_accel_output_byte(int32_t index);
+int32_t pudn_accel_output_copy(uint8_t *dst, size_t len);
 int32_t pudn_accel_hw_cpu_cores(void);
 uint64_t pudn_accel_hw_ram_bytes(void);
 int32_t pudn_accel_hw_flags(void);
@@ -52,6 +53,7 @@ int32_t pudn_accel_fastcdc_cut(
 
 /* Cryptography, Merkle hashing, HMAC/HKDF, and AEAD */
 int32_t pudn_accel_sha256_stage_a(int32_t byte_len);
+int32_t pudn_accel_sha256_raw(uint8_t out[32], const uint8_t *data, size_t len); /* Reentrant */
 int32_t pudn_accel_merkle_root_batch(int32_t leaf_count);
 int32_t pudn_accel_ct_equal(int32_t byte_len);
 int32_t pudn_accel_hmac_sha256(int32_t key_len, int32_t msg_len);

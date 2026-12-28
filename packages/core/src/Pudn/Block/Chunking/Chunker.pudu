@@ -108,7 +108,7 @@ export fn defaultFastCdc(minSize: Int, avgSize: Int, maxSize: Int) -> ChunkOptio
 }
 
 /**
- * Computes the domain-separated SHA-256 hex digest of a single block payload.
+ * Computes the SHA-256 hex digest of a single block payload; the Merkle leaf adds the domain tag.
  *
  * @param payload raw block bytes
  * @returns 64-character lowercase hex digest
@@ -116,9 +116,7 @@ export fn defaultFastCdc(minSize: Int, avgSize: Int, maxSize: Int) -> ChunkOptio
 
 @since("0.1.0")
 export fn digestBlock(payload: &Bytes) -> Str {
-  let prefix = Bytes.fromText(Limits.DOMAIN_BLOCK + "|")
-  let framed = Bytes.concat(&prefix, payload)
-  let digest = Accel.sha256Bytes(&framed)
+  let digest = Accel.sha256Bytes(payload)
 
   Bytes.encodeHex(&digest)
 }

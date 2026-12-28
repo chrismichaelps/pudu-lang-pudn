@@ -15,6 +15,7 @@ import Pudn.Core.Errors.Error as Error
 import Pudn.Core.Errors.Error {Fallible}
 import Pudn.Core.Types.Profile {HashAlgorithm}
 import Pudn.Core.Types.Profile as Profiles
+import Pudn.Core.Validation.Predicates as Predicates
 
 /** @Pudn.Object.Id.Identifier.IdKind — closed set of domain-separated identifier namespaces */
 @since("0.1.0")
@@ -80,6 +81,22 @@ export fn derive(kind: IdKind, algorithm: HashAlgorithm, canonicalPayload: &Byte
   let digestHex = Bytes.encodeHex(&sha256Of(framed))
 
   Ok(TypedId{kind: kind, version: Limits.PROTOCOL_VERSION, algorithm: algorithm, digestHex: digestHex})
+}
+
+/**
+ * Names an object by its Merkle root, so identical content has one identifier on every node.
+ *
+ * @param rootHex object Merkle root in lowercase hex
+ * @returns `TypedId` of kind `ObjectId`
+ */
+
+@since("0.1.0")
+export fn fromMerkleRoot(rootHex: Str) -> Fallible[TypedId] {
+  if !Predicates.isLowerHexOfLength(rootHex, Limits.SHA256_HEX_LENGTH) {
+    return Error.fail(Error.InvalidArgument, "Merkle root must be 64 lowercase hex characters")
+  }
+
+  Ok(TypedId{kind: ObjectId, version: Limits.PROTOCOL_VERSION, algorithm: Profiles.Sha256, digestHex: rootHex})
 }
 
 /**

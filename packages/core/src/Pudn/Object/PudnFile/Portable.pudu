@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Object.PudnFile.Portable — portable multi-file .pudn descriptor shared byte-for-byte with native nodes */
+@since("0.1.0")
+module Pudn.Object.PudnFile.Portable
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Json as Json
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Chunking.Chunker {BlockSlice}
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Block.Merkle.Tree as Tree
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Object.Constants.ObjectLimits as ObjLimits
+import Pudn.Object.Id.Identifier as Ids
+import Pudn.Object.Manifest.Document {BlockEntry}
+import Pudn.Security.Crypto.Signer as Signer
+
+const SIGNED_SHAPE: Str = "portable-v1"
+const LINE_END: Str = "\n"
+
+/** @Pudn.Object.PudnFile.Portable.PortableFile — one bundled file and its byte span inside the object */
+@since("0.1.0")
+export type PortableFile = {
+  index: Int,
+  path: Str,
+  offset: Int,
+  length: Int,
+  kind: Str,
+  mimeType: Str,
+  container: Str
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.PudnFile.Portable.PortableDescriptor — portable descriptor for one file or a whole folder */
+@since("0.1.0")
+export type PortableDescriptor = {
+  formatVersion: Int,
+  protocolVersion: Int,
+  objectId: Str,
+  merkleRoot: Str,
+  name: Str,
+  totalSize: Int,
+  blockSize: Int,
+  blockCount: Int,
+  files: Array[PortableFile],
+  publisherKeyHex: Option[Str],
+  signatureHex: Option[Str],
+  blocks: Array[BlockEntry]
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Builds an unsigned descriptor over `payload`, the bytes of `files` joined in order.
+ *
+ * @param name display name of the object, a single path segment
+ * @param files ordered file table covering `payload` exactly
+ * @param payload joined file bytes
+ * @param blockSize fixed block length in bytes
+ * @returns verified `PortableDescriptor`
+ */
+
+@since("0.1.0")
+export fn build(name: Str, files: Array[PortableFile], payload: &Bytes, blockSize: Int) -> Fallible[PortableDescriptor] {
+  let slices = Chunker.chunkBytes(payload, &Chunker.defaultFixed(blockSize))?
+  let blocks = entriesOf(&slices, payload)
+  let digests = blocks.map(|b: BlockEntry| b.digestHex)
+  let rootHex = Tree.buildRoot(&digests)
+  let descriptor = PortableDescriptor {
+    formatVersion: Limits.PUDN_FILE_FORMAT_VERSION,
+    protocolVersion: Limits.PROTOCOL_VERSION,
+    objectId: Ids.format(&Ids.fromMerkleRoot(rootHex)?),
+    merkleRoot: rootHex,
+    name: name,
+    totalSize: Bytes.length(payload),
+    blockSize: blockSize,
+    blockCount: blocks.length(),
+    files: files,
+    publisherKeyHex: None,
+    signatureHex: None,
+    blocks: blocks
+  }
+
+  verify(&descriptor)?
+  Ok(descriptor)
+}
+
+/**
+ * Signs the name, sizes, Merkle root, and complete file table with the publisher's Ed25519 seed.
+ *
+ * @param seedHex 32-byte publisher seed in hex
+ * @param descriptor descriptor to sign
+ * @returns signed `PortableDescriptor`
+ */
+
+@since("0.1.0")
+export fn sign(seedHex: Str, descriptor: &PortableDescriptor) -> Fallible[PortableDescriptor] {
+  let keys = Signer.deriveKeyPair(seedHex)?
+  let withKey = PortableDescriptor{..*descriptor, publisherKeyHex: Some(keys.publicKeyHex), signatureHex: None}
+  let signature = Signer.signDomain(seedHex, Limits.DOMAIN_SIGNATURE, &signedPayload(&withKey))?
+
+  Ok(PortableDescriptor{..withKey, signatureHex: Some(signature)})
+}
+
+/**
+ * Serializes `descriptor` into the exact bytes a native node writes, so both produce the same link.
+ *
+ * @param descriptor portable descriptor
+ * @returns canonical descriptor text
+ */
+
+@since("0.1.0")
+export fn encodeText(descriptor: &PortableDescriptor) -> Fallible[Str] {
+  verify(descriptor)?
+
+  let entries = Option.unwrapOr(Json.asObject(&descriptor.encode()), [])
+  // An unsigned descriptor leaves the signature members out instead of writing null.
+  let present = entries.filter(|entry: (Str, Json.Json)| !Json.isNull(&entry[1]))
+  let text = Json.encode(&Json.object(&present)) + LINE_END
+
+  if Bytes.length(&Bytes.fromText(text)) > Limits.MAX_MANIFEST_BYTES {
+    return Error.fail(Error.ResourceExhausted, "encoded .pudn descriptor exceeds MAX_MANIFEST_BYTES")
+  }
+
+  Ok(text)
+}
+
+/**
+ * Parses and fully verifies a portable descriptor.
+ *
+ * @param text raw `.pudn` file content
+ * @returns verified `PortableDescriptor`
+ */
+
+@since("0.1.0")
+export fn decodeText(text: Str) -> Fallible[PortableDescriptor] {
+  if Bytes.length(&Bytes.fromText(text)) > Limits.MAX_MANIFEST_BYTES {
+    return Error.fail(Error.ResourceExhausted, "incoming .pudn descriptor exceeds MAX_MANIFEST_BYTES")
+  }
+
+  let Ok(raw) = Json.decode(text) else {
+    return Error.fail(Error.ProtocolViolation, "malformed .pudn descriptor JSON")
+  }
+  let decoded: Result[PortableDescriptor, Json.DecodeError] = PortableDescriptor.decode(&raw)
+  let Ok(parsed) = decoded else {
+    return Error.fail(Error.ProtocolViolation, "malformed portable .pudn descriptor schema")
+  }
+
+  verify(&parsed)?
+  Ok(parsed)
+}
+
+/**
+ * Verifies versions, block layout, Merkle root, object ID, file table, and any publisher signature.
+ *
+ * A valid signature proves who published the descriptor; whether to trust that key is the caller's decision.
+ *
+ * @param descriptor descriptor to verify
+ * @returns `Ok(())` when consistent
+ */
+
+@since("0.1.0")
+export fn verify(descriptor: &PortableDescriptor) -> Fallible[()] {
+  if descriptor.formatVersion != Limits.PUDN_FILE_FORMAT_VERSION || descriptor.protocolVersion != Limits.PROTOCOL_VERSION {
+    return Error.fail(Error.ProtocolViolation, "unsupported .pudn format or protocol version")
+  }
+
+  if !Predicates.isPortablePath(descriptor.name) || descriptor.name.contains("/") {
+    return Error.fail(Error.ProtocolViolation, "descriptor name must be a single safe path segment")
+  }
+
+  verifyBlocks(descriptor)?
+  verifyFiles(descriptor)?
+  verifySignature(descriptor)
+}
+
+fn entriesOf(slices: &Array[BlockSlice], payload: &Bytes) -> Array[BlockEntry] {
+  // An empty object still commits to one empty block.
+  if slices.isEmpty() { return [BlockEntry{index: 0, offset: 0, length: 0, digestHex: Chunker.digestBlock(payload)}] }
+
+  slices.map(|s: BlockSlice| BlockEntry{index: s.index, offset: s.offset, length: s.length, digestHex: s.digestHex})
+}
+
+fn verifyBlocks(descriptor: &PortableDescriptor) -> Fallible[()] {
+  let count = descriptor.blocks.length()
+
+  if count == 0 || count != descriptor.blockCount || !Predicates.isWithin(descriptor.blockSize, 1, Limits.MAX_BLOCK_BYTES) {
+    return Error.fail(Error.ProtocolViolation, "descriptor blockCount or blockSize is invalid")
+  }
+
+  var digests: Array[Str] = []
+  var cursor = 0
+
+  for b in descriptor.blocks {
+    let remaining = descriptor.totalSize - cursor
+    let expected = if remaining < descriptor.blockSize { remaining } else { descriptor.blockSize }
+    let isEmptyObject = descriptor.totalSize == 0 && count == 1
+
+    if b.index != digests.length() || b.offset != cursor || b.length != expected || (b.length <= 0 && !isEmptyObject) {
+      return Error.fail(Error.ProtocolViolation, "descriptor block layout is not contiguous")
+    }
+
+    if !Predicates.isLowerHexOfLength(b.digestHex, Limits.SHA256_HEX_LENGTH) {
+      return Error.fail(Error.ProtocolViolation, "descriptor block digest is malformed")
+    }
+
+    digests = digests.push(b.digestHex)
+    cursor = cursor + b.length
+  }
+
+  if cursor != descriptor.totalSize || Tree.buildRoot(&digests) != descriptor.merkleRoot {
+    return Error.fail(Error.IntegrityFailure, "descriptor size or Merkle root mismatch")
+  }
+
+  if Ids.format(&Ids.fromMerkleRoot(descriptor.merkleRoot)?) != descriptor.objectId {
+    return Error.fail(Error.IntegrityFailure, "descriptor objectId does not match its Merkle root")
+  }
+
+  Ok(())
+}
+
+fn verifyFiles(descriptor: &PortableDescriptor) -> Fallible[()] {
+  if !Predicates.isWithin(descriptor.files.length(), 1, ObjLimits.MAX_BUNDLE_FILES) {
+    return Error.fail(Error.ProtocolViolation, "descriptor file count is out of bounds")
+  }
+
+  var taken: Map[Str, Bool] = mapOf([])
+  var cursor = 0
+  var index = 0
+
+  for f in descriptor.files {
+    if f.index != index || f.offset != cursor || f.length < 0 || !Predicates.isPortablePath(f.path) {
+      return Error.fail(Error.ProtocolViolation, "descriptor file table has an invalid path, offset, or length")
+    }
+
+    if Option.isSome(&taken.get(f.path)) {
+      return Error.fail(Error.ProtocolViolation, "descriptor lists the same path twice: " + f.path)
+    }
+
+    taken = taken.insert(f.path, true)
+    cursor = cursor + f.length
+    index = index + 1
+  }
+
+  if cursor != descriptor.totalSize {
+    return Error.fail(Error.IntegrityFailure, "descriptor files do not cover the object exactly")
+  }
+
+  verifyFoldersFree(descriptor, &taken)
+}
+
+/** Refuses a path that is also the folder of another path, which no filesystem can hold. */
+fn verifyFoldersFree(descriptor: &PortableDescriptor, taken: &Map[Str, Bool]) -> Fallible[()] {
+  for f in descriptor.files {
+    let segments = f.path.split("/")
+    var folder = ""
+
+    for position in 0..(segments.length() - 1) {
+      folder = if position == 0 { segments[0] } else { folder + "/" + segments[position] }
+
+      if Option.isSome(&taken.get(folder)) {
+        return Error.fail(Error.ProtocolViolation, "descriptor uses one path as both file and folder: " + folder)
+      }
+    }
+  }
+
+  Ok(())
+}
+
+fn verifySignature(descriptor: &PortableDescriptor) -> Fallible[()] {
+  if Option.isNone(&descriptor.publisherKeyHex) && Option.isNone(&descriptor.signatureHex) { return Ok(()) }
+
+  let Some(key) = descriptor.publisherKeyHex else {
+    return Error.fail(Error.SignatureInvalid, "signed descriptor is missing publisherKeyHex")
+  }
+  let Some(signature) = descriptor.signatureHex else {
+    return Error.fail(Error.SignatureInvalid, "descriptor names a publisher but carries no signature")
+  }
+
+  if !Signer.verifyDomain(key, Limits.DOMAIN_SIGNATURE, &signedPayload(descriptor), signature) {
+    return Error.fail(Error.SignatureInvalid, "descriptor signature verification failed")
+  }
+
+  Ok(())
+}
+
+/** Length-prefixes a text field so no two descriptors share one signed message. */
+fn sized(text: Str) -> Str { Bytes.length(&Bytes.fromText(text)).toText() + ":" + text }
+
+fn signedPayload(descriptor: &PortableDescriptor) -> Bytes {
+  let files = descriptor.files.map(
+    |f: PortableFile| ";" + f.offset.toText() + "," + f.length.toText() + "," + sized(f.path) + "," + sized(f.kind) + "," + sized(f.mimeType) + "," + sized(f.container)
+  )
+
+  Bytes.fromText(
+    SIGNED_SHAPE
+      + "|name=" + sized(descriptor.name)
+      + "|size=" + descriptor.totalSize.toText()
+      + "|block=" + descriptor.blockSize.toText()
+      + "|root=" + descriptor.merkleRoot
+      + "|files=" + descriptor.files.length().toText() + files.join("")
+      + "|pub=" + Option.unwrapOr(descriptor.publisherKeyHex, "")
+  )
+}

@@ -13,6 +13,22 @@ export const MAX_ORIGIN_HINTS: Int = 32
 @since("0.1.0")
 export const MAX_RENDEZVOUS_HINTS: Int = 32
 
+/// Maximum files bundled in one portable `.pudn` descriptor.
+@since("0.1.0")
+export const MAX_BUNDLE_FILES: Int = 512
+
+/// Maximum starting peers read from one share link.
+@since("0.1.0")
+export const MAX_LINK_PEERS: Int = 8
+
+/// Maximum relays read from one share link.
+@since("0.1.0")
+export const MAX_LINK_RELAYS: Int = 4
+
+/// Characters permitted in the `host:port` form of a peer address.
+@since("0.1.0")
+export const PEER_ADDRESS_CHARACTERS: Str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-._:[]"
+
 /// Maximum progressive seek index entries in a single manifest.
 @since("0.1.0")
 export const MAX_SEEK_POINTS: Int = 4096

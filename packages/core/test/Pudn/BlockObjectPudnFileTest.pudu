@@ -133,7 +133,7 @@ fn pudnFileFacts() -> PudnFileFacts {
   let tampered = Descriptors.PudnDescriptor{..desc, objectId: "pudn:obj:v1:sha256-v1:0000"}
   let tamperedRefused = Result.isErr(&Descriptors.verifyDescriptor(&tampered, &root, 2000))
   let untrustedRefused = Result.isErr(&Descriptors.verifyDescriptor(&desc, &emptyRoot, 2000))
-  let uri = Pudn.shareLink(&desc)
+  let uri = Result.unwrapOr(Pudn.shareLink(&desc), "")
   let linkOk = match Pudn.parseShareLink(uri) {
     case Ok(parsed) => parsed.objectId == desc.objectId && parsed.merkleRoot == desc.manifest.merkleRoot
     case Err(_) => false

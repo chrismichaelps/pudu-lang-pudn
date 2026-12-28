@@ -8,10 +8,14 @@ module Pudn
 import Pudn.Core.Errors.Error {Fallible}
 import Pudn.Native.Bridge.Accel as Accel
 import Pudn.Native.Bridge.Accel {AccelInfo}
-import Pudn.Node.Runtime {NodeConfig, PudnNode, ShareLink}
+import Pudn.Node.Runtime {NodeConfig, PudnNode}
 import Pudn.Node.Runtime as Runtime
+import Pudn.Object.Link.ShareLink as Links
+import Pudn.Object.Link.ShareLink {ShareLink}
 import Pudn.Object.PudnFile.Descriptor as Descriptors
 import Pudn.Object.PudnFile.Descriptor {PudnDescriptor}
+import Pudn.Object.PudnFile.Portable {PortableDescriptor}
+import Pudn.Object.PudnFile.Portable as Portables
 import Pudn.Security.Identity.KeyIdentity {TrustRoot}
 
 /// Current semantic version of the PUDN reference runtime.
@@ -48,8 +52,21 @@ export fn readPudnFile(path: Str, root: &TrustRoot, nowMs: Int) -> Fallible[Pudn
 
 /// Creates a cryptographically-bound `pudn://` share link for `descriptor`.
 @since("0.1.0")
-export fn shareLink(descriptor: &PudnDescriptor) -> Str { Runtime.createShareLink(descriptor) }
+export fn shareLink(descriptor: &PudnDescriptor) -> Fallible[Str] { Runtime.createShareLink(descriptor) }
 
 /// Parses and validates a `pudn://` share link.
 @since("0.1.0")
-export fn parseShareLink(uri: Str) -> Fallible[ShareLink] { Runtime.parseShareLink(uri) }
+export fn parseShareLink(uri: Str) -> Fallible[ShareLink] { Links.parse(uri) }
+
+/// Parses and verifies a portable descriptor, the shape native nodes publish for files and folders.
+@since("0.1.0")
+export fn readPortable(text: Str) -> Fallible[PortableDescriptor] { Portables.decodeText(text) }
+
+/// Creates the `pudn://` link of a portable descriptor, starting from `peers` and `relays` in `host:port` form.
+@since("0.1.0")
+export fn portableLink(descriptor: &PortableDescriptor, peers: Array[Str], relays: Array[Str]) -> Fallible[Str] {
+  let text = Portables.encodeText(descriptor)?
+  let base = Links.create(descriptor.merkleRoot, descriptor.name, text)?
+
+  Ok(Links.format(&ShareLink{..base, peers: peers, relays: relays}))
+}

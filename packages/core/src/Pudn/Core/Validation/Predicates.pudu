@@ -5,9 +5,14 @@
 @since("0.1.0")
 module Pudn.Core.Validation.Predicates
 
+import Std.Bytes as Bytes
+import Std.Text as Text
 import Pudn.Core.Constants.Limits as Limits
 
 const HEX_DIGITS: Str = "0123456789abcdefABCDEF"
+const LOWER_HEX_DIGITS: Str = "0123456789abcdef"
+const FIRST_PRINTABLE: Char = ' '
+const DELETE_CHARACTER: Char = '\u{7f}'
 
 /// Whether `text` holds non-whitespace characters.
 @since("0.1.0")
@@ -29,6 +34,23 @@ export fn isNonNegative(value: Int) -> Bool { value >= 0 }
 @since("0.1.0")
 export fn isHexOfLength(text: Str, expectedLength: Int) -> Bool {
   text.length() == expectedLength && text.chars().filter(|ch: Char| !HEX_DIGITS.contains(ch.toText())).isEmpty()
+}
+
+/// Whether `text` is a lowercase hexadecimal string of exact length `expectedLength`.
+@since("0.1.0")
+export fn isLowerHexOfLength(text: Str, expectedLength: Int) -> Bool {
+  text.length() == expectedLength && Text.allChars(text, |ch: Char| LOWER_HEX_DIGITS.contains(ch.toText()))
+}
+
+/// Whether `path` is relative, stays inside its own folder, and can be created on every supported system.
+@since("0.1.0")
+export fn isPortablePath(path: Str) -> Bool {
+  let size = Bytes.length(&Bytes.fromText(path))
+  let printable = Text.allChars(path, |ch: Char| ch >= FIRST_PRINTABLE && ch != DELETE_CHARACTER && ch != '\\')
+  let hasDrivePrefix = Text.at(path, 1) == Some(':')
+  let badSegments = path.split("/").filter(|part: Str| part.isEmpty() || part == "." || part == "..")
+
+  isWithin(size, 1, Limits.MAX_PATH_BYTES) && printable && !hasDrivePrefix && badSegments.isEmpty()
 }
 
 /// Whether `path` names a valid `.pudn` descriptor file with a non-empty stem.

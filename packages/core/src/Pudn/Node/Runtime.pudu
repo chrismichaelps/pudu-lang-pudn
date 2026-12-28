@@ -6,10 +6,9 @@
 module Pudn.Node.Runtime
 
 import Std.Json {Decode, Encode}
-import Std.Option as Option
+import Std.List as List
 import Std.Order {Ord}
 import Std.Show {Show}
-import Std.Text as Text
 import Pudn.Block.Chunking.Chunker {ChunkOptions}
 import Pudn.Block.Chunking.Chunker as Chunker
 import Pudn.Control.Plane.ControlPlane {ControlPlaneState}
@@ -28,6 +27,8 @@ import Pudn.Exchange.Engine.Session {ExchangeResult, ProviderSource}
 import Pudn.Exchange.Engine.Session as Exchanges
 import Pudn.Exchange.Scheduler.Workload {ExchangeOptions}
 import Pudn.Exchange.Scoring.ProviderScore {ProviderMetrics}
+import Pudn.Object.Link.ShareLink as Links
+import Pudn.Object.Link.ShareLink {ShareLink}
 import Pudn.Object.Manifest.Document as Manifests
 import Pudn.Object.Manifest.Document {ObjectCategory}
 import Pudn.Object.PudnFile.Descriptor as Descriptors
@@ -50,11 +51,6 @@ import Pudn.Stream.Range.SpanMap as SpanMap
 import Pudn.Stream.Reader.ProgressiveReader {ProgressiveReader, StreamOptions}
 import Pudn.Stream.Reader.ProgressiveReader as Readers
 
-const SHARE_LINK_PREFIX: Str = "pudn://v1/"
-const SHARE_ROOT_PARAM: Str = "root="
-const SHARE_ORIGIN_PARAM: Str = "origin="
-const SHARE_RENDEZVOUS_PARAM: Str = "rendezvous="
-
 /** @Pudn.Node.Runtime.NodeConfig — typed bounded configuration for starting a PUDN node */
 @since("0.1.0")
 export type NodeConfig = {
@@ -68,15 +64,6 @@ export type NodeConfig = {
   cacheMaxBytes: Int,
   eviction: EvictionKind,
   budget: ResourceBudget
-} derives Show, Ord, Encode, Decode
-
-/** @Pudn.Node.Runtime.ShareLink — parsed cryptographically-bound `pudn://` share link */
-@since("0.1.0")
-export type ShareLink = {
-  objectId: Str,
-  merkleRoot: Str,
-  originHint: Option[Str],
-  rendezvousHint: Option[Str]
 } derives Show, Ord, Encode, Decode
 
 /** @Pudn.Node.Runtime.PublishedObject — handle returned after publishing and signing a PUDN object */
@@ -225,7 +212,7 @@ export fn publish(
     objectId: descriptor.objectId,
     manifestId: descriptor.manifestId,
     descriptor: descriptor,
-    shareLink: createShareLink(&descriptor),
+    shareLink: createShareLink(&descriptor)?,
     blockCount: slices.length()
   }
 
@@ -233,68 +220,22 @@ export fn publish(
 }
 
 /**
- * Encodes a cryptographically-bound `pudn://v1/<objectId>?root=<merkleRoot>` share link for `descriptor`.
+ * Encodes the `pudn://` share link of `descriptor`, committing to its content and exact descriptor bytes.
  *
  * @param descriptor signed `.pudn` descriptor
  * @returns canonical `pudn://` share URI
  */
 
 @since("0.1.0")
-export fn createShareLink(descriptor: &PudnDescriptor) -> Str {
-  var uri = SHARE_LINK_PREFIX + descriptor.objectId + "?" + SHARE_ROOT_PARAM + descriptor.manifest.merkleRoot
+export fn createShareLink(descriptor: &PudnDescriptor) -> Fallible[Str] {
+  let text = Descriptors.encodeText(descriptor)?
+  let base = Links.create(descriptor.manifest.merkleRoot, descriptor.manifest.name, text)?
 
-  if !descriptor.originHints.isEmpty() {
-    uri = uri + "&" + SHARE_ORIGIN_PARAM + descriptor.originHints[0]
-  }
-
-  if !descriptor.rendezvousHints.isEmpty() {
-    uri = uri + "&" + SHARE_RENDEZVOUS_PARAM + descriptor.rendezvousHints[0]
-  }
-
-  uri
-}
-
-/**
- * Parses and validates a `pudn://v1/...` share link.
- *
- * @param uri share URI string
- * @returns parsed `ShareLink`
- */
-
-@since("0.1.0")
-export fn parseShareLink(uri: Str) -> Fallible[ShareLink] {
-  if !uri.startsWith(SHARE_LINK_PREFIX) {
-    return Error.fail(Error.InvalidArgument, "share link must begin with " + SHARE_LINK_PREFIX)
-  }
-
-  let rest = Text.stripPrefix(uri, SHARE_LINK_PREFIX)
-  let parts = rest.split("?")
-
-  if parts.length() != 2 || parts[0].isEmpty() {
-    return Error.fail(Error.InvalidArgument, "share link missing objectId or query parameters")
-  }
-
-  let objectId = parts[0]
-  let params = parts[1].split("&")
-  var rootHex = ""
-  var originHint: Option[Str] = None
-  var rendezvousHint: Option[Str] = None
-
-  for p in params {
-    if p.startsWith(SHARE_ROOT_PARAM) {
-      rootHex = Text.stripPrefix(p, SHARE_ROOT_PARAM)
-    } else if p.startsWith(SHARE_ORIGIN_PARAM) {
-      originHint = Some(Text.stripPrefix(p, SHARE_ORIGIN_PARAM))
-    } else if p.startsWith(SHARE_RENDEZVOUS_PARAM) {
-      rendezvousHint = Some(Text.stripPrefix(p, SHARE_RENDEZVOUS_PARAM))
-    }
-  }
-
-  if rootHex.length() != Limits.SHA256_HEX_LENGTH {
-    return Error.fail(Error.InvalidArgument, "share link root parameter must be a 64-character Merkle root")
-  }
-
-  Ok(ShareLink{objectId: objectId, merkleRoot: rootHex, originHint: originHint, rendezvousHint: rendezvousHint})
+  Ok(Links.format(&ShareLink {
+        ..base,
+        originHint: List.first(&descriptor.originHints),
+        rendezvousHint: List.first(&descriptor.rendezvousHints)
+      }))
 }
 
 /**

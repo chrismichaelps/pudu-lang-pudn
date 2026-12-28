@@ -221,7 +221,7 @@ export fn canonicalBytes(manifest: &Manifest) -> Bytes {
 }
 
 /**
- * Derives the domain-separated `ObjectId` for `manifest`.
+ * Derives the `ObjectId` of `manifest` from its Merkle root; category, name, and tenant stay in the signed `ManifestId`.
  *
  * @param manifest object manifest
  * @returns `TypedId` of kind `ObjectId`
@@ -229,9 +229,7 @@ export fn canonicalBytes(manifest: &Manifest) -> Bytes {
 
 @since("0.1.0")
 export fn computeObjectId(manifest: &Manifest) -> Fallible[TypedId] {
-  let body = Bytes.fromText(manifest.merkleRoot + "|" + manifest.totalSize.toText() + "|" + categorySpec(manifest.category).name)
-
-  Ids.derive(Ids.ObjectId, manifest.hashAlgorithm, &body)
+  Ids.fromMerkleRoot(manifest.merkleRoot)
 }
 
 /**

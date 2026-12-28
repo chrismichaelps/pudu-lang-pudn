@@ -101,7 +101,7 @@ status = "active"
 summary = "Domain-separated identifiers, canonical manifests, object categories, and standard .pudn descriptor files"
 requires = ["core", "security", "block"]
 external = ["PuduLangValidator"]
-tiers = ["Constants", "Id", "Manifest", "PudnFile", "Schemas"]
+tiers = ["Constants", "Id", "Link", "Manifest", "PudnFile", "Schemas"]
 
 [[unit]]
 name = "storage"

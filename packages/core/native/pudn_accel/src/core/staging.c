@@ -77,7 +77,7 @@ uint8_t *pudn_ensure_buffer(uint8_t **buf, size_t *cap, size_t needed) {
  *      compatibility before invoking any native kernel.
  *
  * RETURN VALUE
- *      Returns PUDN_ACCEL_ABI_VERSION (5).
+ *      Returns PUDN_ACCEL_ABI_VERSION.
  */
 int32_t pudn_accel_abi_version(void) {
   return PUDN_ACCEL_ABI_VERSION;
@@ -166,4 +166,28 @@ int32_t pudn_accel_output_byte(int32_t index) {
     return PUDN_RC_INVALID_ARG;
   }
   return (int32_t)g_pudn_output[index];
+}
+
+/*
+ * NAME
+ *      pudn_accel_output_copy - copy the leading output bytes to caller memory
+ *
+ * SYNOPSIS
+ *      int32_t pudn_accel_output_copy(uint8_t *dst, size_t len);
+ *
+ * DESCRIPTION
+ *      Bulk counterpart of pudn_accel_output_byte() for native callers.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_RC_OK, or PUDN_RC_INVALID_ARG when fewer than len bytes
+ *      are valid.
+ */
+int32_t pudn_accel_output_copy(uint8_t *dst, size_t len) {
+  if (dst == NULL || len > g_pudn_output_len) {
+    return PUDN_RC_INVALID_ARG;
+  }
+  if (len > 0u) {
+    memcpy(dst, g_pudn_output, len);
+  }
+  return PUDN_RC_OK;
 }

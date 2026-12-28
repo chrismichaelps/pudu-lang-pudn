@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Object.Link.ShareLink — pudn:// links that commit to content, descriptor bytes, and starting peers */
+@since("0.1.0")
+module Pudn.Object.Link.ShareLink
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.List as List
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Std.Text as Text
+import Std.Url as Url
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Object.Constants.ObjectLimits as ObjLimits
+import Pudn.Object.Id.Identifier as Ids
+
+const LINK_PREFIX: Str = "pudn://v1/"
+const ROOT_KEY: Str = "root"
+const META_KEY: Str = "meta"
+const NAME_KEY: Str = "name"
+const PEER_KEY: Str = "peer"
+const RELAY_KEY: Str = "relay"
+const ORIGIN_KEY: Str = "origin"
+const RENDEZVOUS_KEY: Str = "rendezvous"
+
+/** @Pudn.Object.Link.ShareLink.ShareLink — parsed share link; only `merkleRoot` and `metaHex` are commitments */
+@since("0.1.0")
+export type ShareLink = {
+  objectId: Str,
+  merkleRoot: Str,
+  metaHex: Option[Str],
+  name: Option[Str],
+  peers: Array[Str],
+  relays: Array[Str],
+  originHint: Option[Str],
+  rendezvousHint: Option[Str]
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Builds a link to the object `merkleRoot` whose descriptor is exactly `descriptorText`.
+ *
+ * @param merkleRoot object Merkle root
+ * @param name display name
+ * @param descriptorText exact descriptor text that peers serve
+ * @returns `ShareLink` without peers or hints
+ */
+
+@since("0.1.0")
+export fn create(merkleRoot: Str, name: Str, descriptorText: Str) -> Fallible[ShareLink] {
+  let id = Ids.fromMerkleRoot(merkleRoot)?
+
+  Ok(ShareLink {
+      objectId: Ids.format(&id),
+      merkleRoot: merkleRoot,
+      metaHex: Some(metaOf(descriptorText)),
+      name: Some(name),
+      peers: [],
+      relays: [],
+      originHint: None,
+      rendezvousHint: None
+    })
+}
+
+/**
+ * Digest that a link carries as `meta`: the SHA-256 of the exact descriptor bytes.
+ *
+ * @param descriptorText exact descriptor text
+ * @returns 64-character lowercase hex digest
+ */
+
+@since("0.1.0")
+export fn metaOf(descriptorText: Str) -> Str { Bytes.encodeHex(&sha256Of(Bytes.fromText(descriptorText))) }
+
+/**
+ * Renders `link` in canonical form; the exact inverse of `parse`.
+ *
+ * @param link share link
+ * @returns `pudn://` URI
+ */
+
+@since("0.1.0")
+export fn format(link: &ShareLink) -> Str {
+  LINK_PREFIX + link.objectId + "?" + ROOT_KEY + "=" + link.merkleRoot
+    + optional(META_KEY, link.metaHex)
+    + optional(NAME_KEY, link.name)
+    + repeated(PEER_KEY, &link.peers)
+    + repeated(RELAY_KEY, &link.relays)
+    + optional(ORIGIN_KEY, link.originHint)
+    + optional(RENDEZVOUS_KEY, link.rendezvousHint)
+}
+
+/**
+ * Parses and validates a `pudn://v1/` link. Unknown parameters and unusable hints are ignored.
+ *
+ * @param uri share URI
+ * @returns parsed `ShareLink`
+ */
+
+@since("0.1.0")
+export fn parse(uri: Str) -> Fallible[ShareLink] {
+  if !uri.startsWith(LINK_PREFIX) {
+    return Error.fail(Error.InvalidArgument, "share link must begin with " + LINK_PREFIX)
+  }
+
+  let (idText, query) = Text.breakOn(Text.stripPrefix(uri, LINK_PREFIX), "?")
+
+  if idText.isEmpty() || query.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "share link missing objectId or query parameters")
+  }
+
+  let params = query.drop(1).split("&")
+  let Some(root) = digestValue(&params, ROOT_KEY)? else {
+    return Error.fail(Error.InvalidArgument, "share link is missing its root parameter")
+  }
+  let meta = digestValue(&params, META_KEY)?
+  let objectId = Url.decodeSegment(idText)
+
+  if Ids.format(&Ids.fromMerkleRoot(root)?) != objectId {
+    return Error.fail(Error.IntegrityFailure, "share link objectId does not match its root")
+  }
+
+  let names = valuesOf(&params, NAME_KEY).filter(|name: Str| Predicates.isPortablePath(name) && !name.contains("/"))
+
+  Ok(ShareLink {
+      objectId: objectId,
+      merkleRoot: root,
+      metaHex: meta,
+      name: List.first(&names),
+      peers: valuesOf(&params, PEER_KEY).filter(isPeerAddress).slice(0, ObjLimits.MAX_LINK_PEERS),
+      relays: valuesOf(&params, RELAY_KEY).filter(isPeerAddress).slice(0, ObjLimits.MAX_LINK_RELAYS),
+      originHint: List.first(&valuesOf(&params, ORIGIN_KEY)),
+      rendezvousHint: List.first(&valuesOf(&params, RENDEZVOUS_KEY))
+    })
+}
+
+fn optional(key: Str, held: Option[Str]) -> Str {
+  match held {
+    case Some(value) => "&" + key + "=" + Url.encodeComponent(value)
+    case None => ""
+  }
+}
+
+fn repeated(key: Str, addresses: &Array[Str]) -> Str {
+  addresses.map(|address: Str| "&" + key + "=" + address).join("")
+}
+
+fn valuesOf(params: &Array[Str], key: Str) -> Array[Str] {
+  let prefix = key + "="
+
+  params.filter(|p: Str| p.startsWith(prefix)).map(|p: Str| Url.decodeSegment(Text.stripPrefix(p, prefix)))
+}
+
+/** Reads a digest parameter, refusing a repeated or malformed one because it would be ambiguous. */
+fn digestValue(params: &Array[Str], key: Str) -> Fallible[Option[Str]] {
+  let held = valuesOf(params, key)
+
+  if held.isEmpty() { return Ok(None) }
+
+  if held.length() != 1 || !Predicates.isLowerHexOfLength(held[0], Limits.SHA256_HEX_LENGTH) {
+    return Error.fail(Error.InvalidArgument, "share link " + key + " parameter must be one 64-character digest")
+  }
+
+  Ok(Some(held[0]))
+}
+
+/** Whether `peer` is `host:port` or `[ipv6]:port` with characters that need no escaping. */
+fn isPeerAddress(peer: Str) -> Bool {
+  let (hostPart, port) = Text.breakOnEnd(peer, ":")
+  let host = Text.stripSuffix(hostPart, ":")
+  let bracketed = host.startsWith("[") && host.endsWith("]")
+  let legal = Text.allChars(peer, |ch: Char| ObjLimits.PEER_ADDRESS_CHARACTERS.contains(ch.toText()))
+
+  legal && !host.isEmpty() && (bracketed || !host.contains(":")) && Predicates.isWithin(Option.unwrapOr(port.toInt(), 0), 1, Limits.MAX_PORT)
+}

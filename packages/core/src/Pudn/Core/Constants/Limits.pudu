@@ -29,9 +29,9 @@ export const DEFAULT_BLOCK_BYTES: Int = 262144
 @since("0.1.0")
 export const MAX_BLOCK_BYTES: Int = 4194304
 
-/// Maximum permitted serialized manifest size in bytes (2 MiB).
+/// Maximum permitted serialized manifest size in bytes (16 MiB), shared with native nodes.
 @since("0.1.0")
-export const MAX_MANIFEST_BYTES: Int = 2097152
+export const MAX_MANIFEST_BYTES: Int = 16777216
 
 /// Maximum permitted wire frame payload size in bytes (8 MiB).
 @since("0.1.0")
@@ -44,6 +44,14 @@ export const MAX_CONCURRENT_REQUESTS: Int = 64
 /// Default sequential lookahead window in blocks for progressive streams.
 @since("0.1.0")
 export const DEFAULT_LOOKAHEAD_BLOCKS: Int = 4
+
+/// Longest file path inside a descriptor, in UTF-8 bytes.
+@since("0.1.0")
+export const MAX_PATH_BYTES: Int = 255
+
+/// Highest TCP or UDP port number.
+@since("0.1.0")
+export const MAX_PORT: Int = 65535
 
 /// Hexadecimal string length of a 256-bit digest.
 @since("0.1.0")
