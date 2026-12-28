@@ -17,6 +17,7 @@ clang -std=c11 -O3 -flto ${ARCH_FLAGS} -Wall -Wextra -Werror -fPIC -shared \
   "${SCRIPT_DIR}/src/crypto/sha256.c" \
   "${SCRIPT_DIR}/src/crypto/envelope.c" \
   "${SCRIPT_DIR}/src/crypto/aead.c" \
+  "${SCRIPT_DIR}/src/crypto/curve25519.c" \
   "${SCRIPT_DIR}/src/coding/erasure.c" \
   "${SCRIPT_DIR}/src/coding/reed_solomon.c" \
   "${SCRIPT_DIR}/src/compression/lz_codec.c" \

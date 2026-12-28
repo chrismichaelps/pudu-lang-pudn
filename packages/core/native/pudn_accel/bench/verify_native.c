@@ -370,6 +370,75 @@ static void verify_bloom_and_custody(void) {
   printf("  [OK] Bloom capacity bounds & Custody overlap/overflow guards\n");
 }
 
+static int from_hex(const char *hex, uint8_t *out, size_t max_bytes) {
+  size_t n = strlen(hex);
+  if ((n & 1u) != 0u || (n / 2u) > max_bytes) {
+    return -1;
+  }
+  for (size_t i = 0u; i < n / 2u; ++i) {
+    unsigned hi = (unsigned)hex[i * 2u];
+    unsigned lo = (unsigned)hex[i * 2u + 1u];
+    unsigned vh = (hi >= 'a') ? (hi - 'a' + 10u) : (hi >= 'A' ? (hi - 'A' + 10u) : (hi - '0'));
+    unsigned vl = (lo >= 'a') ? (lo - 'a' + 10u) : (lo >= 'A' ? (lo - 'A' + 10u) : (lo - '0'));
+    out[i] = (uint8_t)((vh << 4) | vl);
+  }
+  return (int)(n / 2u);
+}
+
+static void verify_curve25519_rfcs(void) {
+  /* RFC 7748 Section 6.1 X25519 Diffie-Hellman test vector */
+  uint8_t alice_sk[32], alice_pk[32], bob_sk[32], bob_pk[32], expected_ss[32];
+  uint8_t got_ap[32], got_bp[32], ss_ab[32], ss_ba[32];
+  assert(from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", alice_sk, 32) == 32);
+  assert(from_hex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", alice_pk, 32) == 32);
+  assert(from_hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb", bob_sk, 32) == 32);
+  assert(from_hex("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", bob_pk, 32) == 32);
+  assert(from_hex("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", expected_ss, 32) == 32);
+
+  assert(pudn_accel_x25519_base_raw(got_ap, alice_sk) == PUDN_RC_OK);
+  assert(pudn_accel_x25519_base_raw(got_bp, bob_sk) == PUDN_RC_OK);
+  assert(memcmp(got_ap, alice_pk, 32) == 0);
+  assert(memcmp(got_bp, bob_pk, 32) == 0);
+  assert(pudn_accel_x25519_raw(ss_ab, alice_sk, bob_pk) == PUDN_RC_OK);
+  assert(pudn_accel_x25519_raw(ss_ba, bob_sk, alice_pk) == PUDN_RC_OK);
+  assert(memcmp(ss_ab, expected_ss, 32) == 0);
+  assert(memcmp(ss_ba, expected_ss, 32) == 0);
+
+  /* RFC 8032 Section 7.1 Ed25519 TEST 1 (empty message) */
+  uint8_t ed_seed[32], ed_pub_exp[32], ed_sig_exp[64], ed_pub[32], ed_sig[64];
+  assert(from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", ed_seed, 32) == 32);
+  assert(from_hex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", ed_pub_exp, 32) == 32);
+  assert(from_hex(
+    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+    "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    ed_sig_exp, 64) == 64);
+
+  assert(pudn_accel_ed25519_pubkey_raw(ed_pub, ed_seed) == PUDN_RC_OK);
+  assert(memcmp(ed_pub, ed_pub_exp, 32) == 0);
+  assert(pudn_accel_ed25519_sign_raw(ed_sig, (const uint8_t *)"", 0u, ed_seed) == PUDN_RC_OK);
+  assert(memcmp(ed_sig, ed_sig_exp, 64) == 0);
+  assert(pudn_accel_ed25519_verify_raw(ed_sig, (const uint8_t *)"", 0u, ed_pub) == PUDN_RC_OK);
+
+  /* Tampered signature bit must be rejected */
+  ed_sig[0] ^= 0x01u;
+  assert(pudn_accel_ed25519_verify_raw(ed_sig, (const uint8_t *)"", 0u, ed_pub) == PUDN_RC_AUTH_FAILED);
+
+  /* Staged FFI round-trip for Ed25519 */
+  const uint8_t msg[3] = { 'p', 'u', 'd' };
+  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a(32);
+  uint8_t *sb = (uint8_t *)(uintptr_t)pudn_accel_stage_b(96);
+  memcpy(sa, msg, 3u);
+  memcpy(sb, ed_seed, 32u);
+  assert(pudn_accel_ed25519_sign(3) == PUDN_RC_OK);
+  assert(pudn_accel_output_len() == 64);
+  read_out(ed_sig, 64);
+  memcpy(sa, msg, 3u);
+  memcpy(sb, ed_pub, 32u);
+  memcpy(sb + 32, ed_sig, 64u);
+  assert(pudn_accel_ed25519_verify(3) == PUDN_RC_OK);
+  printf("  [OK] RFC 7748 X25519 & RFC 8032 Ed25519 vectors + tamper rejection\n");
+}
+
 int main(void) {
   assert(pudn_accel_abi_version() == PUDN_ACCEL_ABI_VERSION);
   verify_staging_bounds();
@@ -377,6 +446,7 @@ int main(void) {
   verify_rfc4231_hmac();
   verify_rfc8439_aead();
   verify_rfc5869_hkdf();
+  verify_curve25519_rfcs();
   verify_lz_and_entropy();
   verify_reed_solomon();
   verify_geo();

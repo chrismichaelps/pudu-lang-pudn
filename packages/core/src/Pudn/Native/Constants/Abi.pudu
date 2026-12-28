@@ -7,7 +7,7 @@ module Pudn.Native.Constants.Abi
 
 /// Expected native C11 ABI version exported by `pudn_accel_abi_version()`.
 @since("0.1.0")
-export const EXPECTED_ABI_VERSION: Int = 5
+export const EXPECTED_ABI_VERSION: Int = 6
 
 /// Relative path to the compiled C11 PUDN native accelerator library.
 @since("0.1.0")

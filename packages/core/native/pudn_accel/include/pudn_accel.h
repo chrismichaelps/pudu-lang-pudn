@@ -7,13 +7,14 @@
 #ifndef PUDN_ACCEL_H
 #define PUDN_ACCEL_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define PUDN_ACCEL_ABI_VERSION 5
+#define PUDN_ACCEL_ABI_VERSION 6
 #define PUDN_ACCEL_MAX_STAGE_BYTES (16u * 1024u * 1024u) /* 16 MiB staging cap */
 #define PUDN_ACCEL_CACHE_LINE_BYTES 64u                  /* SIMD alignment */
 #define PUDN_ACCEL_L1_TILE_BYTES (32u * 1024u)           /* L1 cache strip */
@@ -57,6 +58,18 @@ int32_t pudn_accel_hmac_sha256(int32_t key_len, int32_t msg_len);
 int32_t pudn_accel_hkdf_sha256(int32_t ikm_len, int32_t salt_len, int32_t info_len, int32_t out_len);
 int32_t pudn_accel_aead_seal(int32_t pt_len, int32_t aad_len);
 int32_t pudn_accel_aead_open(int32_t ct_len, int32_t aad_len);
+
+/* RFC 7748 X25519 and RFC 8032 Ed25519 (direct C and staged FFI) */
+int32_t pudn_accel_x25519_raw(uint8_t out_shared[32], const uint8_t scalar[32], const uint8_t point[32]);
+int32_t pudn_accel_x25519_base_raw(uint8_t out_pub[32], const uint8_t scalar[32]);
+int32_t pudn_accel_ed25519_pubkey_raw(uint8_t out_pub[32], const uint8_t seed[32]);
+int32_t pudn_accel_ed25519_sign_raw(uint8_t out_sig[64], const uint8_t *msg, size_t msg_len, const uint8_t seed[32]);
+int32_t pudn_accel_ed25519_verify_raw(const uint8_t sig[64], const uint8_t *msg, size_t msg_len, const uint8_t pub[32]);
+int32_t pudn_accel_x25519(void);
+int32_t pudn_accel_x25519_base(void);
+int32_t pudn_accel_ed25519_pubkey(void);
+int32_t pudn_accel_ed25519_sign(int32_t msg_len);
+int32_t pudn_accel_ed25519_verify(int32_t msg_len);
 
 /* XOR parity, GF(2^8) coding, and Cauchy Reed-Solomon */
 int32_t pudn_accel_xor_parity(int32_t byte_len);
