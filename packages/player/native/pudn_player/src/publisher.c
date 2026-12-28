@@ -12,6 +12,7 @@
 #include "pudn_player.h"
 
 #define PUB_PROBE_BYTES 4096u
+#define PUB_MAX_DEPTH 64u
 
 typedef struct {
   char full_path[512];
@@ -51,7 +52,10 @@ static int file_list_push(file_list *fl, const char *full_path, const char *rel_
   return PUDN_PLAYER_OK;
 }
 
-static int scan_recursive(file_list *fl, const char *base_dir, const char *rel_prefix) {
+static int scan_recursive(file_list *fl, const char *base_dir, const char *rel_prefix, uint32_t depth) {
+  if (depth >= PUB_MAX_DEPTH) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
   DIR *dir = opendir(base_dir);
   if (dir == NULL) {
     return PUDN_PLAYER_ERR_IO;
@@ -69,12 +73,16 @@ static int scan_recursive(file_list *fl, const char *base_dir, const char *rel_p
     } else {
       snprintf(rel, sizeof(rel), "%s/%s", rel_prefix, ent->d_name);
     }
+    /* Use lstat so symlinks, FIFOs, and device nodes are never followed (CWE-59/674) */
     struct stat st;
-    if (stat(full, &st) != 0) {
+    if (lstat(full, &st) != 0) {
+      continue;
+    }
+    if (S_ISLNK(st.st_mode)) {
       continue;
     }
     if (S_ISDIR(st.st_mode)) {
-      int rc = scan_recursive(fl, full, rel);
+      int rc = scan_recursive(fl, full, rel, depth + 1u);
       if (rc != PUDN_PLAYER_OK) {
         closedir(dir);
         return rc;
@@ -126,14 +134,14 @@ int32_t pudn_publish_path(
   memset(out, 0, sizeof(*out));
 
   struct stat st;
-  if (stat(input_path, &st) != 0) {
+  if (lstat(input_path, &st) != 0) {
     return PUDN_PLAYER_ERR_IO;
   }
 
   file_list fl = { NULL, 0u, 0u };
   int rc = PUDN_PLAYER_OK;
   if (S_ISDIR(st.st_mode)) {
-    rc = scan_recursive(&fl, input_path, "");
+    rc = scan_recursive(&fl, input_path, "", 0u);
     if (rc == PUDN_PLAYER_OK && fl.count > 1u) {
       qsort(fl.items, fl.count, sizeof(scanned_file), cmp_scanned_file);
     }

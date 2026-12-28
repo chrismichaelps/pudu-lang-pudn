@@ -9,10 +9,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #include "pudn_player.h"
 
 #define HTTP_REQ_BUF_BYTES 8192u
+#define HTTP_SOCKET_TIMEOUT_SEC 3
 #define HTTP_RANGE_PREFIX "Range: bytes="
 #define HTTP_RANGE_PREFIX_LOWER "range: bytes="
 #define HTTP_BLOCK_MAP_LIMIT 1024u
@@ -90,20 +92,36 @@ static void write_all(int fd, const void *buf, size_t len) {
   }
 }
 
-/* Parse RFC 9110 Range: bytes=start-end header */
+/*
+ * Parse RFC 9110 single byte-range header.
+ * Returns 0 when no Range header is present, 1 on valid single range,
+ * or -1 on malformed, multi-range (CVE-2011-3192), inverted, or out-of-bounds.
+ */
 static int parse_range_header(const char *req, uint64_t total, uint64_t *out_start, uint64_t *out_end) {
   const char *hit = strstr(req, HTTP_RANGE_PREFIX);
   if (hit == NULL) {
     hit = strstr(req, HTTP_RANGE_PREFIX_LOWER);
   }
-  if (hit == NULL || total == 0u) {
+  if (hit == NULL) {
     return 0;
   }
+  if (total == 0u) {
+    return -1;
+  }
   const char *p = hit + (sizeof(HTTP_RANGE_PREFIX) - 1u);
+  const char *eol = strstr(p, "\r\n");
+  const char *comma = strchr(p, ',');
+  /* Reject overlapping/multi-range lists (CVE-2011-3192 defense) */
+  if (comma != NULL && (eol == NULL || comma < eol)) {
+    return -1;
+  }
+  if (*p < '0' || *p > '9') {
+    return -1;
+  }
   char *dash = NULL;
   unsigned long long start = strtoull(p, &dash, 10);
   if (dash == NULL || *dash != '-' || start >= total) {
-    return 0;
+    return -1;
   }
   unsigned long long end = total - 1u;
   if (dash[1] >= '0' && dash[1] <= '9') {
@@ -113,11 +131,44 @@ static int parse_range_header(const char *req, uint64_t total, uint64_t *out_sta
     }
   }
   if (end < start) {
-    return 0;
+    return -1;
   }
   *out_start = (uint64_t)start;
   *out_end = (uint64_t)end;
   return 1;
+}
+
+static int http_path_is_safe(const char *path) {
+  if (path == NULL || path[0] != '/') {
+    return 0;
+  }
+  if (strstr(path, "..") != NULL || strchr(path, '\\') != NULL) {
+    return 0;
+  }
+  if (strstr(path, "%2e") != NULL || strstr(path, "%2E") != NULL) {
+    return 0;
+  }
+  return 1;
+}
+
+static int http_has_smuggling_headers(const char *req) {
+  int has_te = (strstr(req, "Transfer-Encoding:") != NULL || strstr(req, "transfer-encoding:") != NULL);
+  int has_cl = (strstr(req, "Content-Length:") != NULL || strstr(req, "content-length:") != NULL);
+  return has_te && has_cl;
+}
+
+static void sanitize_header_token(const char *src, char *dst, size_t cap) {
+  if (cap == 0u) {
+    return;
+  }
+  size_t w = 0u;
+  for (size_t i = 0u; src != NULL && src[i] != '\0' && w + 1u < cap; ++i) {
+    unsigned char c = (unsigned char)src[i];
+    if (c >= 0x20u && c < 0x7Fu && c != '"' && c != '\\' && c != ';') {
+      dst[w++] = (char)c;
+    }
+  }
+  dst[w] = '\0';
 }
 
 static int route_is_index(const char *p)       { return strcmp(p, PUDN_PLAYER_ROUTE_ROOT) == 0 || strcmp(p, PUDN_PLAYER_ROUTE_INDEX) == 0; }
@@ -256,10 +307,24 @@ static int32_t handle_payload(const http_request_ctx *h) {
   (void)pudn_stream_get_stats(h->ctx, &st);
   uint64_t start = 0u;
   uint64_t end = st.total_bytes > 0u ? st.total_bytes - 1u : 0u;
-  int is_range = is_stream && parse_range_header(h->req, st.total_bytes, &start, &end);
+  int range_rc = is_stream ? parse_range_header(h->req, st.total_bytes, &start, &end) : 0;
+  if (range_rc < 0) {
+    char r416[256];
+    int rlen = snprintf(
+      r416, sizeof(r416),
+      "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */%llu\r\n"
+      "Content-Length: 0\r\nConnection: close\r\n\r\n",
+      (unsigned long long)st.total_bytes
+    );
+    write_all(h->cfd, r416, (size_t)rlen);
+    return PUDN_PLAYER_OK;
+  }
+  int is_range = (range_rc == 1);
   size_t want = (size_t)(end - start + 1u);
   int is_head = strcmp(h->method, "HEAD") == 0;
 
+  char safe_fname[256];
+  sanitize_header_token(h->media->filename, safe_fname, sizeof(safe_fname));
   char hdr[512];
   int hlen = 0;
   if (is_range) {
@@ -279,7 +344,7 @@ static int32_t handle_payload(const http_request_ctx *h) {
       "Content-Disposition: attachment; filename=\"%s\"\r\n"
       "Accept-Ranges: bytes\r\nAccess-Control-Allow-Origin: *\r\n"
       "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-      h->media->mime_type, h->media->filename, want
+      h->media->mime_type, safe_fname, want
     );
   } else {
     hlen = snprintf(
@@ -486,6 +551,9 @@ int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   if (cfd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+  struct timeval tv = { HTTP_SOCKET_TIMEOUT_SEC, 0 };
+  (void)setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  (void)setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
   char req[HTTP_REQ_BUF_BYTES];
   ssize_t rlen = recv(cfd, req, sizeof(req) - 1u, 0);
@@ -497,7 +565,11 @@ int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
 
   char method[16] = {0};
   char path[256] = {0};
-  if (sscanf(req, "%15s %255s", method, path) != 2) {
+  if (sscanf(req, "%15s %255s", method, path) != 2 ||
+      !http_path_is_safe(path) ||
+      http_has_smuggling_headers(req)) {
+    const char *bad = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    write_all(cfd, bad, strlen(bad));
     close(cfd);
     return PUDN_PLAYER_OK;
   }

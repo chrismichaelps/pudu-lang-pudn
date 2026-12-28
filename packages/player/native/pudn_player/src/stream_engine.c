@@ -3,6 +3,9 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  */
 #define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -79,7 +82,7 @@ static int collect_dir_files(const char *dir_path, dir_entry_item **out_items, u
     char full[512];
     snprintf(full, sizeof(full), "%s/%s", dir_path, ent->d_name);
     struct stat st;
-    if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (lstat(full, &st) != 0 || !S_ISREG(st.st_mode)) {
       continue;
     }
     if (count >= PUDN_PLAYER_MAX_BUNDLE_FILES) {
@@ -307,7 +310,7 @@ pudn_stream_ctx *pudn_stream_open_file(
     uint64_t cursor = 0u;
     int primary_picked = 0;
     for (uint32_t i = 0; i < count; ++i) {
-      int fd = open(items[i].full, O_RDONLY);
+      int fd = open(items[i].full, O_RDONLY | O_NOFOLLOW);
       if (fd < 0) {
         free(items);
         free(prefix_buf);
