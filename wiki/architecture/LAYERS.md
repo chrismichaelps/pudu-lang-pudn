@@ -21,6 +21,15 @@ Every unit in `@root/units.toml` occupies a single numeric rank. A unit at rank 
 | 8 | Coding acceleration | `coding` (`Pudn.Coding`) |
 | 9 | Entry facade | `entry` (`Pudn`) |
 
+## Workspace Package Graph
+
+| Package | Path | Native Artifact | Depends On |
+| --- | --- | --- | --- |
+| `Pudn` | `packages/core` | `libpudn_accel` (ABI 6, `.dylib`/`.so`) | None |
+| `PudnPlayer` | `packages/player` | `libpudn_player` (ABI 4), `pudn_player`, `pudn_node` | `Pudn` |
+| `PudnWeb` | `packages/web` | Browser Service Worker + WebRTC `p2p.js` | `PudnPlayer` |
+| `PudnDesktop` | `packages/desktop` | `libpudn_webview` (ABI 1, cross-platform FFI) | `PudnPlayer`, `PudnWeb` |
+
 ## Referenced by
 
 - [[architecture/_MOC]]
