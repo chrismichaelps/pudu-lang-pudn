@@ -168,5 +168,8 @@ jobs:
       - name: Check the desktop app's page
         run: node --test packages/desktop/test/frontend/page.test.mjs
 
+      - name: Check how two browser pages prove they share a link
+        run: node --test packages/web/test/page/p2p.test.mjs
+
       - name: Run Multi-Node Chaos, Resume & Self-Healing Stress Suite
         run: bash packages/player/native/pudn_player/bench/stress_nodes.sh
