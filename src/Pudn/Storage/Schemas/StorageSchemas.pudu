@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Storage.Schemas.StorageSchemas — fluent validation schemas for replication policies */
+@since("0.1.0")
+module Pudn.Storage.Schemas.StorageSchemas
+
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Storage.Constants.StorageLimits as StorageLimits
+import Pudn.Storage.Replication.Planner {ReplicationPolicy}
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `ReplicationPolicy`. */
+@since("0.1.0")
+export fn replicationPolicySchema() -> Validator.Validator[ReplicationPolicy] {
+  Rules.schema([
+      Rules.check("desiredReplicas", |p: ReplicationPolicy| p.desiredReplicas, |v: Int| Predicates.isWithin(v, 1, StorageLimits.MAX_REPLICATION_FACTOR), StorageLimits.CODE_BAD_REPLICA_FACTOR, "desiredReplicas must be in [1, MAX_REPLICATION_FACTOR]."),
+      Rules.check("minDistinctDomains", |p: ReplicationPolicy| p.minDistinctDomains >= 1 && p.minDistinctDomains <= p.desiredReplicas, Rules.isTrue, StorageLimits.CODE_BAD_REPLICA_FACTOR, "minDistinctDomains must be in [1, desiredReplicas].")
+    ])
+}
+
+/** Enforces `replicationPolicySchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceReplicationPolicy(policy: &ReplicationPolicy) -> Fallible[ReplicationPolicy] {
+  Rules.enforce(&replicationPolicySchema(), *policy)
+}

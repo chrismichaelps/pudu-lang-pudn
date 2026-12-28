@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Storage.Replication.Planner — failure-domain-diverse replica placement and repair detection */
+@since("0.1.0")
+module Pudn.Storage.Replication.Planner
+
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Storage.Policy.CachePolicy {FailureDomainKind}
+
+/** @Pudn.Storage.Replication.Planner.ReplicaTarget — candidate peer eligible to hold a verified replica */
+@since("0.1.0")
+export type ReplicaTarget = {
+  peerId: Str,
+  tenantId: Str,
+  domain: FailureDomainKind,
+  domainId: Str,
+  region: Str,
+  availableBytes: Int
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Storage.Replication.Planner.ReplicationPolicy — durability and geographic placement requirements */
+@since("0.1.0")
+export type ReplicationPolicy = {
+  desiredReplicas: Int,
+  minDistinctDomains: Int,
+  requiredDomainKind: FailureDomainKind,
+  allowedRegions: Array[Str]
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Storage.Replication.Planner.ReplicationPlan — chosen replica peers, domain diversity, and repair deficit */
+@since("0.1.0")
+export type ReplicationPlan = {
+  selectedPeers: Array[Str],
+  distinctDomains: Int,
+  deficit: Int,
+  repairNeeded: Bool
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Selects up to `policy.desiredReplicas` peers across distinct failure domains honoring tenant and region constraints.
+ *
+ * @param policy durability and placement policy
+ * @param tenantId owning tenant identifier
+ * @param objectBytes logical size of object to replicate
+ * @param candidates available storage peers
+ * @returns `ReplicationPlan` reporting selected peers and any repair deficit
+ */
+
+@since("0.1.0")
+export fn planPlacement(
+  policy: &ReplicationPolicy,
+  tenantId: Str,
+  objectBytes: Int,
+  candidates: &Array[ReplicaTarget]
+) -> ReplicationPlan {
+  var selected: Array[Str] = []
+  var usedDomains: Array[Str] = []
+
+  // First pass: maximize distinct failure domains.
+  for c in *candidates {
+    if selected.length() >= policy.desiredReplicas { break }
+
+    if isEligible(policy, tenantId, objectBytes, &c) && !containsStr(&usedDomains, c.domainId) {
+      selected = selected.push(c.peerId)
+      usedDomains = usedDomains.push(c.domainId)
+    }
+  }
+
+  // Second pass: fill remaining desired replicas from eligible peers not yet selected.
+  for c in *candidates {
+    if selected.length() >= policy.desiredReplicas { break }
+
+    if isEligible(policy, tenantId, objectBytes, &c) && !containsStr(&selected, c.peerId) {
+      selected = selected.push(c.peerId)
+    }
+  }
+
+  let replicaDeficit = if policy.desiredReplicas > selected.length() { policy.desiredReplicas - selected.length() } else { 0 }
+  let domainShortfall = usedDomains.length() < policy.minDistinctDomains
+
+  ReplicationPlan {
+    selectedPeers: selected,
+    distinctDomains: usedDomains.length(),
+    deficit: replicaDeficit,
+    repairNeeded: replicaDeficit > 0 || domainShortfall
+  }
+}
+
+fn isEligible(policy: &ReplicationPolicy, tenantId: Str, objectBytes: Int, candidate: &ReplicaTarget) -> Bool {
+  if candidate.tenantId != tenantId { return false }
+
+  if candidate.availableBytes < objectBytes { return false }
+
+  if !policy.allowedRegions.isEmpty() && !containsStr(&policy.allowedRegions, candidate.region) { return false }
+
+  true
+}
+
+fn containsStr(items: &Array[Str], target: Str) -> Bool {
+  for s in *items {
+    if s == target { return true }
+  }
+
+  false
+}

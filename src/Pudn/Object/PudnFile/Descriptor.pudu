@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Object.PudnFile.Descriptor — canonical file.pudn encoder, decoder, disk I/O, and verification */
+@since("0.1.0")
+module Pudn.Object.PudnFile.Descriptor
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Std.Json {Decode, Encode}
+import Std.Json as Json
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Object.Constants.ObjectLimits as ObjLimits
+import Pudn.Object.Id.Identifier as Ids
+import Pudn.Object.Manifest.Document {Manifest}
+import Pudn.Object.Manifest.Document as Manifests
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+
+/** @Pudn.Object.PudnFile.Descriptor.PudnDescriptor — standard portable file.pudn envelope */
+@since("0.1.0")
+export type PudnDescriptor = {
+  formatVersion: Int,
+  protocolVersion: Int,
+  objectId: Str,
+  manifestId: Str,
+  manifest: Manifest,
+  originHints: Array[Str],
+  rendezvousHints: Array[Str],
+  createdAtMs: Int
+} derives Show, Ord, Encode, Decode
+
+/**
+ * Builds a canonical `PudnDescriptor` (`file.pudn`) from `manifest` and optional origin/rendezvous hints.
+ *
+ * @param manifest canonical object manifest
+ * @param originHints optional HTTP/gateway fallback origins
+ * @param rendezvousHints optional workspace or peer rendezvous addresses
+ * @param createdAtMs descriptor creation timestamp in milliseconds
+ * @returns validated `PudnDescriptor`
+ */
+
+@since("0.1.0")
+export fn create(
+  manifest: &Manifest,
+  originHints: Array[Str],
+  rendezvousHints: Array[Str],
+  createdAtMs: Int
+) -> Fallible[PudnDescriptor] {
+  if originHints.length() > ObjLimits.MAX_ORIGIN_HINTS || rendezvousHints.length() > ObjLimits.MAX_RENDEZVOUS_HINTS {
+    return Error.fail(Error.InvalidArgument, "descriptor hint count exceeds bounded protocol maximum")
+  }
+
+  let objId = Manifests.computeObjectId(manifest)?
+  let manId = Manifests.computeManifestId(manifest)?
+
+  Ok(PudnDescriptor {
+      formatVersion: Limits.PUDN_FILE_FORMAT_VERSION,
+      protocolVersion: Limits.PROTOCOL_VERSION,
+      objectId: Ids.format(&objId),
+      manifestId: Ids.format(&manId),
+      manifest: *manifest,
+      originHints: originHints,
+      rendezvousHints: rendezvousHints,
+      createdAtMs: createdAtMs
+    })
+}
+
+/**
+ * Serializes `descriptor` into canonical UTF-8 `.pudn` descriptor text, enforcing `MAX_MANIFEST_BYTES`.
+ *
+ * @param descriptor `.pudn` descriptor
+ * @returns canonical JSON text
+ */
+
+@since("0.1.0")
+export fn encodeText(descriptor: &PudnDescriptor) -> Fallible[Str] {
+  let encoded = Json.encode(&descriptor.encode())
+
+  if Bytes.length(&Bytes.fromText(encoded)) > Limits.MAX_MANIFEST_BYTES {
+    return Error.fail(Error.ResourceExhausted, "encoded .pudn descriptor exceeds MAX_MANIFEST_BYTES")
+  }
+
+  Ok(encoded)
+}
+
+/**
+ * Parses a `.pudn` descriptor from `text`, rejecting oversized payloads and tampered IDs.
+ *
+ * @param text raw `.pudn` file content
+ * @returns decoded `PudnDescriptor`
+ */
+
+@since("0.1.0")
+export fn decodeText(text: Str) -> Fallible[PudnDescriptor] {
+  if Bytes.length(&Bytes.fromText(text)) > Limits.MAX_MANIFEST_BYTES {
+    return Error.fail(Error.ResourceExhausted, "incoming .pudn descriptor exceeds MAX_MANIFEST_BYTES")
+  }
+
+  let Ok(rawJson) = Json.decode(text) else {
+    return Error.fail(Error.ProtocolViolation, "malformed .pudn descriptor JSON")
+  }
+  let decoded: Result[PudnDescriptor, Json.DecodeError] = PudnDescriptor.decode(&rawJson)
+  let Ok(parsed) = decoded else {
+    return Error.fail(Error.ProtocolViolation, "malformed .pudn descriptor schema")
+  }
+
+  if parsed.formatVersion != Limits.PUDN_FILE_FORMAT_VERSION || parsed.protocolVersion != Limits.PROTOCOL_VERSION {
+    return Error.fail(Error.ProtocolViolation, "unsupported .pudn format or protocol version")
+  }
+
+  verifyDescriptorIds(&parsed)?
+  Ok(parsed)
+}
+
+/**
+ * Verifies descriptor ID commitments, Merkle root, expiration, and publisher Ed25519 signature against `root`.
+ *
+ * @param descriptor decoded `.pudn` descriptor
+ * @param root active publisher trust root
+ * @param nowMs current timestamp in milliseconds
+ * @returns `Ok(true)` when authentic and intact
+ */
+
+@since("0.1.0")
+export fn verifyDescriptor(descriptor: &PudnDescriptor, root: &TrustRoot, nowMs: Int) -> Fallible[Bool] {
+  verifyDescriptorIds(descriptor)?
+  Manifests.verify(&descriptor.manifest, root, nowMs)
+}
+
+/**
+ * Writes `descriptor` to `path`, strictly enforcing the `.pudn` extension.
+ *
+ * @param path target filesystem path ending in `.pudn`
+ * @param descriptor descriptor to persist
+ * @returns `Ok(())` on success
+ */
+
+@since("0.1.0")
+export fn writeFile(path: Str, descriptor: &PudnDescriptor) -> Fallible[()] {
+  if !Predicates.hasPudnExtension(path) {
+    return Error.fail(Error.InvalidArgument, "PUDN descriptor path must end with " + Limits.PUDN_FILE_EXTENSION)
+  }
+
+  let text = encodeText(descriptor)?
+  let Ok(_) = Io.write(path, text) else {
+    return Error.fail(Error.StorageFailure, "failed writing .pudn descriptor to " + path)
+  }
+
+  Ok(())
+}
+
+/**
+ * Reads and cryptographically verifies a `.pudn` descriptor from `path`.
+ *
+ * @param path source filesystem path ending in `.pudn`
+ * @param root active publisher trust root
+ * @param nowMs current timestamp in milliseconds
+ * @returns verified `PudnDescriptor`
+ */
+
+@since("0.1.0")
+export fn readFile(path: Str, root: &TrustRoot, nowMs: Int) -> Fallible[PudnDescriptor] {
+  if !Predicates.hasPudnExtension(path) {
+    return Error.fail(Error.InvalidArgument, "PUDN descriptor path must end with " + Limits.PUDN_FILE_EXTENSION)
+  }
+
+  let Ok(text) = Io.read(path) else {
+    return Error.fail(Error.StorageFailure, "failed reading .pudn descriptor from " + path)
+  }
+  let descriptor = decodeText(text)?
+
+  let _ = verifyDescriptor(&descriptor, root, nowMs)?
+  Ok(descriptor)
+}
+
+fn verifyDescriptorIds(descriptor: &PudnDescriptor) -> Fallible[()] {
+  let objId = Manifests.computeObjectId(&descriptor.manifest)?
+  let manId = Manifests.computeManifestId(&descriptor.manifest)?
+
+  if Ids.format(&objId) != descriptor.objectId {
+    return Error.fail(Error.IntegrityFailure, ".pudn objectId does not match manifest commitment")
+  }
+
+  if Ids.format(&manId) != descriptor.manifestId {
+    return Error.fail(Error.IntegrityFailure, ".pudn manifestId does not match canonical manifest")
+  }
+
+  Ok(())
+}

@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Block.Verify.Verifier — cryptographic block digest and Merkle inclusion verification */
+@since("0.1.0")
+module Pudn.Block.Verify.Verifier
+
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Block.Merkle.Tree {MerkleProof}
+import Pudn.Block.Merkle.Tree as Tree
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+
+/**
+ * Verifies that `payload` matches `expectedDigestHex` under domain-separated block hashing.
+ *
+ * @param expectedDigestHex expected 64-character lowercase hex digest
+ * @param payload received block bytes
+ * @returns `Ok(true)` on match, else `Err(IntegrityFailure)`
+ */
+
+@since("0.1.0")
+export fn verifyBlock(expectedDigestHex: Str, payload: &Bytes) -> Fallible[Bool] {
+  let actual = Chunker.digestBlock(payload)
+
+  if actual != expectedDigestHex {
+    return Error.fail(Error.IntegrityFailure, "block digest mismatch: expected " + expectedDigestHex + ", got " + actual)
+  }
+
+  Ok(true)
+}
+
+/**
+ * Verifies BOTH block digest integrity AND Merkle inclusion proof against `rootHex`.
+ *
+ * @param rootHex expected object Merkle root
+ * @param expectedDigestHex expected block digest
+ * @param payload received block bytes
+ * @param proof Merkle inclusion proof
+ * @returns `Ok(true)` only when both checks hold, else `Err(IntegrityFailure)`
+ */
+
+@since("0.1.0")
+export fn verifyBlockWithProof(rootHex: Str, expectedDigestHex: Str, payload: &Bytes, proof: &MerkleProof) -> Fallible[Bool] {
+  verifyBlock(expectedDigestHex, payload)?
+
+  if !Tree.verifyProof(rootHex, expectedDigestHex, proof) {
+    return Error.fail(Error.IntegrityFailure, "Merkle inclusion proof failed for leaf " + proof.leafIndex.toText())
+  }
+
+  Ok(true)
+}

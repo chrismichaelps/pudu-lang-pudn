@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Storage.Cache.TenantCache — bounded tenant-scoped block cache with LRU/LFU/TTL/CostAware/Pinned eviction */
+@since("0.1.0")
+module Pudn.Storage.Cache.TenantCache
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible, Threaded}
+import Pudn.Core.Functions.Callback {Pairwise}
+import Pudn.Storage.Policy.CachePolicy as CachePolicies
+import Pudn.Storage.Policy.CachePolicy {EvictionKind}
+import Pudn.Storage.Store.BlockStore {BlockStore}
+import Pudn.Storage.Store.BlockStore as Stores
+
+/** @Pudn.Storage.Cache.TenantCache.CacheEntryMeta — eviction accounting metadata for one cached block */
+@since("0.1.0")
+export type CacheEntryMeta = {
+  key: Str,
+  tenantId: Str,
+  digestHex: Str,
+  byteLength: Int,
+  lastAccessMs: Int,
+  accessCount: Int,
+  expiresAtMs: Option[Int],
+  pinned: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Storage.Cache.TenantCache.TenantCache — bounded verifying cache isolating entries per tenant */
+@since("0.1.0")
+export type TenantCache = {
+  maxBytes: Int,
+  eviction: EvictionKind,
+  store: BlockStore,
+  meta: Map[Str, CacheEntryMeta],
+  keys: Array[Str]
+}
+
+/**
+ * Creates a bounded `TenantCache` with `maxBytes` capacity and `eviction` replacement strategy.
+ *
+ * @param maxBytes maximum byte budget
+ * @param eviction replacement policy kind
+ * @returns fresh `TenantCache` or `InvalidArgument`
+ */
+
+@since("0.1.0")
+export fn create(maxBytes: Int, eviction: EvictionKind) -> Fallible[TenantCache] {
+  if maxBytes <= 0 {
+    return Error.fail(Error.InvalidArgument, "cache maxBytes must be positive")
+  }
+
+  Ok(TenantCache{maxBytes: maxBytes, eviction: eviction, store: Stores.create(), meta: mapOf([]), keys: []})
+}
+
+/**
+ * Returns total verified bytes currently retained in `cache`.
+ *
+ * @param cache tenant cache
+ * @returns used byte count
+ */
+
+@since("0.1.0")
+export fn usedBytes(cache: &TenantCache) -> Int { cache.store.totalBytes }
+
+/**
+ * Inserts a verified block into `cache`, evicting unpinned victims under `cache.eviction` when capacity is tight.
+ *
+ * @param cache current cache
+ * @param tenantId owning tenant identifier
+ * @param expectedDigestHex expected block digest
+ * @param payload block bytes
+ * @param nowMs current timestamp in milliseconds
+ * @param ttlMs optional time-to-live in milliseconds
+ * @param pinned whether entry is protected from eviction
+ * @returns updated `TenantCache` or `ResourceExhausted` / `IntegrityFailure`
+ */
+
+@since("0.1.0")
+export fn put(
+  cache: &TenantCache,
+  tenantId: Str,
+  expectedDigestHex: Str,
+  payload: &Bytes,
+  nowMs: Int,
+  ttlMs: Option[Int],
+  pinned: Bool
+) -> Fallible[TenantCache] {
+  let size = Bytes.length(payload)
+
+  if size > cache.maxBytes {
+    return Error.fail(Error.ResourceExhausted, "block size exceeds cache maxBytes budget")
+  }
+
+  let key = Stores.partitionKey(tenantId, expectedDigestHex)
+  var working = *cache
+
+  if !Stores.hasBlock(&working.store, tenantId, expectedDigestHex) {
+    working = makeRoom(&working, size, nowMs)?
+  }
+
+  let nextStore = Stores.putVerified(&working.store, tenantId, expectedDigestHex, payload)?
+  let expiry = match ttlMs {
+    case Some(d) => Some(nowMs + d)
+    case None => None
+  }
+  let entry = CacheEntryMeta {
+    key: key,
+    tenantId: tenantId,
+    digestHex: expectedDigestHex,
+    byteLength: size,
+    lastAccessMs: nowMs,
+    accessCount: 1,
+    expiresAtMs: expiry,
+    pinned: pinned
+  }
+  let nextKeys = if hasMeta(&working.meta, key) { working.keys } else { working.keys.push(key) }
+
+  Ok(TenantCache{..working, store: nextStore, meta: working.meta.insert(key, entry), keys: nextKeys})
+}
+
+/**
+ * Reads a verified block from `cache`, enforcing tenant isolation and TTL expiry while updating access statistics.
+ *
+ * @param cache current cache
+ * @param tenantId active tenant identifier
+ * @param digestHex requested block digest
+ * @param nowMs current timestamp in milliseconds
+ * @returns `(updatedCache, verifiedBytes)` or `Err(NotFound)`
+ */
+
+@since("0.1.0")
+export fn get(cache: &TenantCache, tenantId: Str, digestHex: Str, nowMs: Int) -> Threaded[TenantCache, Bytes] {
+  let key = Stores.partitionKey(tenantId, digestHex)
+  let Some(entry) = cache.meta.get(key) else {
+    return Error.fail(Error.NotFound, "block not in tenant cache")
+  }
+
+  if isExpired(&entry, nowMs) {
+    return Error.fail(Error.NotFound, "cached block has expired")
+  }
+
+  let bytes = Stores.getVerified(&cache.store, tenantId, digestHex)?
+  let updated = CacheEntryMeta{..entry, lastAccessMs: nowMs, accessCount: entry.accessCount + 1}
+
+  Ok((TenantCache{..*cache, meta: cache.meta.insert(key, updated)}, bytes))
+}
+
+/**
+ * Pins `(tenantId, digestHex)` in `cache` so it is never evicted until unpinned.
+ *
+ * @param cache current cache
+ * @param tenantId owning tenant identifier
+ * @param digestHex block digest
+ * @returns updated `TenantCache`
+ */
+
+@since("0.1.0")
+export fn pin(cache: &TenantCache, tenantId: Str, digestHex: Str) -> Fallible[TenantCache] {
+  setPin(cache, tenantId, digestHex, true)
+}
+
+/**
+ * Unpins `(tenantId, digestHex)` so normal eviction policies may reclaim it.
+ *
+ * @param cache current cache
+ * @param tenantId owning tenant identifier
+ * @param digestHex block digest
+ * @returns updated `TenantCache`
+ */
+
+@since("0.1.0")
+export fn unpin(cache: &TenantCache, tenantId: Str, digestHex: Str) -> Fallible[TenantCache] {
+  setPin(cache, tenantId, digestHex, false)
+}
+
+fn setPin(cache: &TenantCache, tenantId: Str, digestHex: Str, pinned: Bool) -> Fallible[TenantCache] {
+  let key = Stores.partitionKey(tenantId, digestHex)
+  let Some(entry) = cache.meta.get(key) else {
+    return Error.fail(Error.NotFound, "cannot update pin state of missing block")
+  }
+
+  Ok(TenantCache{..*cache, meta: cache.meta.insert(key, CacheEntryMeta{..entry, pinned: pinned})})
+}
+
+fn makeRoom(cache: &TenantCache, neededBytes: Int, nowMs: Int) -> Fallible[TenantCache] {
+  var working = *cache
+  let spec = CachePolicies.evictionSpec(working.eviction)
+
+  while usedBytes(&working) + neededBytes > working.maxBytes {
+    if !spec.evictsUnpinned {
+      return Error.fail(Error.ResourceExhausted, "pinned cache policy refuses automatic eviction")
+    }
+
+    let Some(victim) = pickVictim(&working, nowMs) else {
+      return Error.fail(Error.ResourceExhausted, "cache full with pinned blocks; cannot evict")
+    }
+
+    working = evictEntry(&working, &victim)
+  }
+
+  Ok(working)
+}
+
+fn pickVictim(cache: &TenantCache, nowMs: Int) -> Option[CacheEntryMeta] {
+  var best: Option[CacheEntryMeta] = None
+
+  for k in cache.keys {
+    let Some(entry) = cache.meta.get(k) else { continue }
+
+    if entry.pinned || !Stores.hasBlock(&cache.store, entry.tenantId, entry.digestHex) { continue }
+
+    if isExpired(&entry, nowMs) { return Some(entry) }
+
+    best = match best {
+      case None => Some(entry)
+      case Some(curr) => if shouldEvictBefore(cache.eviction, &entry, &curr) { Some(entry) } else { Some(curr) }
+    }
+  }
+
+  best
+}
+
+const EVICTION_COMPARATORS: Map[EvictionKind, Pairwise[CacheEntryMeta, Bool]] = mapOf([
+    (CachePolicies.Lru, |candidate: &CacheEntryMeta, current: &CacheEntryMeta| candidate.lastAccessMs < current.lastAccessMs),
+    (CachePolicies.Lfu, |candidate: &CacheEntryMeta, current: &CacheEntryMeta| candidate.accessCount < current.accessCount),
+    (CachePolicies.Ttl, |candidate: &CacheEntryMeta, current: &CacheEntryMeta| expiryOrMax(candidate.expiresAtMs) < expiryOrMax(current.expiresAtMs)),
+    (CachePolicies.CostAware, |candidate: &CacheEntryMeta, current: &CacheEntryMeta| (candidate.byteLength / (candidate.accessCount + 1)) > (current.byteLength / (current.accessCount + 1))),
+    (CachePolicies.Pinned, |_candidate: &CacheEntryMeta, _current: &CacheEntryMeta| false)
+  ])
+
+fn shouldEvictBefore(kind: EvictionKind, candidate: &CacheEntryMeta, current: &CacheEntryMeta) -> Bool {
+  match EVICTION_COMPARATORS.get(kind) {
+    case Some(cmp) => cmp(candidate, current)
+    case None => false
+  }
+}
+
+fn expiryOrMax(exp: Option[Int]) -> Int { Option.unwrapOr(exp, 9223372036854775807) }
+
+fn isExpired(entry: &CacheEntryMeta, nowMs: Int) -> Bool {
+  match entry.expiresAtMs {
+    case Some(ts) => nowMs >= ts
+    case None => false
+  }
+}
+
+fn evictEntry(cache: &TenantCache, victim: &CacheEntryMeta) -> TenantCache {
+  let nextStore = Stores.removeBlock(&cache.store, victim.tenantId, victim.digestHex)
+  let nextKeys = cache.keys.filter(|k: Str| k != victim.key)
+
+  TenantCache{..*cache, store: nextStore, keys: nextKeys}
+}
+
+fn hasMeta(meta: &Map[Str, CacheEntryMeta], target: Str) -> Bool {
+  match meta.get(target) {
+    case Some(_) => true
+    case None => false
+  }
+}

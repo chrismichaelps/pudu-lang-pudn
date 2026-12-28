@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Block.Merkle.Tree — domain-separated Merkle roots and inclusion proofs with odd-node promotion */
+@since("0.1.0")
+module Pudn.Block.Merkle.Tree
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Constants.BlockLimits as BlockLimits
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+
+/** @Pudn.Block.Merkle.Tree.ProofSide — whether a proof sibling sits to the left or right of the running hash */
+@since("0.1.0")
+export type ProofSide =
+  | Left
+  | Right
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Block.Merkle.Tree.ProofStep — one sibling commitment along a Merkle inclusion path */
+@since("0.1.0")
+export type ProofStep = { side: ProofSide, siblingHex: Str } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Block.Merkle.Tree.MerkleProof — verifiable inclusion path from one leaf to the object Merkle root */
+@since("0.1.0")
+export type MerkleProof = { leafIndex: Int, leafCount: Int, steps: Array[ProofStep] } derives Show, Ord, Encode, Decode
+
+/**
+ * Returns the deterministic domain-separated Merkle root sentinel for an empty 0-block object.
+ *
+ * @returns 64-character lowercase hex digest
+ */
+
+@since("0.1.0")
+export fn emptyRoot() -> Str {
+  let msg = Bytes.fromText(Limits.DOMAIN_MERKLE_EMPTY)
+
+  Bytes.encodeHex(&Accel.sha256Bytes(&msg))
+}
+
+/**
+ * Computes the domain-separated Merkle leaf hash `SHA256(0x00 || DOMAIN_MERKLE_LEAF || "|" || blockDigestHex)`.
+ *
+ * @param blockDigestHex 64-character block digest
+ * @returns 64-character lowercase hex leaf commitment
+ */
+
+@since("0.1.0")
+export fn hashLeaf(blockDigestHex: Str) -> Str {
+  let tag = Bytes.fromArray(&[BlockLimits.MERKLE_LEAF_PREFIX])
+  let body = Bytes.fromText(Limits.DOMAIN_MERKLE_LEAF + "|" + blockDigestHex)
+  let framed = Bytes.concat(&tag, &body)
+
+  Bytes.encodeHex(&Accel.sha256Bytes(&framed))
+}
+
+/**
+ * Computes the domain-separated internal node hash `SHA256(0x01 || DOMAIN_MERKLE_NODE || "|" || left || "|" || right)`.
+ *
+ * @param leftHex left child hash
+ * @param rightHex right child hash
+ * @returns 64-character lowercase hex internal commitment
+ */
+
+@since("0.1.0")
+export fn hashNode(leftHex: Str, rightHex: Str) -> Str {
+  let tag = Bytes.fromArray(&[BlockLimits.MERKLE_NODE_PREFIX])
+  let body = Bytes.fromText(Limits.DOMAIN_MERKLE_NODE + "|" + leftHex + "|" + rightHex)
+  let framed = Bytes.concat(&tag, &body)
+
+  Bytes.encodeHex(&Accel.sha256Bytes(&framed))
+}
+
+/**
+ * Builds the canonical Merkle root over `blockDigests` using odd-node promotion (never duplicating odd leaves).
+ *
+ * @param blockDigests ordered block digests
+ * @returns 64-character lowercase hex Merkle root
+ */
+
+@since("0.1.0")
+export fn buildRoot(blockDigests: &Array[Str]) -> Str {
+  if blockDigests.isEmpty() { return emptyRoot() }
+
+  if let Ok(fastRoot) = Accel.merkleRootBatch(blockDigests) { return fastRoot }
+
+  var level: Array[Str] = []
+
+  for d in *blockDigests { level = level.push(hashLeaf(d)) }
+
+  while level.length() > 1 { level = nextLevel(&level) }
+
+  level[0]
+}
+
+/**
+ * Generates a canonical Merkle inclusion proof for `leafIndex` in `blockDigests`.
+ *
+ * @param blockDigests ordered block digests
+ * @param leafIndex zero-based block index
+ * @returns `MerkleProof` or `OutOfBounds`
+ */
+
+@since("0.1.0")
+export fn generateProof(blockDigests: &Array[Str], leafIndex: Int) -> Fallible[MerkleProof] {
+  let count = blockDigests.length()
+
+  if leafIndex < 0 || leafIndex >= count {
+    return Error.fail(Error.OutOfBounds, "leafIndex " + leafIndex.toText() + " out of range for " + count.toText() + " blocks")
+  }
+
+  var level: Array[Str] = []
+
+  for d in *blockDigests { level = level.push(hashLeaf(d)) }
+
+  var steps: Array[ProofStep] = []
+  var idx = leafIndex
+
+  while level.length() > 1 {
+    let isLeft = (idx % 2) == 0
+
+    if isLeft {
+      if idx + 1 < level.length() {
+        steps = steps.push(ProofStep{side: Right, siblingHex: level[idx + 1]})
+      }
+    } else {
+      steps = steps.push(ProofStep{side: Left, siblingHex: level[idx - 1]})
+    }
+
+    level = nextLevel(&level)
+    idx = idx / 2
+  }
+
+  Ok(MerkleProof{leafIndex: leafIndex, leafCount: count, steps: steps})
+}
+
+/**
+ * Verifies that `blockDigestHex` is included in `rootHex` under `proof`.
+ *
+ * @param rootHex expected Merkle root
+ * @param blockDigestHex candidate block digest
+ * @param proof inclusion proof steps
+ * @returns `true` only if the recomputed root equals `rootHex`
+ */
+
+const MAX_PROOF_STEPS: Int = 64
+
+@since("0.1.0")
+export fn verifyProof(rootHex: Str, blockDigestHex: Str, proof: &MerkleProof) -> Bool {
+  if proof.leafCount <= 0 || proof.leafIndex < 0 || proof.leafIndex >= proof.leafCount || proof.steps.length() > MAX_PROOF_STEPS {
+    return false
+  }
+
+  var current = hashLeaf(blockDigestHex)
+
+  for step in proof.steps {
+    current = match step.side {
+      case Left => hashNode(step.siblingHex, current)
+      case Right => hashNode(current, step.siblingHex)
+    }
+  }
+
+  current == rootHex
+}
+
+fn nextLevel(level: &Array[Str]) -> Array[Str] {
+  let n = level.length()
+  var parent: Array[Str] = []
+  var i = 0
+
+  while i < n {
+    if i + 1 < n {
+      parent = parent.push(hashNode(level[i], level[i + 1]))
+    } else {
+      parent = parent.push(level[i])
+    }
+
+    i = i + 2
+  }
+
+  parent
+}

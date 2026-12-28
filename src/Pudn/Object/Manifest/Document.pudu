@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Object.Manifest.Document — 6 object categories, canonical serialization, and Ed25519 manifest signing */
+@since("0.1.0")
+module Pudn.Object.Manifest.Document
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Chunking.Chunker {BlockSlice, ChunkingKind}
+import Pudn.Block.Chunking.Chunker as Chunker
+import Pudn.Block.Merkle.Tree as Tree
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Types.Profile {DataClassification, HashAlgorithm}
+import Pudn.Core.Types.Profile as Profiles
+import Pudn.Object.Id.Identifier as Ids
+import Pudn.Object.Id.Identifier {TypedId}
+import Pudn.Security.Crypto.Signer as Signer
+import Pudn.Security.Identity.KeyIdentity as Identities
+import Pudn.Security.Identity.KeyIdentity {TrustRoot}
+
+/** @Pudn.Object.Manifest.Document.ObjectCategory — the six logical PUDN object categories */
+@since("0.1.0")
+export type ObjectCategory =
+  | Immutable
+  | Structured
+  | Progressive
+  | Revisioned
+  | Feed
+  | LiveMutable
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.Manifest.Document.CategorySpec — semantic capabilities of an object category */
+@since("0.1.0")
+export type CategorySpec = {
+  name: Str,
+  isMutable: Bool,
+  supportsPartialReads: Bool,
+  supportsChildren: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.Manifest.Document.BlockEntry — manifest commitment to one ordered block */
+@since("0.1.0")
+export type BlockEntry = { index: Int, offset: Int, length: Int, digestHex: Str } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.Manifest.Document.SeekPoint — progressive random-access index entry */
+@since("0.1.0")
+export type SeekPoint = { label: Str, byteOffset: Int, blockIndex: Int } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.Manifest.Document.StructuredEntry — named child reference inside a structured object */
+@since("0.1.0")
+export type StructuredEntry = { path: Str, childObjectId: Str, byteSize: Int } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.Manifest.Document.Manifest — canonical verified object metadata and integrity commitment */
+@since("0.1.0")
+export type Manifest = {
+  protocolVersion: Int,
+  category: ObjectCategory,
+  name: Str,
+  tenantId: Str,
+  classification: DataClassification,
+  hashAlgorithm: HashAlgorithm,
+  chunking: ChunkingKind,
+  totalSize: Int,
+  merkleRoot: Str,
+  blocks: Array[BlockEntry],
+  seekMap: Array[SeekPoint],
+  children: Array[StructuredEntry],
+  version: Int,
+  parentRevisionId: Option[Str],
+  createdAtMs: Int,
+  expiresAtMs: Option[Int],
+  publisherKeyHex: Option[Str],
+  signatureHex: Option[Str]
+} derives Show, Ord, Encode, Decode
+
+const CATEGORIES: Map[ObjectCategory, CategorySpec] = mapOf([
+    (Immutable, CategorySpec{name: "immutable", isMutable: false, supportsPartialReads: true, supportsChildren: false}),
+    (Structured, CategorySpec{name: "structured", isMutable: false, supportsPartialReads: true, supportsChildren: true}),
+    (Progressive, CategorySpec{name: "progressive", isMutable: false, supportsPartialReads: true, supportsChildren: false}),
+    (Revisioned, CategorySpec{name: "revisioned", isMutable: true, supportsPartialReads: true, supportsChildren: false}),
+    (Feed, CategorySpec{name: "feed", isMutable: true, supportsPartialReads: true, supportsChildren: false}),
+    (LiveMutable, CategorySpec{name: "live-mutable", isMutable: true, supportsPartialReads: true, supportsChildren: true})
+  ])
+
+const DEFAULT_CATEGORY: CategorySpec = CategorySpec{name: "immutable", isMutable: false, supportsPartialReads: true, supportsChildren: false}
+
+/**
+ * Resolves the factory specification for `category`.
+ *
+ * @param category object category kind
+ * @returns `CategorySpec`
+ */
+
+@since("0.1.0")
+export fn categorySpec(category: ObjectCategory) -> CategorySpec { Option.unwrapOr(CATEGORIES.get(category), DEFAULT_CATEGORY) }
+
+/**
+ * Constructs an unsigned canonical `Manifest` from partitioned `BlockSlice` items.
+ *
+ * @param category logical object category
+ * @param name human-readable object name
+ * @param tenantId owning tenant identifier
+ * @param classification data sensitivity tier
+ * @param chunking chunking strategy used
+ * @param slices ordered block slices
+ * @param seekMap optional progressive seek points
+ * @param children optional structured child entries
+ * @param version monotonic revision version
+ * @param parentRevisionId optional predecessor revision ID
+ * @param createdAtMs creation timestamp in milliseconds
+ * @param expiresAtMs optional expiry timestamp in milliseconds
+ * @returns canonical unsigned `Manifest`
+ */
+
+@since("0.1.0")
+export fn buildFromSlices(
+  category: ObjectCategory,
+  name: Str,
+  tenantId: Str,
+  classification: DataClassification,
+  chunking: ChunkingKind,
+  slices: &Array[BlockSlice],
+  seekMap: Array[SeekPoint],
+  children: Array[StructuredEntry],
+  version: Int,
+  parentRevisionId: Option[Str],
+  createdAtMs: Int,
+  expiresAtMs: Option[Int]
+) -> Fallible[Manifest] {
+  var entries: Array[BlockEntry] = []
+  var digests: Array[Str] = []
+  var totalSize = 0
+
+  for s in *slices {
+    entries = entries.push(BlockEntry{index: s.index, offset: s.offset, length: s.length, digestHex: s.digestHex})
+    digests = digests.push(s.digestHex)
+    totalSize = totalSize + s.length
+  }
+
+  let rootHex = Tree.buildRoot(&digests)
+
+  Ok(Manifest {
+      protocolVersion: Limits.PROTOCOL_VERSION,
+      category: category,
+      name: name,
+      tenantId: tenantId,
+      classification: classification,
+      hashAlgorithm: Profiles.Sha256,
+      chunking: chunking,
+      totalSize: totalSize,
+      merkleRoot: rootHex,
+      blocks: entries,
+      seekMap: seekMap,
+      children: children,
+      version: version,
+      parentRevisionId: parentRevisionId,
+      createdAtMs: createdAtMs,
+      expiresAtMs: expiresAtMs,
+      publisherKeyHex: None,
+      signatureHex: None
+    })
+}
+
+/**
+ * Produces deterministic canonical bytes over all security-critical fields of `manifest`
+ * (excluding `signatureHex` so signing and verification hash the exact same byte sequence).
+ *
+ * @param manifest object manifest
+ * @returns deterministic canonical bytes
+ */
+
+@since("0.1.0")
+export fn canonicalBytes(manifest: &Manifest) -> Bytes {
+  let catName = categorySpec(manifest.category).name
+  let clsName = Profiles.classificationSpec(manifest.classification).name
+  let algoName = Profiles.hashSpec(manifest.hashAlgorithm).id
+  let chunkName = Chunker.strategySpec(manifest.chunking).name
+  let parentStr = Option.unwrapOr(manifest.parentRevisionId, "")
+  let expStr = match manifest.expiresAtMs {
+    case Some(ts) => ts.toText()
+    case None => ""
+  }
+  let pubStr = Option.unwrapOr(manifest.publisherKeyHex, "")
+  var blockList = ""
+
+  for b in manifest.blocks {
+    blockList = blockList + b.index.toText() + ":" + b.offset.toText() + ":" + b.length.toText() + ":" + b.digestHex + ";"
+  }
+
+  var childList = ""
+
+  for c in manifest.children {
+    childList = childList + c.path + "=" + c.childObjectId + ":" + c.byteSize.toText() + ";"
+  }
+
+  let text =
+  "v=" + manifest.protocolVersion.toText()
+    + "|cat=" + catName
+    + "|name=" + manifest.name
+    + "|tenant=" + manifest.tenantId
+    + "|cls=" + clsName
+    + "|algo=" + algoName
+    + "|chunk=" + chunkName
+    + "|size=" + manifest.totalSize.toText()
+    + "|root=" + manifest.merkleRoot
+    + "|ver=" + manifest.version.toText()
+    + "|parent=" + parentStr
+    + "|created=" + manifest.createdAtMs.toText()
+    + "|expires=" + expStr
+    + "|pub=" + pubStr
+    + "|blocks=" + blockList
+    + "|children=" + childList
+
+  Bytes.fromText(text)
+}
+
+/**
+ * Derives the domain-separated `ObjectId` for `manifest`.
+ *
+ * @param manifest object manifest
+ * @returns `TypedId` of kind `ObjectId`
+ */
+
+@since("0.1.0")
+export fn computeObjectId(manifest: &Manifest) -> Fallible[TypedId] {
+  let body = Bytes.fromText(manifest.merkleRoot + "|" + manifest.totalSize.toText() + "|" + categorySpec(manifest.category).name)
+
+  Ids.derive(Ids.ObjectId, manifest.hashAlgorithm, &body)
+}
+
+/**
+ * Derives the domain-separated `ManifestId` over `canonicalBytes(manifest)`.
+ *
+ * @param manifest object manifest
+ * @returns `TypedId` of kind `ManifestId`
+ */
+
+@since("0.1.0")
+export fn computeManifestId(manifest: &Manifest) -> Fallible[TypedId] {
+  let raw = canonicalBytes(manifest)
+
+  Ids.derive(Ids.ManifestId, manifest.hashAlgorithm, &raw)
+}
+
+/**
+ * Binds `publisherKeyHex` into `manifest` and signs its canonical bytes with Ed25519 `seedHex`.
+ *
+ * @param seedHex 32-byte publisher Ed25519 seed in hex
+ * @param publisherKeyHex 32-byte publisher Ed25519 public key in hex
+ * @param manifest manifest to sign
+ * @returns signed `Manifest`
+ */
+
+@since("0.1.0")
+export fn sign(seedHex: Str, publisherKeyHex: Str, manifest: &Manifest) -> Fallible[Manifest] {
+  let withKey = Manifest{..*manifest, publisherKeyHex: Some(publisherKeyHex), signatureHex: None}
+  let payload = canonicalBytes(&withKey)
+  let sig = Signer.signDomain(seedHex, Limits.DOMAIN_SIGNATURE, &payload)?
+
+  Ok(Manifest{..withKey, signatureHex: Some(sig)})
+}
+
+/**
+ * Verifies manifest structural integrity, recomputed Merkle root, expiration, publisher trust, and Ed25519 signature.
+ *
+ * @param manifest manifest to verify
+ * @param root active publisher trust root
+ * @param nowMs current timestamp in milliseconds
+ * @returns `Ok(true)` if all integrity and authenticity checks pass
+ */
+
+@since("0.1.0")
+export fn verify(manifest: &Manifest, root: &TrustRoot, nowMs: Int) -> Fallible[Bool] {
+  if manifest.protocolVersion != Limits.PROTOCOL_VERSION {
+    return Error.fail(Error.ProtocolViolation, "unsupported manifest protocol version")
+  }
+
+  verifyBlockIntegrity(manifest)?
+  verifyExpiration(manifest, nowMs)?
+  verifySignature(manifest, root)
+}
+
+fn verifyBlockIntegrity(manifest: &Manifest) -> Fallible[()] {
+  var digests: Array[Str] = []
+  var sumBytes = 0
+  var expectedIdx = 0
+
+  for b in manifest.blocks {
+    if b.index != expectedIdx || b.offset != sumBytes || b.length <= 0 || b.length > Limits.MAX_BLOCK_BYTES {
+      return Error.fail(Error.ProtocolViolation, "manifest block layout contains invalid index, offset, or length")
+    }
+
+    digests = digests.push(b.digestHex)
+    sumBytes = sumBytes + b.length
+    expectedIdx = expectedIdx + 1
+  }
+
+  if sumBytes != manifest.totalSize {
+    return Error.fail(Error.IntegrityFailure, "manifest totalSize disagrees with block length sum")
+  }
+
+  let recomputedRoot = Tree.buildRoot(&digests)
+
+  if recomputedRoot != manifest.merkleRoot {
+    return Error.fail(Error.IntegrityFailure, "manifest Merkle root mismatch")
+  }
+
+  Ok(())
+}
+
+fn verifyExpiration(manifest: &Manifest, nowMs: Int) -> Fallible[()] {
+  let Some(exp) = manifest.expiresAtMs else { return Ok(()) }
+
+  if nowMs >= exp {
+    return Error.fail(Error.Expired, "manifest has expired")
+  }
+
+  Ok(())
+}
+
+fn verifySignature(manifest: &Manifest, root: &TrustRoot) -> Fallible[Bool] {
+  let Some(pubKey) = manifest.publisherKeyHex else {
+    return Error.fail(Error.SignatureInvalid, "manifest is unsigned (missing publisherKeyHex)")
+  }
+  let Some(sigHex) = manifest.signatureHex else {
+    return Error.fail(Error.SignatureInvalid, "manifest is unsigned (missing signatureHex)")
+  }
+
+  Identities.isKeyTrusted(root, pubKey)?
+
+  let payload = canonicalBytes(manifest)
+
+  if !Signer.verifyDomain(pubKey, Limits.DOMAIN_SIGNATURE, &payload, sigHex) {
+    return Error.fail(Error.SignatureInvalid, "manifest Ed25519 signature verification failed")
+  }
+
+  Ok(true)
+}

@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Storage.Store.BlockStore — tenant-partitioned verifying block store with explicit BlockState tracking */
+@since("0.1.0")
+module Pudn.Storage.Store.BlockStore
+
+import Std.Bytes as Bytes
+import Std.Io as Io
+import Pudn.Block.State.Lifecycle {BlockState}
+import Pudn.Block.State.Lifecycle as Lifecycle
+import Pudn.Block.Verify.Verifier as Verifier
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+
+const PARTITION_SEP: Str = "::"
+const BLOCK_FILE_EXT: Str = ".blk"
+
+/** @Pudn.Storage.Store.BlockStore.StoredBlock — verified, tenant-scoped block payload and lifecycle state */
+@since("0.1.0")
+export type StoredBlock = {
+  tenantId: Str,
+  digestHex: Str,
+  state: BlockState,
+  byteLength: Int,
+  payload: Bytes
+}
+
+/** @Pudn.Storage.Store.BlockStore.BlockStore — immutable tenant-partitioned verifying block store */
+@since("0.1.0")
+export type BlockStore = { entries: Map[Str, StoredBlock], totalBytes: Int }
+
+/**
+ * Creates an empty verifying `BlockStore`.
+ *
+ * @returns empty `BlockStore`
+ */
+
+@since("0.1.0")
+export fn create() -> BlockStore { BlockStore{entries: mapOf([]), totalBytes: 0} }
+
+/**
+ * Computes the tenant-isolated storage key `(tenantId, digestHex)` preventing cross-tenant side-channels.
+ *
+ * @param tenantId owning tenant identifier
+ * @param digestHex 64-character block digest
+ * @returns isolated storage key
+ */
+
+@since("0.1.0")
+export fn partitionKey(tenantId: Str, digestHex: Str) -> Str { tenantId + PARTITION_SEP + digestHex }
+
+/**
+ * Verifies `payload` against `expectedDigestHex` and persists it in `store` under `tenantId`.
+ *
+ * @param store current block store
+ * @param tenantId owning tenant identifier
+ * @param expectedDigestHex expected 64-character block digest
+ * @param payload raw block bytes
+ * @returns updated `BlockStore` or `Err(IntegrityFailure)`
+ */
+
+@since("0.1.0")
+export fn putVerified(store: &BlockStore, tenantId: Str, expectedDigestHex: Str, payload: &Bytes) -> Fallible[BlockStore] {
+  if tenantId.isEmpty() {
+    return Error.fail(Error.InvalidArgument, "tenantId must be non-empty when storing a block")
+  }
+
+  let _ = Verifier.verifyBlock(expectedDigestHex, payload)?
+  let verifiedState = Lifecycle.transition(Lifecycle.Received, Lifecycle.Verified)?
+  let persistedState = Lifecycle.transition(verifiedState, Lifecycle.Persisted)?
+  let key = partitionKey(tenantId, expectedDigestHex)
+  let size = Bytes.length(payload)
+  let delta = match store.entries.get(key) {
+    case Some(_) => 0
+    case None => size
+  }
+  let entry = StoredBlock {
+    tenantId: tenantId,
+    digestHex: expectedDigestHex,
+    state: persistedState,
+    byteLength: size,
+    payload: *payload
+  }
+
+  Ok(BlockStore{entries: store.entries.insert(key, entry), totalBytes: store.totalBytes + delta})
+}
+
+/**
+ * Retrieves verified bytes for `(tenantId, digestHex)`, refusing missing or cross-tenant lookups uniformly.
+ *
+ * @param store block store
+ * @param tenantId active tenant identifier
+ * @param digestHex block digest
+ * @returns verified `Bytes` or `Err(NotFound)`
+ */
+
+@since("0.1.0")
+export fn getVerified(store: &BlockStore, tenantId: Str, digestHex: Str) -> Fallible[Bytes] {
+  let key = partitionKey(tenantId, digestHex)
+  let Some(entry) = store.entries.get(key) else {
+    return Error.fail(Error.NotFound, "block not present in tenant store")
+  }
+
+  if !Lifecycle.isReadable(entry.state) {
+    return Error.fail(Error.NotFound, "block is not in a readable verified state")
+  }
+
+  Ok(entry.payload)
+}
+
+/**
+ * Reports whether a verified block exists for `(tenantId, digestHex)`.
+ *
+ * @param store block store
+ * @param tenantId active tenant identifier
+ * @param digestHex block digest
+ * @returns `true` if present and readable
+ */
+
+@since("0.1.0")
+export fn hasBlock(store: &BlockStore, tenantId: Str, digestHex: Str) -> Bool {
+  match store.entries.get(partitionKey(tenantId, digestHex)) {
+    case Some(entry) => Lifecycle.isReadable(entry.state)
+    case None => false
+  }
+}
+
+/**
+ * Marks `(tenantId, digestHex)` evicted and frees its byte accounting from `store`.
+ *
+ * @param store current block store
+ * @param tenantId active tenant identifier
+ * @param digestHex block digest to evict
+ * @returns updated `BlockStore`
+ */
+
+@since("0.1.0")
+export fn removeBlock(store: &BlockStore, tenantId: Str, digestHex: Str) -> BlockStore {
+  let key = partitionKey(tenantId, digestHex)
+  let Some(existing) = store.entries.get(key) else { return *store }
+
+  let evicted = StoredBlock{..existing, state: Lifecycle.Evicted, payload: Bytes.fromArray(&[])}
+  let nextBytes = if store.totalBytes > existing.byteLength { store.totalBytes - existing.byteLength } else { 0 }
+
+  BlockStore{entries: store.entries.insert(key, evicted), totalBytes: nextBytes}
+}
+
+/**
+ * Persists a verified block to `<dirPath>/<digestHex>.blk` after verifying its digest.
+ *
+ * @param dirPath directory for block files
+ * @param digestHex expected block digest
+ * @param payload block bytes
+ * @returns written file path
+ */
+
+@since("0.1.0")
+export fn saveBlockFile(dirPath: Str, digestHex: Str, payload: &Bytes) -> Fallible[Str] {
+  let _ = Verifier.verifyBlock(digestHex, payload)?
+  let filePath = dirPath + "/" + digestHex + BLOCK_FILE_EXT
+  let Ok(_) = Io.write(filePath, Bytes.encodeHex(payload)) else {
+    return Error.fail(Error.StorageFailure, "failed persisting block file " + filePath)
+  }
+
+  Ok(filePath)
+}
+
+/**
+ * Loads `<dirPath>/<expectedDigestHex>.blk` and re-verifies its digest to detect silent disk corruption.
+ *
+ * @param dirPath directory containing block files
+ * @param expectedDigestHex expected block digest
+ * @returns verified block bytes
+ */
+
+@since("0.1.0")
+export fn loadBlockFile(dirPath: Str, expectedDigestHex: Str) -> Fallible[Bytes] {
+  let filePath = dirPath + "/" + expectedDigestHex + BLOCK_FILE_EXT
+  let Ok(hexText) = Io.read(filePath) else {
+    return Error.fail(Error.NotFound, "block file not found: " + filePath)
+  }
+  let Ok(payload) = Bytes.decodeHex(hexText.trim()) else {
+    return Error.fail(Error.IntegrityFailure, "corrupt persisted block encoding: " + filePath)
+  }
+  let _ = Verifier.verifyBlock(expectedDigestHex, &payload)?
+
+  Ok(payload)
+}

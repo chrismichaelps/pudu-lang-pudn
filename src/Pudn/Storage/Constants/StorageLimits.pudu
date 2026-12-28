@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Storage.Constants.StorageLimits — cache budget defaults, replication bounds, and storage validation codes */
+@since("0.1.0")
+module Pudn.Storage.Constants.StorageLimits
+
+/// Default maximum cache memory budget in bytes (64 MiB).
+@since("0.1.0")
+export const DEFAULT_CACHE_MAX_BYTES: Int = 67108864
+
+/// Default target replication factor for managed objects.
+@since("0.1.0")
+export const DEFAULT_REPLICATION_FACTOR: Int = 3
+
+/// Maximum allowed replication factor.
+@since("0.1.0")
+export const MAX_REPLICATION_FACTOR: Int = 16
+
+/// Validation code: cache byte budget must be positive.
+@since("0.1.0")
+export const CODE_BAD_CACHE_BUDGET: Str = "PUDN4001"
+
+/// Validation code: replication factor or distinct domain count out of bounds.
+@since("0.1.0")
+export const CODE_BAD_REPLICA_FACTOR: Str = "PUDN4002"

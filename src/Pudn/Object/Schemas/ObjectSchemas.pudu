@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Object.Schemas.ObjectSchemas — fluent validation schemas for manifests and .pudn descriptors */
+@since("0.1.0")
+module Pudn.Object.Schemas.ObjectSchemas
+
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import Pudn.Object.Constants.ObjectLimits as ObjLimits
+import Pudn.Object.Manifest.Document {Manifest}
+import Pudn.Object.PudnFile.Descriptor {PudnDescriptor}
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `Manifest`. */
+@since("0.1.0")
+export fn manifestSchema() -> Validator.Validator[Manifest] {
+  Rules.schema([
+      Rules.check("protocolVersion", |m: Manifest| m.protocolVersion, |v: Int| v == Limits.PROTOCOL_VERSION, ObjLimits.CODE_BAD_FORMAT_VERSION, "manifest protocolVersion must match active version."),
+      Rules.check("merkleRoot", |m: Manifest| m.merkleRoot, |h: Str| Predicates.isHexOfLength(h, Limits.SHA256_HEX_LENGTH), ObjLimits.CODE_BAD_MERKLE_ROOT, "merkleRoot must be 64 hex chars."),
+      Rules.check("totalSize", |m: Manifest| m.totalSize, Predicates.isNonNegative, ObjLimits.CODE_BAD_LOGICAL_SIZE, "totalSize must be non-negative."),
+      Rules.check("seekMap", |m: Manifest| m.seekMap.length(), |n: Int| Predicates.isWithin(n, 0, ObjLimits.MAX_SEEK_POINTS), ObjLimits.CODE_TOO_MANY_HINTS, "seekMap count exceeds maximum.")
+    ])
+}
+
+/** Builds the fluent validator schema for `PudnDescriptor` (`file.pudn`). */
+@since("0.1.0")
+export fn descriptorSchema() -> Validator.Validator[PudnDescriptor] {
+  Rules.schema([
+      Rules.check("formatVersion", |d: PudnDescriptor| d.formatVersion, |v: Int| v == Limits.PUDN_FILE_FORMAT_VERSION, ObjLimits.CODE_BAD_FORMAT_VERSION, "formatVersion must match active .pudn version."),
+      Rules.check("objectId", |d: PudnDescriptor| d.objectId, Predicates.isNonEmptyText, ObjLimits.CODE_EMPTY_OBJECT_ID, "objectId must be non-empty."),
+      Rules.check("manifestId", |d: PudnDescriptor| d.manifestId, Predicates.isNonEmptyText, ObjLimits.CODE_EMPTY_OBJECT_ID, "manifestId must be non-empty."),
+      Rules.check("originHints", |d: PudnDescriptor| d.originHints.length(), |n: Int| Predicates.isWithin(n, 0, ObjLimits.MAX_ORIGIN_HINTS), ObjLimits.CODE_TOO_MANY_HINTS, "originHints count exceeds maximum."),
+      Rules.check("rendezvousHints", |d: PudnDescriptor| d.rendezvousHints.length(), |n: Int| Predicates.isWithin(n, 0, ObjLimits.MAX_RENDEZVOUS_HINTS), ObjLimits.CODE_TOO_MANY_HINTS, "rendezvousHints count exceeds maximum.")
+    ])
+}
+
+/** Enforces `manifestSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceManifest(manifest: &Manifest) -> Fallible[Manifest] { Rules.enforce(&manifestSchema(), *manifest) }
+
+/** Enforces `descriptorSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceDescriptor(descriptor: &PudnDescriptor) -> Fallible[PudnDescriptor] {
+  Rules.enforce(&descriptorSchema(), *descriptor)
+}

@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Block.Chunking.Chunker — fixed-size, FastCDC content-defined, format-aware, and application-defined chunking */
+@since("0.1.0")
+module Pudn.Block.Chunking.Chunker
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Block.Constants.BlockLimits as BlockLimits
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Native.Bridge.Accel as Accel
+
+/** @Pudn.Block.Chunking.Chunker.ChunkingKind — closed set of block partitioning strategies */
+@since("0.1.0")
+export type ChunkingKind =
+  | FixedSize
+  | ContentDefined
+  | FormatAware
+  | ApplicationDefined
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Block.Chunking.Chunker.ChunkingSpec — strategy properties dispatched by Factory table */
+@since("0.1.0")
+export type ChunkingSpec = {
+  name: Str,
+  deterministicRandomAccess: Bool,
+  deduplicationFriendly: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Block.Chunking.Chunker.ChunkOptions — bounded configuration for partitioning bytes into blocks */
+@since("0.1.0")
+export type ChunkOptions = {
+  kind: ChunkingKind,
+  blockSize: Int,
+  minSize: Int,
+  avgSize: Int,
+  maxSize: Int,
+  customBoundaries: Array[Int]
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Block.Chunking.Chunker.BlockSlice — one partitioned block with byte offsets, domain digest, and payload */
+@since("0.1.0")
+export type BlockSlice = { index: Int, offset: Int, length: Int, digestHex: Str, payload: Bytes }
+
+const STRATEGIES: Map[ChunkingKind, ChunkingSpec] = mapOf([
+    (FixedSize, ChunkingSpec{name: "fixed-size", deterministicRandomAccess: true, deduplicationFriendly: false}),
+    (ContentDefined, ChunkingSpec{name: "content-defined-fastcdc", deterministicRandomAccess: false, deduplicationFriendly: true}),
+    (FormatAware, ChunkingSpec{name: "format-aware", deterministicRandomAccess: true, deduplicationFriendly: true}),
+    (ApplicationDefined, ChunkingSpec{name: "application-defined", deterministicRandomAccess: false, deduplicationFriendly: false})
+  ])
+
+const DEFAULT_STRATEGY: ChunkingSpec = ChunkingSpec{name: "fixed-size", deterministicRandomAccess: true, deduplicationFriendly: false}
+
+/**
+ * Returns the factory specification for `kind`.
+ *
+ * @param kind chunking strategy kind
+ * @returns `ChunkingSpec`
+ */
+
+@since("0.1.0")
+export fn strategySpec(kind: ChunkingKind) -> ChunkingSpec { Option.unwrapOr(STRATEGIES.get(kind), DEFAULT_STRATEGY) }
+
+/**
+ * Builds `ChunkOptions` for fixed-size chunking with `blockSize` bytes per block.
+ *
+ * @param blockSize block length in bytes
+ * @returns `ChunkOptions`
+ */
+
+@since("0.1.0")
+export fn defaultFixed(blockSize: Int) -> ChunkOptions {
+  ChunkOptions {
+    kind: FixedSize,
+    blockSize: blockSize,
+    minSize: blockSize,
+    avgSize: blockSize,
+    maxSize: blockSize,
+    customBoundaries: []
+  }
+}
+
+/**
+ * Builds `ChunkOptions` for FastCDC content-defined chunking.
+ *
+ * @param minSize minimum chunk length in bytes
+ * @param avgSize target average chunk length in bytes
+ * @param maxSize maximum chunk length in bytes
+ * @returns `ChunkOptions`
+ */
+
+@since("0.1.0")
+export fn defaultFastCdc(minSize: Int, avgSize: Int, maxSize: Int) -> ChunkOptions {
+  ChunkOptions {
+    kind: ContentDefined,
+    blockSize: avgSize,
+    minSize: minSize,
+    avgSize: avgSize,
+    maxSize: maxSize,
+    customBoundaries: []
+  }
+}
+
+/**
+ * Computes the domain-separated SHA-256 hex digest of a single block payload.
+ *
+ * @param payload raw block bytes
+ * @returns 64-character lowercase hex digest
+ */
+
+@since("0.1.0")
+export fn digestBlock(payload: &Bytes) -> Str {
+  let prefix = Bytes.fromText(Limits.DOMAIN_BLOCK + "|")
+  let framed = Bytes.concat(&prefix, payload)
+  let digest = Accel.sha256Bytes(&framed)
+
+  Bytes.encodeHex(&digest)
+}
+
+/**
+ * Partitions `data` into bounded, digest-tagged `BlockSlice` items according to `options`.
+ *
+ * @param data full logical payload
+ * @param options chunking strategy and bounds
+ * @returns ordered array of `BlockSlice` items
+ */
+
+@since("0.1.0")
+export fn chunkBytes(data: &Bytes, options: &ChunkOptions) -> Fallible[Array[BlockSlice]] {
+  validateBounds(options)?
+
+  let total = Bytes.length(data)
+
+  if total == 0 { return Ok([]) }
+
+  match options.kind {
+    case FixedSize => Ok(sliceFixed(data, total, options.blockSize))
+    case ContentDefined => Ok(sliceFastCdc(data, total, options.minSize, options.avgSize, options.maxSize))
+    case FormatAware => Ok(sliceCustomOrFixed(data, total, &options.customBoundaries, options.blockSize))
+    case ApplicationDefined => Ok(sliceCustomOrFixed(data, total, &options.customBoundaries, options.blockSize))
+  }
+}
+
+fn validateBounds(options: &ChunkOptions) -> Fallible[()] {
+  if options.blockSize < BlockLimits.MIN_CHUNK_BYTES || options.blockSize > Limits.MAX_BLOCK_BYTES {
+    return Error.fail(Error.InvalidArgument, "blockSize must lie in [64, MAX_BLOCK_BYTES]")
+  }
+
+  if options.minSize < BlockLimits.MIN_CHUNK_BYTES || options.avgSize < options.minSize || options.maxSize < options.avgSize || options.maxSize > Limits.MAX_BLOCK_BYTES {
+    return Error.fail(Error.InvalidArgument, "FastCDC minSize <= avgSize <= maxSize out of bounds")
+  }
+
+  Ok(())
+}
+
+fn sliceFixed(data: &Bytes, total: Int, blockSize: Int) -> Array[BlockSlice] {
+  var out: Array[BlockSlice] = []
+  var offset = 0
+  var index = 0
+
+  while offset < total {
+    let end = if offset + blockSize < total { offset + blockSize } else { total }
+    let payload = data.slice(offset, end)
+
+    out = out.push(BlockSlice{index: index, offset: offset, length: end - offset, digestHex: digestBlock(&payload), payload: payload})
+    offset = end
+    index = index + 1
+  }
+
+  out
+}
+
+fn sliceFastCdc(data: &Bytes, total: Int, minSize: Int, avgSize: Int, maxSize: Int) -> Array[BlockSlice] {
+  var out: Array[BlockSlice] = []
+  var offset = 0
+  var index = 0
+
+  while offset < total {
+    let cutLen = Accel.fastCdcCut(data, offset, minSize, avgSize, maxSize)
+    let safeLen = if cutLen > 0 { cutLen } else { total - offset }
+    let end = if offset + safeLen < total { offset + safeLen } else { total }
+    let payload = data.slice(offset, end)
+
+    out = out.push(BlockSlice{index: index, offset: offset, length: end - offset, digestHex: digestBlock(&payload), payload: payload})
+    offset = end
+    index = index + 1
+  }
+
+  out
+}
+
+fn sliceCustomOrFixed(data: &Bytes, total: Int, boundaries: &Array[Int], fallbackSize: Int) -> Array[BlockSlice] {
+  if boundaries.isEmpty() { return sliceFixed(data, total, fallbackSize) }
+
+  var out: Array[BlockSlice] = []
+  var offset = 0
+  var index = 0
+
+  for cut in *boundaries {
+    if cut > offset && cut < total {
+      let payload = data.slice(offset, cut)
+
+      out = out.push(BlockSlice{index: index, offset: offset, length: cut - offset, digestHex: digestBlock(&payload), payload: payload})
+      offset = cut
+      index = index + 1
+    }
+  }
+
+  if offset < total {
+    let tail = data.slice(offset, total)
+
+    out = out.push(BlockSlice{index: index, offset: offset, length: total - offset, digestHex: digestBlock(&tail), payload: tail})
+  }
+
+  out
+}

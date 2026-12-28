@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Block.State.Lifecycle — explicit 6-state block lifecycle and legal transition enforcement */
+@since("0.1.0")
+module Pudn.Block.State.Lifecycle
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+
+/** @Pudn.Block.State.Lifecycle.BlockState — explicit verification and persistence state of a block */
+@since("0.1.0")
+export type BlockState =
+  | Unknown
+  | Requested
+  | Received
+  | Verified
+  | Persisted
+  | Evicted
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Block.State.Lifecycle.BlockStateSpec — readability, durability, and legal successor states */
+@since("0.1.0")
+export type BlockStateSpec = {
+  name: Str,
+  isReadable: Bool,
+  isDurable: Bool,
+  isVerified: Bool,
+  allowedNext: Array[BlockState]
+} derives Show, Ord, Encode, Decode
+
+const STATES: Map[BlockState, BlockStateSpec] = mapOf([
+    (Unknown, BlockStateSpec{name: "unknown", isReadable: false, isDurable: false, isVerified: false, allowedNext: [Requested]}),
+    (Requested, BlockStateSpec{name: "requested", isReadable: false, isDurable: false, isVerified: false, allowedNext: [Received, Unknown]}),
+    (Received, BlockStateSpec{name: "received", isReadable: false, isDurable: false, isVerified: false, allowedNext: [Verified, Unknown]}),
+    (Verified, BlockStateSpec{name: "verified", isReadable: true, isDurable: false, isVerified: true, allowedNext: [Persisted, Evicted]}),
+    (Persisted, BlockStateSpec{name: "persisted", isReadable: true, isDurable: true, isVerified: true, allowedNext: [Evicted]}),
+    (Evicted, BlockStateSpec{name: "evicted", isReadable: false, isDurable: false, isVerified: false, allowedNext: [Requested]})
+  ])
+
+const DEFAULT_STATE: BlockStateSpec = BlockStateSpec{name: "unknown", isReadable: false, isDurable: false, isVerified: false, allowedNext: []}
+
+/**
+ * Returns the factory specification for `state`.
+ *
+ * @param state block lifecycle state
+ * @returns `BlockStateSpec`
+ */
+
+@since("0.1.0")
+export fn stateSpec(state: BlockState) -> BlockStateSpec { Option.unwrapOr(STATES.get(state), DEFAULT_STATE) }
+
+/**
+ * Transitions a block from `current` to `next`, refusing any illegal jump (such as bypassing verification).
+ *
+ * @param current active block state
+ * @param next desired next state
+ * @returns `Ok(next)` if legal, else `Err(ProtocolViolation)`
+ */
+
+@since("0.1.0")
+export fn transition(current: BlockState, next: BlockState) -> Fallible[BlockState] {
+  let spec = stateSpec(current)
+
+  for candidate in spec.allowedNext {
+    if candidate == next { return Ok(next) }
+  }
+
+  let nextSpec = stateSpec(next)
+
+  Error.fail(Error.ProtocolViolation, "illegal block transition from " + spec.name + " to " + nextSpec.name)
+}
+
+/**
+ * Reports whether a block in `state` is verified and safe to expose to consumers.
+ *
+ * @param state block lifecycle state
+ * @returns `true` for `Verified` and `Persisted`, else `false`
+ */
+
+@since("0.1.0")
+export fn isReadable(state: BlockState) -> Bool { stateSpec(state).isReadable }

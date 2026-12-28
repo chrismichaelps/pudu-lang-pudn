@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Block.Constants.BlockLimits — FastCDC bounds, Merkle domain bytes, and block validation codes */
+@since("0.1.0")
+module Pudn.Block.Constants.BlockLimits
+
+/// Minimum block size allowed for compact fixtures and small chunks (64 bytes).
+@since("0.1.0")
+export const MIN_CHUNK_BYTES: Int = 64
+
+/// Default FastCDC minimum chunk size in bytes (16 KiB).
+@since("0.1.0")
+export const FASTCDC_MIN_BYTES: Int = 16384
+
+/// Default FastCDC average target chunk size in bytes (64 KiB).
+@since("0.1.0")
+export const FASTCDC_AVG_BYTES: Int = 65536
+
+/// Default FastCDC maximum chunk size in bytes (256 KiB).
+@since("0.1.0")
+export const FASTCDC_MAX_BYTES: Int = 262144
+
+/// Domain prefix byte for Merkle leaf commitments (`0x00`).
+@since("0.1.0")
+export const MERKLE_LEAF_PREFIX: UInt8 = 0x00u8
+
+/// Domain prefix byte for Merkle internal node commitments (`0x01`).
+@since("0.1.0")
+export const MERKLE_NODE_PREFIX: UInt8 = 0x01u8
+
+/// Validation code: fixed block size out of bounds.
+@since("0.1.0")
+export const CODE_BAD_BLOCK_SIZE: Str = "PUDN2001"
+
+/// Validation code: FastCDC min/avg/max ordering or range invalid.
+@since("0.1.0")
+export const CODE_BAD_FASTCDC_RANGE: Str = "PUDN2002"
+
+/// Validation code: block digest is not 64 hex chars.
+@since("0.1.0")
+export const CODE_BAD_BLOCK_DIGEST: Str = "PUDN2003"

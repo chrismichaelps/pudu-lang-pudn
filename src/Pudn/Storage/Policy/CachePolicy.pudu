@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Storage.Policy.CachePolicy — eviction strategies and failure-domain hierarchy via Factory tables */
+@since("0.1.0")
+module Pudn.Storage.Policy.CachePolicy
+
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+
+/** @Pudn.Storage.Policy.CachePolicy.EvictionKind — closed set of cache replacement strategies */
+@since("0.1.0")
+export type EvictionKind =
+  | Lru
+  | Lfu
+  | Ttl
+  | CostAware
+  | Pinned
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Storage.Policy.CachePolicy.EvictionSpec — behavioral flags of a cache eviction strategy */
+@since("0.1.0")
+export type EvictionSpec = {
+  name: Str,
+  evictsUnpinned: Bool,
+  usesFrequency: Bool,
+  usesExpiry: Bool
+} derives Show, Ord, Encode, Decode
+
+/** @Pudn.Storage.Policy.CachePolicy.FailureDomainKind — infrastructure isolation level for replica placement */
+@since("0.1.0")
+export type FailureDomainKind =
+  | Node
+  | Rack
+  | Site
+  | Region
+  | Provider
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Storage.Policy.CachePolicy.FailureDomainSpec — canonical name and isolation rank of a failure domain */
+@since("0.1.0")
+export type FailureDomainSpec = { name: Str, isolationRank: Int } derives Show, Ord, Encode, Decode
+
+const EVICTIONS: Map[EvictionKind, EvictionSpec] = mapOf([
+    (Lru, EvictionSpec{name: "lru", evictsUnpinned: true, usesFrequency: false, usesExpiry: false}),
+    (Lfu, EvictionSpec{name: "lfu", evictsUnpinned: true, usesFrequency: true, usesExpiry: false}),
+    (Ttl, EvictionSpec{name: "ttl", evictsUnpinned: true, usesFrequency: false, usesExpiry: true}),
+    (CostAware, EvictionSpec{name: "cost-aware", evictsUnpinned: true, usesFrequency: true, usesExpiry: false}),
+    (Pinned, EvictionSpec{name: "pinned", evictsUnpinned: false, usesFrequency: false, usesExpiry: false})
+  ])
+
+const DOMAINS: Map[FailureDomainKind, FailureDomainSpec] = mapOf([
+    (Node, FailureDomainSpec{name: "node", isolationRank: 1}),
+    (Rack, FailureDomainSpec{name: "rack", isolationRank: 2}),
+    (Site, FailureDomainSpec{name: "site", isolationRank: 3}),
+    (Region, FailureDomainSpec{name: "region", isolationRank: 4}),
+    (Provider, FailureDomainSpec{name: "provider", isolationRank: 5})
+  ])
+
+const DEFAULT_EVICTION: EvictionSpec = EvictionSpec{name: "lru", evictsUnpinned: true, usesFrequency: false, usesExpiry: false}
+const DEFAULT_DOMAIN: FailureDomainSpec = FailureDomainSpec{name: "node", isolationRank: 1}
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind cache eviction strategy
+ * @returns `EvictionSpec`
+ */
+
+@since("0.1.0")
+export fn evictionSpec(kind: EvictionKind) -> EvictionSpec { Option.unwrapOr(EVICTIONS.get(kind), DEFAULT_EVICTION) }
+
+/**
+ * Resolves the factory specification for `kind`.
+ *
+ * @param kind failure domain level
+ * @returns `FailureDomainSpec`
+ */
+
+@since("0.1.0")
+export fn domainSpec(kind: FailureDomainKind) -> FailureDomainSpec { Option.unwrapOr(DOMAINS.get(kind), DEFAULT_DOMAIN) }

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Object.Constants.ObjectLimits — manifest limits, ID prefixes, and object validation codes */
+@since("0.1.0")
+module Pudn.Object.Constants.ObjectLimits
+
+/// Maximum origin gateway URLs permitted in a single `.pudn` descriptor.
+@since("0.1.0")
+export const MAX_ORIGIN_HINTS: Int = 32
+
+/// Maximum rendezvous endpoints permitted in a single `.pudn` descriptor.
+@since("0.1.0")
+export const MAX_RENDEZVOUS_HINTS: Int = 32
+
+/// Maximum progressive seek index entries in a single manifest.
+@since("0.1.0")
+export const MAX_SEEK_POINTS: Int = 4096
+
+/// Validation code: unsupported `.pudn` format or protocol version.
+@since("0.1.0")
+export const CODE_BAD_FORMAT_VERSION: Str = "PUDN3001"
+
+/// Validation code: Merkle root is not a valid 64-character hex digest.
+@since("0.1.0")
+export const CODE_BAD_MERKLE_ROOT: Str = "PUDN3002"
+
+/// Validation code: logical size must be non-negative.
+@since("0.1.0")
+export const CODE_BAD_LOGICAL_SIZE: Str = "PUDN3003"
+
+/// Validation code: descriptor path must carry the `.pudn` extension.
+@since("0.1.0")
+export const CODE_BAD_PUDN_EXTENSION: Str = "PUDN3004"
+
+/// Validation code: object or manifest identifier must be non-empty.
+@since("0.1.0")
+export const CODE_EMPTY_OBJECT_ID: Str = "PUDN3005"
+
+/// Validation code: hint count exceeds bounded protocol maximum.
+@since("0.1.0")
+export const CODE_TOO_MANY_HINTS: Str = "PUDN3006"

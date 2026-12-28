@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Block.Schemas.BlockSchemas — fluent validation schemas for chunking options */
+@since("0.1.0")
+module Pudn.Block.Schemas.BlockSchemas
+
+import Pudn.Block.Chunking.Chunker {ChunkOptions}
+import Pudn.Block.Constants.BlockLimits as BlockLimits
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Validation.Predicates as Predicates
+import Pudn.Core.Validation.Rules as Rules
+import PuduLangValidator.Validator as Validator
+
+/** Builds the fluent validator schema for `ChunkOptions`. */
+@since("0.1.0")
+export fn chunkOptionsSchema() -> Validator.Validator[ChunkOptions] {
+  Rules.schema([
+      Rules.check("blockSize", |o: ChunkOptions| o.blockSize, |v: Int| Predicates.isWithin(v, BlockLimits.MIN_CHUNK_BYTES, Limits.MAX_BLOCK_BYTES), BlockLimits.CODE_BAD_BLOCK_SIZE, "blockSize must be within allowed bounds."),
+      Rules.check("fastCdcOrder", |o: ChunkOptions| o.minSize >= BlockLimits.MIN_CHUNK_BYTES && o.minSize <= o.avgSize && o.avgSize <= o.maxSize && o.maxSize <= Limits.MAX_BLOCK_BYTES, Rules.isTrue, BlockLimits.CODE_BAD_FASTCDC_RANGE, "FastCDC minSize <= avgSize <= maxSize must hold.")
+    ])
+}
+
+/** Enforces `chunkOptionsSchema` at a unit boundary. */
+@since("0.1.0")
+export fn enforceChunkOptions(options: &ChunkOptions) -> Fallible[ChunkOptions] {
+  Rules.enforce(&chunkOptionsSchema(), *options)
+}

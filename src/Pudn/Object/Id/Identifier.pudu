@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @Pudn.Object.Id.Identifier — domain-separated object, manifest, block, and revision identifiers */
+@since("0.1.0")
+module Pudn.Object.Id.Identifier
+
+import Std.Bytes as Bytes
+import Std.Json {Decode, Encode}
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Pudn.Core.Constants.Limits as Limits
+import Pudn.Core.Errors.Error as Error
+import Pudn.Core.Errors.Error {Fallible}
+import Pudn.Core.Types.Profile {HashAlgorithm}
+import Pudn.Core.Types.Profile as Profiles
+
+/** @Pudn.Object.Id.Identifier.IdKind — closed set of domain-separated identifier namespaces */
+@since("0.1.0")
+export type IdKind =
+  | ObjectId
+  | ManifestId
+  | BlockId
+  | RevisionId
+derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.Id.Identifier.IdKindSpec — URI prefix and cryptographic domain tag for an identifier kind */
+@since("0.1.0")
+export type IdKindSpec = { prefix: Str, domainTag: Str } derives Show, Ord, Encode, Decode
+
+/** @Pudn.Object.Id.Identifier.TypedId — versioned, algorithm-tagged, domain-separated identifier */
+@since("0.1.0")
+export type TypedId = {
+  kind: IdKind,
+  version: Int,
+  algorithm: HashAlgorithm,
+  digestHex: Str
+} derives Show, Ord, Encode, Decode
+
+const ID_KINDS: Map[IdKind, IdKindSpec] = mapOf([
+    (ObjectId, IdKindSpec{prefix: "pudn:obj:", domainTag: Limits.DOMAIN_OBJECT}),
+    (ManifestId, IdKindSpec{prefix: "pudn:man:", domainTag: Limits.DOMAIN_MANIFEST}),
+    (BlockId, IdKindSpec{prefix: "pudn:blk:", domainTag: Limits.DOMAIN_BLOCK}),
+    (RevisionId, IdKindSpec{prefix: "pudn:rev:", domainTag: Limits.DOMAIN_REVISION})
+  ])
+
+const DEFAULT_ID_KIND: IdKindSpec = IdKindSpec{prefix: "pudn:obj:", domainTag: Limits.DOMAIN_OBJECT}
+
+/**
+ * Returns the factory specification for `kind`.
+ *
+ * @param kind identifier namespace
+ * @returns `IdKindSpec`
+ */
+
+@since("0.1.0")
+export fn kindSpec(kind: IdKind) -> IdKindSpec { Option.unwrapOr(ID_KINDS.get(kind), DEFAULT_ID_KIND) }
+
+/**
+ * Derives a domain-separated, versioned `TypedId` from `canonicalPayload` under `algorithm`.
+ *
+ * @param kind identifier namespace
+ * @param algorithm hash algorithm profile
+ * @param canonicalPayload deterministic canonical bytes
+ * @returns `TypedId` or `Unsupported` if `algorithm` is unavailable
+ */
+
+@since("0.1.0")
+export fn derive(kind: IdKind, algorithm: HashAlgorithm, canonicalPayload: &Bytes) -> Fallible[TypedId] {
+  let algoSpec = Profiles.hashSpec(algorithm)
+
+  if !algoSpec.available {
+    return Error.fail(Error.Unsupported, "hash algorithm " + algoSpec.id + " is not available in this runtime")
+  }
+
+  let spec = kindSpec(kind)
+  let header = Bytes.fromText(spec.domainTag + "|v" + Limits.PROTOCOL_VERSION.toText() + "|" + algoSpec.id + "|")
+  let framed = Bytes.concat(&header, canonicalPayload)
+  let digestHex = Bytes.encodeHex(&sha256Of(framed))
+
+  Ok(TypedId{kind: kind, version: Limits.PROTOCOL_VERSION, algorithm: algorithm, digestHex: digestHex})
+}
+
+/**
+ * Formats `id` in canonical self-describing URI form: `pudn:<kind>:v<ver>:<algo>:<hex>`.
+ *
+ * @param id typed identifier
+ * @returns canonical URI string
+ */
+
+@since("0.1.0")
+export fn format(id: &TypedId) -> Str {
+  let spec = kindSpec(id.kind)
+  let algoSpec = Profiles.hashSpec(id.algorithm)
+
+  spec.prefix + "v" + id.version.toText() + ":" + algoSpec.id + ":" + id.digestHex
+}
