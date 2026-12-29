@@ -38,9 +38,25 @@
     void tell();
     setTimeout(tell, LOOK_AGAIN_MS);
   });
+
+  /** Pass a question on to the inspector in the page. It answers before the event is over. */
+  function read({ since, epoch }) {
+    let batch = null;
+    const take = ({ detail }) => { batch = typeof detail === 'string' ? detail : null; };
+    document.addEventListener('pudn-batch', take);
+    document.dispatchEvent(new CustomEvent('pudn-read', { detail: JSON.stringify({ since, epoch }) }));
+    document.removeEventListener('pudn-batch', take);
+    return batch;
+  }
+
+  const ANSWERS = {
+    look,
+    read,
+    refresh: () => { document.dispatchEvent(new CustomEvent('pudn-look')); }
+  };
   chrome.runtime.onMessage.addListener((message, _sender, answer) => {
-    if (message !== 'look') return false;
-    look().then(answer);
+    if (!Object.hasOwn(ANSWERS, message?.ask)) return false;
+    Promise.resolve(ANSWERS[message.ask](message)).then((value) => answer(value ?? null));
     return true;
   });
 })();

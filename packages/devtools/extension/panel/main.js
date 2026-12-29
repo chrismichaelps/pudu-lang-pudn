@@ -4,6 +4,7 @@
 import { createFeed } from './bridge/index.js';
 import { readPolicy } from './bridge/policy.js';
 import { redact } from './bridge/redact.js';
+import { createWay } from './bridge/way.js';
 import { saveRecording } from './bridge/recording.js';
 import { Ledger } from './model/ledger.js';
 import { createStatus } from './model/status.js';
@@ -19,7 +20,7 @@ const PREPARE = { full: (whole) => whole, redacted: redact };
 const element = (id) => document.getElementById(id);
 
 const NOTHING = {
-  missing: ['The page is not followed yet', 'It was open before the developer tools were ready, or it is a page of the browser itself.', true],
+  missing: ['The page is not followed yet', 'It was closed, it was open before these tools were ready, or it is a page of the browser itself.', true],
   quiet: ['No PUDN activity on this page', 'Objects appear here as soon as the page downloads or shares one, or when the site keeps its own pages as objects.', false]
 };
 
@@ -46,7 +47,10 @@ class Panel {
     { title: 'Takers', number: true, hint: 'Peers that take blocks from here', value: ({ listeners }) => count(listeners) }
   ], { onSelect: (id) => this.#select(id), empty: 'No object has this in its name or root.' });
 
-  constructor() {
+  #way;
+
+  constructor(way) {
+    this.#way = way;
     element('works').append(this.#table.element);
     for (const kind of viewKinds) {
       const tab = el('button', { type: 'button', role: 'tab', id: `tab-${kind}`, text: titleOf(kind), 'aria-controls': 'view', on: { click: () => this.#turnTo(kind) } });
@@ -54,13 +58,13 @@ class Panel {
       element('tabs').append(tab);
     }
     element('tabs').addEventListener('keydown', (event) => this.#step(event));
-    element('reload').addEventListener('click', () => chrome.devtools.inspectedWindow.reload({}));
+    element('reload').addEventListener('click', () => this.#way.reload());
     element('open').addEventListener('click', () => element('file').click());
     element('file').addEventListener('change', () => void this.#open());
     element('save').addEventListener('click', () => void this.#save('full'));
     element('save-redacted').addEventListener('click', () => void this.#save('redacted'));
     element('find').addEventListener('input', () => this.#draw());
-    element('live').addEventListener('click', () => this.follow('page'));
+    element('live').addEventListener('click', () => this.watch());
     this.#turnTo(this.#kind);
     setInterval(() => document.hidden || this.#draw(), DRAW_MS);
     animate(() => this.#shown && this.#views.get(this.#kind).frame?.(this.#shown, this.#clock()));
@@ -74,6 +78,9 @@ class Panel {
   }
 
   #clock() { return this.#ledger.clock(this.#isLive) - (this.#isLive ? BEHIND_MS : 0); }
+
+  /** Follow the page itself. */
+  watch() { this.follow('page', this.#way); }
 
   follow(kind, source) {
     const feed = createFeed(kind, source);
@@ -190,9 +197,17 @@ class Panel {
 }
 
 const matchTheme = (theme) => { document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light'; };
-matchTheme(chrome.devtools?.panels.themeName);
-chrome.devtools?.panels.setThemeChangeHandler?.(matchTheme);
+const tab = Number(new URLSearchParams(location.search).get('tab'));
+if (tab) {
+  const dark = matchMedia('(prefers-color-scheme: dark)');
+  const match = () => matchTheme(dark.matches ? 'dark' : 'light');
+  dark.addEventListener('change', match);
+  match();
+} else {
+  matchTheme(chrome.devtools?.panels.themeName);
+  chrome.devtools?.panels.setThemeChangeHandler?.(matchTheme);
+}
 
-const panel = new Panel();
+const panel = new Panel(tab ? createWay('tab', tab) : createWay('tools'));
 panel.obey(await readPolicy());
-panel.follow('page');
+panel.watch();

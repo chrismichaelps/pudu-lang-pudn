@@ -165,11 +165,42 @@ test('the toolbar and its window say whether a page uses PUDN', { skip }, async 
     });
   };
   await titleFor('/link.html', 'This page uses PUDN');
-  const found = await worker.run("chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => chrome.tabs.sendMessage(tab.id, 'look', { frameId: 0 }))");
+  const found = await worker.run("chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(([tab]) => chrome.tabs.sendMessage(tab.id, { ask: 'look' }, { frameId: 0 }))");
   assert.equal(found.links, 1);
   assert.equal(found.programs, false);
   const popup = await browser.open(`chrome-extension://${browser.extensionId}/popup/index.html`);
   await until(() => popup.run("!['Looking at this page', undefined].includes(document.querySelector('h1')?.textContent)"));
+});
+
+test('the toolbar opens the live view of a page in a window of its own', { skip }, async () => {
+  const page = await browser.open(`${world.site}/download.html`);
+  await until(() => page.run("document.title === 'Done'")); /* The newest tab that uses PUDN is now this one */
+  const worker = await browser.attach((await browser.targets()).find(({ type, url }) => type === 'service_worker' && url.includes(browser.extensionId)).targetId);
+  const id = await worker.run(`chrome.tabs.query({}).then((tabs) => Promise.all(tabs.map(async ({ id }) => {
+    const found = await chrome.tabs.sendMessage(id, { ask: 'look' }, { frameId: 0 }).catch(() => null);
+    return found?.programs ? id : 0;
+  }))).then((ids) => Math.max(...ids))`);
+  /* The popup works on the tab in front, so it is told which one that is */
+  const popup = await browser.open('about:blank');
+  await popup.say('Page.enable');
+  await popup.say('Page.addScriptToEvaluateOnNewDocument', { source: `if (globalThis.chrome?.tabs) chrome.tabs.query = async () => [{ id: ${id} }]; globalThis.close = () => {};` });
+  await popup.say('Page.navigate', { url: `chrome-extension://${browser.extensionId}/popup/index.html` });
+  await until(() => popup.run("document.querySelector('#watch')?.hidden === false"));
+  if (pictures) writeFileSync(join(pictures, 'popup.png'), await popup.shoot());
+  const panels = async () => (await browser.targets()).filter(({ type, url }) => type === 'page' && url.endsWith(`/panel/index.html?tab=${id}`));
+  await popup.run("document.querySelector('#watch').click()");
+  const [target] = await until(async () => { const open = await panels(); return open.length > 0 && open; });
+  const panel = await browser.attach(target.targetId);
+  await until(async () => /film\.bin[^]*Complete/.test(await textOf(panel)));
+  await picture(panel, 'window');
+  assert.match(await choose(panel, 'overview'), /False blocks refused\s+1\b/);
+  await popup.run("document.querySelector('#watch').click()");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal((await panels()).length, 1, 'a second click brings the same window forward');
+  await page.say('Page.navigate', { url: `${world.site}/plain.html` });
+  await until(async () => /No PUDN activity on this page/.test(await textOf(panel)));
+  await browser.ask('Target.closeTarget', { targetId: page.targetId });
+  await until(async () => /The page is not followed yet/.test(await textOf(panel)));
 });
 
 /* The browser's own tools say this when a page leaves while they ask it something. */

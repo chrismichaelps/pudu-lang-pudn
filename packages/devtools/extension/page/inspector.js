@@ -152,4 +152,16 @@
     }
   };
   Object.defineProperty(globalThis, NAME, { value: Object.freeze(inspector) });
+
+  /* A panel in a window of its own cannot run a line here, so lookout.js asks for it with an event */
+  document.addEventListener?.('pudn-read', ({ detail }) => {
+    let question;
+    try {
+      question = JSON.parse(detail);
+    } catch {
+      return; /* Anyone in the page may send this event */
+    }
+    const batch = inspector.read(Number(question?.since) || 0, String(question?.epoch));
+    document.dispatchEvent(new CustomEvent('pudn-batch', { detail: JSON.stringify(batch) }));
+  });
 })();

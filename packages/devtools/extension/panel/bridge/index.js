@@ -4,7 +4,7 @@
 import { Page } from './page.js';
 import { Recording } from './recording.js';
 
-const FEEDS = { page: () => new Page(), recording: (text) => new Recording(text) };
+const FEEDS = { page: (way) => new Page(way), recording: (text) => new Recording(text) };
 
 /** Make a feed of reports. All kinds have `follow(onBatch, onMissing)`, `snapshot()` and `stop()`. */
 export const createFeed = (kind, source) => FEEDS[kind](source);
