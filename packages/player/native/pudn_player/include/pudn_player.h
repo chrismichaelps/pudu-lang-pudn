@@ -282,6 +282,7 @@ typedef struct {
   uint64_t tx_nonce;
   uint64_t rx_nonce;
   uint64_t lz_compressed_frames;
+  char root_hex[65]; /* The one object both ends proved a link to */
 } pudn_secure_conn;
 
 typedef struct {

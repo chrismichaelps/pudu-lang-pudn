@@ -233,9 +233,10 @@ static void focus(inbound *in, sdk_object *o) {
   }
 }
 
-/* Point the connection at the object named by the payload, if we serve it */
+/* Point the connection at the object named by the payload, if it is the proven one and we serve it */
 static int select_object(inbound *in, const char *key, size_t len) {
-  if ((len != 64u && len != 128u) || !pudn_is_digest_hex(key, 64u) || (len == 128u && !pudn_is_digest_hex(key + 64, 64u))) {
+  if ((len != 64u && len != 128u) || !pudn_is_digest_hex(key, 64u) || (len == 128u && !pudn_is_digest_hex(key + 64, 64u)) ||
+      memcmp(key, in->conn.root_hex, 64u) != 0) {
     return 0;
   }
   uint32_t count = 0u;
@@ -275,7 +276,7 @@ static int32_t answer_pex(inbound *in, const char *key, size_t len) {
     (void)select_object(in, key, len);
   }
   /* Through a relay we cannot see who asks, so we name nobody */
-  if (in->object != NULL && !in->relayed && pudn_net_address(in->conn.fd, 1, &asker) == PUDN_PLAYER_OK) {
+  if (in->object != NULL && is_open(in->object, NULL, NULL) && !in->relayed && pudn_net_address(in->conn.fd, 1, &asker) == PUDN_PLAYER_OK) {
     sdk_object *o = in->object;
     uint32_t listed = 0u;
     pthread_mutex_lock(&o->lock);
@@ -326,8 +327,9 @@ static int32_t answer_map(inbound *in, const char *key, size_t len) {
   return pudn_secure_send_frame(&in->conn, PUDN_WIRE_MAP, bits, bytes);
 }
 
-static int holds(sdk_object *o, const char *digest, uint32_t *block) {
-  if (!is_open(o, NULL, NULL) || sdk_object_find_block(o, digest, block) != PUDN_SDK_OK) {
+/* A digest from another object is not answered, even when we have the block */
+static int holds(const inbound *in, sdk_object *o, const char *digest, uint32_t *block) {
+  if (!is_open(o, in->conn.root_hex, NULL) || sdk_object_find_block(o, digest, block) != PUDN_SDK_OK) {
     return 0;
   }
   pthread_mutex_lock(&o->lock);
@@ -338,14 +340,14 @@ static int holds(sdk_object *o, const char *digest, uint32_t *block) {
 
 /* Most requests are for the object already in focus */
 static int locate(inbound *in, const char *digest, uint32_t *block) {
-  if (in->object != NULL && holds(in->object, digest, block)) {
+  if (in->object != NULL && holds(in, in->object, digest, block)) {
     return 1;
   }
   uint32_t count = 0u;
   sdk_object **list = sdk_object_snapshot(in->session, &count);
   sdk_object *found = NULL;
   for (uint32_t i = 0u; i < count && found == NULL; ++i) {
-    if (holds(list[i], digest, block)) {
+    if (holds(in, list[i], digest, block)) {
       found = list[i];
       sdk_object_retain(found);
     }
@@ -409,6 +411,7 @@ typedef struct {
   uint32_t count;
 } root_walk;
 
+/* Paused objects are listed too: they give nothing away, and peers notice at once when they resume */
 static int32_t next_root(void *user, uint32_t index, char root_hex[65]) {
   root_walk *w = (root_walk *)user;
   if (w->list == NULL) {

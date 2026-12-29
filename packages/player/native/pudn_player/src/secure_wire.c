@@ -202,9 +202,8 @@ static int32_t check_proof(const uint8_t key[32], const char role[8], const tran
   return rc != PUDN_PLAYER_OK ? rc : is_same_proof(want, t->bytes + at) ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_INTEGRITY;
 }
 
-/* Which of our objects the caller holds a link to, as its key */
-static int32_t find_link(const transcript *t, pudn_root_source roots, void *user, uint8_t key[32]) {
-  char root[65];
+/* Which of our objects the caller holds a link to, and its key */
+static int32_t find_link(const transcript *t, pudn_root_source roots, void *user, char root[65], uint8_t key[32]) {
   for (uint32_t i = 0u; roots(user, i, root); ++i) {
     if (link_key(root, key) == PUDN_PLAYER_OK && check_proof(key, "client..", t, SECURE_OPEN_BYTES) == PUDN_PLAYER_OK) {
       return PUDN_PLAYER_OK;
@@ -223,12 +222,13 @@ static int32_t write_hello(transcript *t, size_t at, uint32_t caps, const uint8_
 
 /* Trade hellos; the server answers only a caller that proved it has a link */
 static int32_t trade_hellos(int fd, uint32_t caps, const uint8_t pk[32], const char *root_hex, pudn_root_source roots, void *user,
-                            transcript *t, uint8_t key[32]) {
+                            transcript *t, char proven[65], uint8_t key[32]) {
   uint8_t *client = t->bytes, *server = t->bytes + SECURE_HELLO_BYTES;
   int32_t rc;
   if (root_hex != NULL) {
     rc = link_key(root_hex, key);
     if (rc == PUDN_PLAYER_OK) {
+      memcpy(proven, root_hex, 64u);
       rc = write_hello(t, 0u, caps, pk, key, "client..");
     }
     if (rc == PUDN_PLAYER_OK && (pudn_net_send_all(fd, client, SECURE_HELLO_BYTES) != PUDN_PLAYER_OK ||
@@ -244,7 +244,7 @@ static int32_t trade_hellos(int fd, uint32_t caps, const uint8_t pk[32], const c
   if (pudn_net_recv_all(fd, client, SECURE_HELLO_BYTES) != PUDN_PLAYER_OK) {
     return PUDN_PLAYER_ERR_NET;
   }
-  rc = memcmp(client, SECURE_MAGIC, 4u) != 0 ? PUDN_PLAYER_ERR_INTEGRITY : find_link(t, roots, user, key);
+  rc = memcmp(client, SECURE_MAGIC, 4u) != 0 ? PUDN_PLAYER_ERR_INTEGRITY : find_link(t, roots, user, proven, key);
   if (rc == PUDN_PLAYER_OK) {
     rc = write_hello(t, SECURE_HELLO_BYTES, caps, pk, key, "server..");
   }
@@ -284,6 +284,7 @@ static int32_t derive_key(const uint8_t salt[32], const uint8_t shared[32], cons
 static int32_t exchange_keys(int fd, uint32_t local_caps, const char *root_hex, pudn_root_source roots, void *user, pudn_secure_conn *out) {
   int is_client = root_hex != NULL;
   uint8_t sk[32], pk[32], key[32], shared[32], salt[32], c2s[32], s2c[32];
+  char proven[65] = { 0 };
   transcript t;
   uint32_t peer_caps_be = 0u;
   if (fd < 0 || out == NULL || (!is_client && roots == NULL)) {
@@ -302,7 +303,7 @@ static int32_t exchange_keys(int fd, uint32_t local_caps, const char *root_hex, 
   }
   int32_t rc = pudn_accel_x25519_base_raw(pk, sk) == PUDN_RC_OK ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_INTEGRITY;
   if (rc == PUDN_PLAYER_OK) {
-    rc = trade_hellos(fd, local_caps, pk, root_hex, roots, user, &t, key);
+    rc = trade_hellos(fd, local_caps, pk, root_hex, roots, user, &t, proven, key);
   }
   const uint8_t *peer = t.bytes + (is_client ? SECURE_HELLO_BYTES : 0u);
   if (rc == PUDN_PLAYER_OK) {
@@ -323,6 +324,7 @@ static int32_t exchange_keys(int fd, uint32_t local_caps, const char *root_hex, 
     out->caps_mask = local_caps & ntohl(peer_caps_be);
     memcpy(out->tx_key, is_client ? c2s : s2c, 32u);
     memcpy(out->rx_key, is_client ? s2c : c2s, 32u);
+    memcpy(out->root_hex, proven, sizeof(proven));
   }
   secure_wipe(sk, sizeof(sk));
   secure_wipe(key, sizeof(key));
@@ -377,6 +379,7 @@ int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, const char *ro
  * DESCRIPTION
  *      Asks roots for index 0, 1, 2 and so on until it returns 0 or the caller's
  *      proof matches. A caller without a link to any of them gets no answer.
+ *      out->root_hex then names the object, and the session is about that one.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK on success, or an error code on failure.

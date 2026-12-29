@@ -45,6 +45,17 @@ typedef struct {
 } peer_endpoint;
 
 typedef struct {
+  char root[65];
+  char (*digests)[65]; /* Its blocks in sorted order, NULL until first asked for; kept until exit */
+  uint32_t count;
+} offered_object;
+
+typedef struct {
+  char root[65];
+  char address[96];
+} known_peer;
+
+typedef struct {
   char data_dir[NODE_MAX_PATH];
   char blocks_dir[NODE_MAX_PATH];
   char descs_dir[NODE_MAX_PATH];
@@ -52,11 +63,11 @@ typedef struct {
   int listen_fd;
   volatile sig_atomic_t running;
   pthread_mutex_t pex_lock;
-  char known_peers[NODE_MAX_PEERS][96];
+  known_peer known_peers[NODE_MAX_PEERS]; /* Named only to those who ask about the same object */
   uint32_t known_peer_count;
   uint32_t active_conns;
   uint32_t served_count;
-  char (*roots)[65]; /* Objects whose descriptor is stored, guarded by pex_lock */
+  offered_object *roots; /* Objects whose descriptor is stored, guarded by pex_lock */
   uint32_t root_count;
   uint32_t root_cap;
 } node_server_state;
@@ -265,19 +276,21 @@ static int reveal_descriptor(const char *ready_path, const char *public_path) {
   return rc;
 }
 
-static void register_pex_peer(node_server_state *srv, const char *addr_str) {
+static void register_pex_peer(node_server_state *srv, const char *root_hex, const char *addr_str) {
   if (addr_str == NULL || addr_str[0] == '\0') {
     return;
   }
   pthread_mutex_lock(&srv->pex_lock);
   for (uint32_t i = 0; i < srv->known_peer_count; ++i) {
-    if (strcmp(srv->known_peers[i], addr_str) == 0) {
+    if (strcmp(srv->known_peers[i].address, addr_str) == 0 && strcmp(srv->known_peers[i].root, root_hex) == 0) {
       pthread_mutex_unlock(&srv->pex_lock);
       return;
     }
   }
   if (srv->known_peer_count < NODE_MAX_PEERS) {
-    snprintf(srv->known_peers[srv->known_peer_count++], 96u, "%s", addr_str);
+    known_peer *p = &srv->known_peers[srv->known_peer_count++];
+    snprintf(p->root, sizeof(p->root), "%s", root_hex);
+    snprintf(p->address, sizeof(p->address), "%s", addr_str);
   }
   pthread_mutex_unlock(&srv->pex_lock);
 }
@@ -286,21 +299,73 @@ static int32_t offer_root(node_server_state *srv, const char *root_hex) {
   int32_t rc = PUDN_PLAYER_OK;
   uint32_t i = 0u;
   pthread_mutex_lock(&srv->pex_lock);
-  while (i < srv->root_count && strcmp(srv->roots[i], root_hex) != 0) {
+  while (i < srv->root_count && strcmp(srv->roots[i].root, root_hex) != 0) {
     ++i;
   }
   if (i == srv->root_count && srv->root_count == srv->root_cap) {
     uint32_t cap = srv->root_cap == 0u ? 16u : srv->root_cap * 2u;
-    char (*next)[65] = realloc(srv->roots, (size_t)cap * sizeof(*next));
+    offered_object *next = (offered_object *)realloc(srv->roots, (size_t)cap * sizeof(*next));
     rc = next != NULL ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_OOM;
     srv->roots = next != NULL ? next : srv->roots;
     srv->root_cap = next != NULL ? cap : srv->root_cap;
   }
   if (rc == PUDN_PLAYER_OK && i == srv->root_count) {
-    snprintf(srv->roots[srv->root_count++], 65u, "%s", root_hex);
+    offered_object *o = &srv->roots[srv->root_count++];
+    memset(o, 0, sizeof(*o));
+    snprintf(o->root, sizeof(o->root), "%s", root_hex);
   }
   pthread_mutex_unlock(&srv->pex_lock);
   return rc;
+}
+
+static int by_digest(const void *a, const void *b) {
+  return memcmp(a, b, 64u);
+}
+
+/* The sorted digests of an offered object, or NULL while its descriptor is not stored */
+static char (*digests_of(node_server_state *srv, const char *root_hex, uint32_t *count))[65] {
+  char path[NODE_MAX_PATH];
+  pudn_descriptor *desc = NULL;
+  char (*mine)[65] = NULL;
+  uint32_t i = 0u;
+  pthread_mutex_lock(&srv->pex_lock);
+  while (i < srv->root_count && strcmp(srv->roots[i].root, root_hex) != 0) {
+    ++i;
+  }
+  char (*found)[65] = i < srv->root_count ? srv->roots[i].digests : NULL;
+  *count = i < srv->root_count ? srv->roots[i].count : 0u;
+  int listed = i < srv->root_count;
+  pthread_mutex_unlock(&srv->pex_lock);
+  if (found != NULL || !listed || desc_path_for(srv->descs_dir, root_hex, path) != PUDN_PLAYER_OK ||
+      pudn_descriptor_load(path, NULL, NULL, &desc) != PUDN_PLAYER_OK) {
+    return found;
+  }
+  if (desc->block_count > 0u && strcmp(desc->merkle_root, root_hex) == 0) {
+    mine = malloc((size_t)desc->block_count * sizeof(*mine));
+  }
+  if (mine != NULL) {
+    memcpy(mine, desc->digests, (size_t)desc->block_count * sizeof(*mine));
+    qsort(mine, desc->block_count, sizeof(*mine), by_digest);
+    pthread_mutex_lock(&srv->pex_lock);
+    offered_object *o = &srv->roots[i]; /* Entries are only ever added, so the place still holds */
+    if (o->digests == NULL) {
+      o->digests = mine;
+      o->count = desc->block_count;
+      mine = NULL;
+    }
+    found = o->digests;
+    *count = o->count;
+    pthread_mutex_unlock(&srv->pex_lock);
+    free(mine);
+  }
+  pudn_descriptor_free(desc);
+  return found;
+}
+
+static int is_block_of(node_server_state *srv, const char *root_hex, const char *digest_hex) {
+  uint32_t count = 0u;
+  char (*digests)[65] = digests_of(srv, root_hex, &count);
+  return digests != NULL && bsearch(digest_hex, digests, count, sizeof(*digests), by_digest) != NULL;
 }
 
 /* Objects kept from earlier runs stay available */
@@ -323,7 +388,7 @@ static int32_t offered_root(void *user, uint32_t index, char root_hex[65]) {
   pthread_mutex_lock(&srv->pex_lock);
   int32_t found = index < srv->root_count;
   if (found) {
-    memcpy(root_hex, srv->roots[index], 65u);
+    memcpy(root_hex, srv->roots[index].root, 65u);
   }
   pthread_mutex_unlock(&srv->pex_lock);
   return found;
@@ -339,7 +404,8 @@ static int32_t offered_root(void *user, uint32_t index, char root_hex[65]) {
  * DESCRIPTION
  *      Performs an X25519 + HKDF-SHA256 + ChaCha20-Poly1305 handshake and
  *      serves multiple pipelined REG, PEX, HAVE, and GETB frames over the
- *      same persistent TCP socket until BYE or EOF.
+ *      same persistent TCP socket until BYE or EOF. Every answer is about the
+ *      object the caller proved a link to, and no other one in the store.
  *
  * RETURN VALUE
  *      Always returns NULL after closing the peer socket.
@@ -377,7 +443,7 @@ static void *serve_encrypted_peer(void *arg) {
         char text[PUDN_NET_ENDPOINT_BYTES];
         seen.port = claimed.port;
         pudn_endpoint_format(&seen, text);
-        register_pex_peer(srv, text);
+        register_pex_peer(srv, sc.root_hex, text);
       }
       uint8_t ack = 1u;
       (void)pudn_secure_send_frame(&sc, PUDN_WIRE_REG, &ack, 1u);
@@ -389,21 +455,23 @@ static void *serve_encrypted_peer(void *arg) {
       int seen_asker = pudn_net_address(cfd, 1, &asker) == PUDN_PLAYER_OK;
       pthread_mutex_lock(&srv->pex_lock);
       for (uint32_t i = 0; seen_asker && i < srv->known_peer_count && w + 100u < sizeof(csv); ++i) {
-        if (pudn_endpoint_parse(srv->known_peers[i], &known) == PUDN_PLAYER_OK && pudn_net_may_share(asker.host, known.host)) {
-          w += (size_t)snprintf(csv + w, sizeof(csv) - w, "%s%s", w == 0u ? "" : ",", srv->known_peers[i]);
+        const known_peer *p = &srv->known_peers[i];
+        if (strcmp(p->root, sc.root_hex) == 0 && pudn_endpoint_parse(p->address, &known) == PUDN_PLAYER_OK &&
+            pudn_net_may_share(asker.host, known.host)) {
+          w += (size_t)snprintf(csv + w, sizeof(csv) - w, "%s%s", w == 0u ? "" : ",", p->address);
         }
       }
       pthread_mutex_unlock(&srv->pex_lock);
       (void)pudn_secure_send_frame(&sc, PUDN_WIRE_PEX, (const uint8_t *)csv, w);
     } else if (mtype == PUDN_WIRE_HAVE && is_valid_digest_hex((const char *)payload, plen)) {
-      uint8_t flag = has_verified_block_on_disk(srv->blocks_dir, (const char *)payload) ? 1u : 0u;
+      uint8_t flag = is_block_of(srv, sc.root_hex, (const char *)payload) && has_verified_block_on_disk(srv->blocks_dir, (const char *)payload) ? 1u : 0u;
       (void)pudn_secure_send_frame(&sc, PUDN_WIRE_HAVE, &flag, 1u);
     } else if (mtype == PUDN_WIRE_DESC && is_valid_digest_hex((const char *)payload, plen)) {
       char dpath[NODE_MAX_PATH];
       if (desc_path_for(srv->descs_dir, (const char *)payload, dpath) != PUDN_PLAYER_OK) {
         break;
       }
-      FILE *dfp = fopen(dpath, "rb");
+      FILE *dfp = strcmp((const char *)payload, sc.root_hex) == 0 ? fopen(dpath, "rb") : NULL;
       if (dfp == NULL) {
         (void)pudn_secure_send_frame(&sc, PUDN_WIRE_DESC, NULL, 0u);
       } else {
@@ -437,7 +505,7 @@ static void *serve_encrypted_peer(void *arg) {
       if (block_path_for(srv->blocks_dir, (const char *)payload, bpath) != PUDN_PLAYER_OK) {
         break;
       }
-      FILE *fp = fopen(bpath, "rb");
+      FILE *fp = is_block_of(srv, sc.root_hex, (const char *)payload) ? fopen(bpath, "rb") : NULL;
       if (fp == NULL) {
         (void)pudn_secure_send_frame(&sc, PUDN_WIRE_BLOCK, NULL, 0u);
       } else {
@@ -1318,11 +1386,11 @@ int main(int argc, char **argv) {
     }
     uint32_t block_count = desc->block_count;
     snprintf(g_wanted_root, sizeof(g_wanted_root), "%s", desc->merkle_root);
-    (void)offer_root(&srv, desc->merkle_root);
     /* Synced peers serve the descriptor as well as the blocks */
     if (uri_arg == NULL) {
       (void)copy_descriptor_into_store(active_pudn, srv.descs_dir);
     }
+    (void)offer_root(&srv, desc->merkle_root);
     if (peer_count == 0u) {
       pudn_descriptor_free(desc);
       return 1;
@@ -1458,6 +1526,9 @@ int main(int argc, char **argv) {
     }
     st.block_count = st.desc->block_count;
     snprintf(g_wanted_root, sizeof(g_wanted_root), "%s", st.desc->merkle_root);
+    if (uri_arg == NULL) {
+      (void)copy_descriptor_into_store(active_pudn, srv.descs_dir);
+    }
     (void)offer_root(&srv, st.desc->merkle_root);
     st.in_flight = (uint8_t *)calloc(st.block_count, 1u);
     if (st.in_flight == NULL) {

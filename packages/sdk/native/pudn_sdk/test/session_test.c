@@ -891,6 +891,56 @@ static void test_hostile_peers_and_files(void) {
   pthread_join(thread, NULL);
 }
 
+/* One request on an open session; returns how many bytes came back */
+static size_t ask(pudn_secure_conn *conn, uint8_t kind, const char *key) {
+  static uint8_t reply[PUDN_PLAYER_MAX_BLOCK_BYTES + 1u];
+  uint8_t got_kind = 0u;
+  size_t got = 0u;
+  CHECK(pudn_secure_send_frame(conn, kind, (const uint8_t *)key, strlen(key)) == PUDN_PLAYER_OK);
+  CHECK(pudn_secure_recv_frame(conn, &got_kind, reply, sizeof(reply), &got) == PUDN_PLAYER_OK);
+  CHECK(got_kind == (kind == PUDN_WIRE_GETB ? PUDN_WIRE_BLOCK : kind));
+  return kind == PUDN_WIRE_HAVE ? (size_t)(got == 1u && reply[0] == 1u) : got;
+}
+
+/* A link to one object opens nothing else the same session shares */
+static void test_one_link_one_object(void) {
+  char id[2][PUDN_SDK_ID_BYTES], root[2][65], block[2][65], address[PUDN_NET_ENDPOINT_BYTES];
+  static const char *const LEAVES[2] = { "folder/small.mp4", "mutable.bin" };
+  pudn_session *a = start("la", 0u, NULL);
+  for (int i = 0; i < 2; ++i) {
+    free(share(a, LEAVES[i], id[i]));
+    sdk_object *o = sdk_object_find(a, id[i]);
+    CHECK(o != NULL);
+    memcpy(root[i], o->desc->merkle_root, 65u);
+    memcpy(block[i], o->desc->digests[0], 65u);
+    snprintf(address, sizeof(address), "127.0.0.1:%d", 41001 + i);
+    sdk_object_add_peer(o, address, PEER_DIRECT);
+    sdk_object_release(o);
+  }
+  static const uint8_t KINDS[] = { PUDN_WIRE_DESC, PUDN_WIRE_MAP, PUDN_WIRE_PEX, PUDN_WIRE_HAVE, PUDN_WIRE_GETB };
+  pudn_secure_conn conn;
+  int fd = pudn_net_connect(PUDN_PLAYER_LOOPBACK_HOST, pudn_session_peer_port(a), 2000);
+  CHECK(fd >= 0 && pudn_secure_handshake_client(fd, PUDN_CAP_AEAD | PUDN_CAP_MAP, root[0], &conn) == PUDN_PLAYER_OK);
+  CHECK(strcmp(conn.root_hex, root[0]) == 0);
+  for (int round = 0; round < 2; ++round) { /* Again once the session has an object in focus */
+    for (size_t k = 0u; k < sizeof(KINDS); ++k) {
+      int by_block = KINDS[k] == PUDN_WIRE_HAVE || KINDS[k] == PUDN_WIRE_GETB;
+      CHECK(ask(&conn, KINDS[k], by_block ? block[0] : root[0]) > 0u);
+      if (KINDS[k] != PUDN_WIRE_PEX) {
+        CHECK(ask(&conn, KINDS[k], by_block ? block[1] : root[1]) == 0u);
+      }
+    }
+  }
+  /* While paused, the link still opens a session, and the session tells nothing */
+  CHECK(pudn_session_pause(a, id[0]) == PUDN_SDK_OK);
+  for (size_t k = 0u; k < sizeof(KINDS); ++k) {
+    CHECK(ask(&conn, KINDS[k], KINDS[k] == PUDN_WIRE_HAVE || KINDS[k] == PUDN_WIRE_GETB ? block[0] : root[0]) == 0u);
+  }
+  CHECK(ask(&conn, PUDN_WIRE_PEX, "") == 0u);
+  close(fd);
+  pudn_session_close(a);
+}
+
 static void test_edges(void) {
   char id[PUDN_SDK_ID_BYTES], other[PUDN_SDK_ID_BYTES];
   pudn_session *a = start("ea", 0u, NULL);
@@ -993,6 +1043,7 @@ int main(int argc, char **argv) {
     { "lying peer, changed and damaged files", test_hostile_peers_and_files },
     { "a descriptor that never ends", test_endless_descriptor },
     { "a peer that barely sends", test_dripping_peer },
+    { "one link opens one object", test_one_link_one_object },
     { "empty objects, bad input, dead links", test_edges },
     { "flat calls", test_flat_calls }
   };

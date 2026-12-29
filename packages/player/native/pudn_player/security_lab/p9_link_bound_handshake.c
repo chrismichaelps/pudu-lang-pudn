@@ -16,11 +16,14 @@
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include "lab_handshake.h"
 #include "pudn_format.h"
+#include "pudn_net.h"
 #include "pudn_player.h"
 
 #define HELLO_BYTES LAB_HELLO_BYTES
@@ -210,6 +213,77 @@ static void test_lan_tag_hides_the_root(void) {
   printf("  [OK] P9-LAN-01: the network announcement carries a hash, never the object ID\n");
 }
 
+/* Shares one small file from a store that keeps what earlier runs shared */
+static pid_t seed(const char *dir, const char *leaf, uint16_t port, pudn_descriptor **desc) {
+  char input[512], out[512], store[512], number[8];
+  snprintf(input, sizeof(input), "%s/%s", dir, leaf);
+  snprintf(out, sizeof(out), "%s/%s.pudn", dir, leaf);
+  snprintf(store, sizeof(store), "%s/store", dir);
+  snprintf(number, sizeof(number), "%u", (unsigned)port);
+  FILE *fp = fopen(input, "wb");
+  assert(fp != NULL && fprintf(fp, "the text of %s", leaf) > 0 && fclose(fp) == 0);
+  pid_t pid = fork();
+  assert(pid >= 0);
+  if (pid == 0) {
+    (void)freopen("/dev/null", "w", stdout);
+    execl("./packages/player/native/pudn_player/pudn_node", "pudn_node", "seed", "--data-dir", store, "--peer-port", number, "--input",
+          input, "--out-pudn", out, (char *)NULL);
+    _exit(127);
+  }
+  for (int i = 0; i < 200 && access(out, F_OK) != 0; ++i) {
+    usleep(50000);
+  }
+  assert(pudn_descriptor_load(out, NULL, NULL, desc) == PUDN_PLAYER_OK && (*desc)->block_count > 0u);
+  return pid;
+}
+
+static void stop(pid_t pid) {
+  (void)kill(pid, SIGTERM);
+  (void)waitpid(pid, NULL, 0);
+}
+
+static size_t ask(pudn_secure_conn *conn, uint8_t kind, const char *key) {
+  uint8_t reply[PUDN_DESC_CHUNK_BYTES + 1u], got_kind = 0u;
+  size_t got = 0u;
+  assert(pudn_secure_send_frame(conn, kind, (const uint8_t *)key, strlen(key)) == PUDN_PLAYER_OK);
+  assert(pudn_secure_recv_frame(conn, &got_kind, reply, sizeof(reply), &got) == PUDN_PLAYER_OK);
+  return kind == PUDN_WIRE_HAVE ? (size_t)(got == 1u && reply[0] == 1u) : got;
+}
+
+static int join_node(uint16_t port, const char *root, pudn_secure_conn *conn) {
+  int fd = pudn_net_connect(PUDN_PLAYER_LOOPBACK_HOST, port, 2000);
+  assert(fd >= 0 && pudn_secure_handshake_client(fd, CAPS, root, conn) == PUDN_PLAYER_OK);
+  return fd;
+}
+
+/* The store holds two objects; a link to one must not open the other */
+static void test_one_link_opens_one_object(void) {
+  const uint16_t port = 7941u;
+  char dir[] = "/tmp/pudn_p9_XXXXXX", command[64];
+  pudn_descriptor *first = NULL, *second = NULL;
+  pudn_secure_conn conn;
+  assert(mkdtemp(dir) != NULL);
+  stop(seed(dir, "first", port, &first));
+  pid_t node = seed(dir, "second", port, &second);
+  const pudn_descriptor *own[2] = { first, second };
+  for (int i = 0; i < 2; ++i) {
+    const pudn_descriptor *mine = own[i], *other = own[1 - i];
+    int fd = join_node(port, mine->merkle_root, &conn);
+    assert(ask(&conn, PUDN_WIRE_DESC, mine->merkle_root) > 0u && ask(&conn, PUDN_WIRE_DESC, other->merkle_root) == 0u);
+    assert(ask(&conn, PUDN_WIRE_HAVE, mine->digests[0]) == 1u && ask(&conn, PUDN_WIRE_HAVE, other->digests[0]) == 0u);
+    assert(ask(&conn, PUDN_WIRE_GETB, mine->digests[0]) > 0u && ask(&conn, PUDN_WIRE_GETB, other->digests[0]) == 0u);
+    assert(ask(&conn, PUDN_WIRE_REG, i == 0 ? "127.0.0.1:41001" : "127.0.0.1:41002") == 1u);
+    assert(ask(&conn, PUDN_WIRE_PEX, "") == strlen("127.0.0.1:41001")); /* Only the one that asked about this object */
+    close(fd);
+  }
+  stop(node);
+  pudn_descriptor_free(first);
+  pudn_descriptor_free(second);
+  snprintf(command, sizeof(command), "rm -rf %s", dir);
+  assert(system(command) == 0);
+  printf("  [OK] P9-ONE-01: a link to one object opens no other object of the same node\n");
+}
+
 int main(void) {
   signal(SIGPIPE, SIG_IGN);
   printf("=== PUDN SECURITY LAB P9: LINK-BOUND HANDSHAKE ===\n");
@@ -219,6 +293,7 @@ int main(void) {
   test_wrong_link_gets_silence();
   test_written_format();
   test_lan_tag_hides_the_root();
+  test_one_link_opens_one_object();
   printf("ALL P9 LINK-BOUND HANDSHAKE TESTS PASSED!\n");
   return 0;
 }
