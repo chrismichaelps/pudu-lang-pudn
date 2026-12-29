@@ -11,6 +11,11 @@
     "default_popup": "popup/index.html"
   },
   "background": { "service_worker": "background/index.js", "type": "module" },
+  "permissions": ["storage"],
+  "storage": { "managed_schema": "policy.json" },
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'"
+  },
   "devtools_page": "panel/devtools.html",
   "content_scripts": [
     { "matches": ["http://*/*", "https://*/*"], "js": ["page/inspector.js", "page/site.js"], "run_at": "document_start", "world": "MAIN" },

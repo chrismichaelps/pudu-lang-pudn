@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 
 const EVERY_MS = 250;
+const HIDDEN_MS = 1000;
+const MAX_TRIES = 5;
 const LOOK_EVERY = 12;
 const INSPECTOR = "globalThis[Symbol.for('pudn.inspector')]";
 
@@ -24,18 +26,33 @@ export class Page {
       const batch = await evaluate(`${INSPECTOR}?.read(${this.#since}, ${JSON.stringify(this.#epoch)})`);
       if (this.#stopped) return;
       if (Array.isArray(batch?.events)) {
-        const isNew = batch.epoch !== this.#epoch;
         this.#epoch = String(batch.epoch);
         this.#since = Number(batch.last) || 0;
-        onBatch(batch, isNew);
+        onBatch(batch, Boolean(batch.fresh));
       } else {
         this.#epoch = '';
         this.#since = 0;
         onMissing();
       }
-      this.#timer = setTimeout(turn, batch?.more ? 0 : EVERY_MS);
+      this.#timer = setTimeout(turn, batch?.more ? 0 : document.hidden ? HIDDEN_MS : EVERY_MS);
     };
     void turn();
+  }
+
+  /** Everything the page still knows, read anew, so a recording is whole however long this panel was open. */
+  async snapshot() {
+    for (let tries = 0; tries < MAX_TRIES; tries++) {
+      let batch = await evaluate(`${INSPECTOR}?.read(0, '')`);
+      if (!batch) break;
+      const whole = batch;
+      while (batch?.more) {
+        batch = await evaluate(`${INSPECTOR}?.read(${Number(batch.last)}, ${JSON.stringify(String(batch.epoch))})`);
+        if (!batch || batch.fresh) break;
+        for (const entry of batch.events) whole.events.push(entry);
+      }
+      if (batch && !batch.more && (batch === whole || !batch.fresh)) return { ...whole, now: batch.now };
+    }
+    throw new Error('The page did not answer.');
   }
 
   stop() {

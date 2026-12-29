@@ -16,7 +16,17 @@ if [[ -n "${ICONS:-}" ]]; then
   done
 fi
 
-mkdir -p dist
-rm -f dist/pudn-devtools.zip
-(cd extension && zip -qrX ../dist/pudn-devtools.zip . -x '.*')
-echo "Built dist/pudn-devtools.zip"
+# The same sources give the same bytes, so anyone can compare a package with the code it came from.
+python3 - <<'PACK'
+import hashlib, pathlib, zipfile
+
+root, out = pathlib.Path("extension"), pathlib.Path("dist/pudn-devtools.zip")
+out.parent.mkdir(exist_ok=True)
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as packed:
+    for path in sorted(p for p in root.rglob("*") if p.is_file() and not p.name.startswith(".")):
+        entry = zipfile.ZipInfo(path.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
+        entry.external_attr = 0o644 << 16
+        entry.compress_type = zipfile.ZIP_DEFLATED
+        packed.writestr(entry, path.read_bytes())
+print(hashlib.sha256(out.read_bytes()).hexdigest(), out)
+PACK

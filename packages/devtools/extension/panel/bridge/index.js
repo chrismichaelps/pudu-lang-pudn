@@ -6,5 +6,5 @@ import { Recording } from './recording.js';
 
 const FEEDS = { page: () => new Page(), recording: (text) => new Recording(text) };
 
-/** Make a feed of reports. All kinds have `follow(onBatch, onMissing)` and `stop()`. */
+/** Make a feed of reports. All kinds have `follow(onBatch, onMissing)`, `snapshot()` and `stop()`. */
 export const createFeed = (kind, source) => FEEDS[kind](source);

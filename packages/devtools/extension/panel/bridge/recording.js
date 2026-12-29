@@ -15,6 +15,7 @@ export class Recording {
   }
 
   follow(onBatch) { onBatch(this.#batch, true); }
+  async snapshot() { return this.#batch; }
   stop() {}
 }
 

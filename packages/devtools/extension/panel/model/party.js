@@ -21,6 +21,8 @@ export class Source {
   failed = 0;
   checking = 0;
   meter = new Meter();
+  slots = 0;
+  #taken = new Set();
   #times = [];
 
   constructor(number, kind, address) {
@@ -28,6 +30,17 @@ export class Source {
     this.kind = String(kind);
     this.address = String(address);
   }
+
+  /** The lowest line of the timeline that is free, so requests under way at once lie apart. */
+  takeSlot() {
+    let slot = 0;
+    while (this.#taken.has(slot)) slot += 1;
+    this.#taken.add(slot);
+    this.slots = Math.max(this.slots, slot + 1);
+    return slot;
+  }
+
+  freeSlot(slot) { this.#taken.delete(slot); }
 
   answered(waited) {
     this.#times.push(waited);

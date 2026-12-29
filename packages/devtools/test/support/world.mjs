@@ -70,6 +70,28 @@ export async function makeWorld(size = 6_000_000) {
       const reader = object.files[0].stream({ start: 3000000, end: 3300000 }); await new Response(await reader).arrayBuffer();
       await object.download(); document.title = 'Done';`)
   };
+  pages['/many.html'] = `<!DOCTYPE html><title>Many</title><script type="module">
+    const inspector = globalThis[Symbol.for('pudn.inspector')];
+    for (let i = 0; i < 1000; i++) {
+      const each = inspector.begin('download', { name: 'object ' + i, root: 'r' + i });
+      each('source', { source: 1, kind: 'relay', address: 'relay.example:443' });
+      each('ready', { name: 'object ' + i, size: 4000, signed: null, held: [0, 1], files: [], blocks: [1000, 1000, 1000, 1000] });
+      each('connect', { source: 1, others: 0, has: 4 });
+    }
+    const COUNT = 1000000;
+    const report = inspector.begin('download', { name: 'the large one', root: 'large' });
+    for (let source = 1; source <= 64; source++) report('source', { source, kind: source % 3 ? 'web' : 'relay', address: source % 3 ? 'https://mirror-' + source + '.example/film' : 'relay-' + source + '.example:443' });
+    report('ready', { name: 'the large one', size: COUNT * 65536, signed: null, held: [], blocks: new Array(COUNT).fill(65536), files: Array.from({ length: 20000 }, (_, i) => ({ path: 'folder/file ' + i, offset: i * 50 * 65536, length: 50 * 65536 })) });
+    for (let source = 1; source <= 64; source++) report('connect', { source, others: 0, has: COUNT });
+    let index = 0;
+    setInterval(() => {
+      for (let i = 0; i < 20; i++) {
+        const [source, at] = [index % 64 + 1, index++];
+        report('ask', { source, index: at, window: 8 });
+        setTimeout(() => report('answer', { source, index: at, bytes: 65536, checking: 0.1, result: at % 40 ? 'kept' : 'spare' }), 50 + source * 5);
+      }
+    }, 20);
+  </script>`;
   const read = (path) => {
     if (pages[path]) return Buffer.from(pages[path]);
     try {
@@ -80,7 +102,7 @@ export async function makeWorld(size = 6_000_000) {
   };
   const site = `http://127.0.0.1:${await listen(serveFiles(read))}`;
   return {
-    folder, site, relay, link, film,
+    folder, site, relay, link, film, listen, serveFiles, pages,
     async close() {
       for (const close of closing.reverse()) close();
       /* The browser's helpers may still write to the profile for a moment */

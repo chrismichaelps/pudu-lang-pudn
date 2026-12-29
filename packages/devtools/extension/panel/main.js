@@ -2,15 +2,19 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 
 import { createFeed } from './bridge/index.js';
+import { readPolicy } from './bridge/policy.js';
+import { redact } from './bridge/redact.js';
 import { saveRecording } from './bridge/recording.js';
 import { Ledger } from './model/ledger.js';
 import { createStatus } from './model/status.js';
 import { el, write } from './parts/dom.js';
 import { bytes, count, percent, speed } from './parts/format.js';
+import { BEHIND_MS, animate } from './parts/motion.js';
 import { Table } from './parts/table.js';
 import { createView, titleOf, viewKinds } from './views/index.js';
 
 const DRAW_MS = 250;
+const MANY = 8;
 const element = (id) => document.getElementById(id);
 
 const NOTHING = {
@@ -29,16 +33,17 @@ class Panel {
   #views = new Map();
   #tabs = new Map();
   #now = 0;
+  #shown = null;
   #table = new Table('Objects', [
-    { title: 'Name', value: ({ name }) => name, wide: true },
-    { title: 'Size', number: true, value: ({ size, isReady }) => (isReady ? bytes(size) : '\u2013') },
-    { title: 'Here', number: true, fill: (cell, work) => this.#progress(cell, work) },
-    { title: 'State', fill: (cell, work) => this.#status(cell, work) },
-    { title: 'Down', number: true, value: ({ down }) => speed(down.rate(this.#now)) },
-    { title: 'Up', number: true, value: ({ up }) => speed(up.rate(this.#now)) },
+    { title: 'Name', value: ({ name }) => name, by: ({ name }) => name.toLowerCase(), wide: true },
+    { title: 'Size', number: true, value: ({ size, isReady }) => (isReady ? bytes(size) : '\u2013'), by: ({ size }) => size },
+    { title: 'Here', number: true, fill: (cell, work) => this.#progress(cell, work), by: ({ progress }) => progress },
+    { title: 'State', fill: (cell, work) => this.#status(cell, work), by: (work) => createStatus(work).name },
+    { title: 'Down', number: true, value: ({ down }) => speed(down.rate(this.#now)), by: ({ down }) => down.rate(this.#now) },
+    { title: 'Up', number: true, value: ({ up }) => speed(up.rate(this.#now)), by: ({ up }) => up.rate(this.#now) },
     { title: 'Sources', number: true, value: ({ connected, sources, info }) => `${count(connected)} of ${count(info?.peersKnown ?? sources.size)}` },
     { title: 'Takers', number: true, hint: 'Peers that take blocks from here', value: ({ listeners }) => count(listeners) }
-  ], { onSelect: (id) => this.#select(id) });
+  ], { onSelect: (id) => this.#select(id), empty: 'No object has this in its name or root.' });
 
   constructor() {
     element('works').append(this.#table.element);
@@ -51,12 +56,23 @@ class Panel {
     element('reload').addEventListener('click', () => chrome.devtools.inspectedWindow.reload({}));
     element('open').addEventListener('click', () => element('file').click());
     element('file').addEventListener('change', () => void this.#open());
-    element('save').addEventListener('click', () => this.#save());
+    element('save').addEventListener('click', () => void this.#save((whole) => whole));
+    element('save-redacted').addEventListener('click', () => void this.#save(redact));
+    element('find').addEventListener('input', () => this.#draw());
     element('live').addEventListener('click', () => this.follow('page'));
     this.#turnTo(this.#kind);
-    setInterval(() => this.#draw(), DRAW_MS);
+    setInterval(() => document.hidden || this.#draw(), DRAW_MS);
+    animate(() => this.#shown && this.#views.get(this.#kind).frame?.(this.#shown, this.#clock()));
     addEventListener('resize', () => this.#draw());
   }
+
+  /** Show only the ways to save that the policy leaves open. */
+  obey({ recordings }) {
+    element('save').hidden = recordings !== 'full';
+    element('save-redacted').hidden = recordings === 'off';
+  }
+
+  #clock() { return this.#ledger.clock(this.#isLive) - (this.#isLive ? BEHIND_MS : 0); }
 
   follow(kind, source) {
     const feed = createFeed(kind, source);
@@ -93,8 +109,15 @@ class Panel {
     }
   }
 
-  #save() {
-    const address = URL.createObjectURL(new Blob([saveRecording(this.#ledger)], { type: 'application/json' }));
+  async #save(prepare) {
+    let text;
+    try {
+      text = saveRecording(prepare(await this.#feed.snapshot()));
+    } catch (error) {
+      this.#complain(`Nothing was saved. ${error.message}`);
+      return;
+    }
+    const address = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
     el('a', { href: address, download: 'pudn-recording.json' }).click();
     setTimeout(() => URL.revokeObjectURL(address), 1000);
   }
@@ -137,12 +160,14 @@ class Panel {
   }
 
   #draw() {
-    this.#now = this.#ledger.clock(this.#isLive);
+    this.#now = this.#clock();
     const works = [...this.#ledger.works.values()];
     element('content').hidden = works.length === 0;
     element('nothing').hidden = works.length > 0;
-    element('save').disabled = works.length === 0;
+    element('save').disabled = element('save-redacted').disabled = works.length === 0;
+    element('find').hidden = works.length <= MANY;
     if (works.length === 0) {
+      this.#shown = null;
       write(element('summary'), 'PUDN');
       const [title, text, reload] = NOTHING[this.#isMissing ? 'missing' : 'quiet'];
       write(element('nothing').querySelector('h2'), title);
@@ -153,8 +178,10 @@ class Panel {
     const sum = (meter) => speed(works.reduce((total, work) => total + work[meter].rate(this.#now), 0));
     write(element('summary'), `${works.length === 1 ? 'One object' : `${count(works.length)} objects`}, down ${sum('down')}, up ${sum('up')}`);
     if (!this.#ledger.works.has(this.#selected)) this.#selected = works[0].id;
-    this.#table.update(works, ({ id }) => id, this.#selected);
-    this.#views.get(this.#kind).show(this.#ledger.works.get(this.#selected), this.#now);
+    this.#shown = this.#ledger.works.get(this.#selected);
+    const wanted = works.length > MANY ? element('find').value.trim().toLowerCase() : '';
+    this.#table.update(wanted ? works.filter(({ name, root }) => name.toLowerCase().includes(wanted) || root.startsWith(wanted)) : works, ({ id }) => id, this.#selected);
+    this.#views.get(this.#kind).show(this.#shown, this.#now);
   }
 }
 
@@ -162,4 +189,6 @@ const matchTheme = (theme) => { document.documentElement.dataset.theme = theme =
 matchTheme(chrome.devtools?.panels.themeName);
 chrome.devtools?.panels.setThemeChangeHandler?.(matchTheme);
 
-new Panel().follow('page');
+const panel = new Panel();
+panel.obey(await readPolicy());
+panel.follow('page');

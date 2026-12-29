@@ -2,9 +2,12 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 // The inspector and the panel's model, with the real package reporting to them.
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { Recording, saveRecording } from '../extension/panel/bridge/recording.js';
+import { readPolicy } from '../extension/panel/bridge/policy.js';
+import { redact } from '../extension/panel/bridge/redact.js';
 import { Ledger } from '../extension/panel/model/ledger.js';
 import { Meter } from '../extension/panel/model/meter.js';
 import { createStatus } from '../extension/panel/model/status.js';
@@ -36,6 +39,15 @@ function readAll(ledger = new Ledger(), from = { last: 0, epoch: '' }) {
   } while (batch.more);
   return { ledger, batch };
 }
+/** All of it as a recording holds it. */
+const whole = () => {
+  const batch = overWire(inspector().read(0, ''));
+  for (let next = batch; next.more;) {
+    next = overWire(inspector().read(next.last, next.epoch));
+    batch.events.push(...next.events);
+  }
+  return batch;
+};
 const newest = (ledger) => [...ledger.works.values()].at(-1);
 
 test('a share and a download through a relay, seen from both ends', async () => {
@@ -63,6 +75,23 @@ test('a share and a download through a relay, seen from both ends', async () => 
   assert.ok(readAll().ledger.works.get(share.id).isClosed);
 });
 
+test('a download that is passed on is one object with traffic both ways', async () => {
+  const blob = new Blob([randomBytes(200_000)]);
+  const first = await shareObject(await createDescriptor([{ path: 'on.bin', blob }], { blockSize: 65536 }), { relays: [world.relay] });
+  const middle = await openLink(first.link);
+  await middle.download();
+  first.close();
+  await middle.share();
+  const last = await openLink(first.link);
+  await last.download();
+  const works = [...readAll().ledger.works.values()].filter(({ name }) => name === 'on.bin');
+  assert.deepEqual(works.map(({ kind }) => kind), ['share', 'download', 'download']);
+  assert.equal(works[1].down.total, 200_000);
+  assert.equal(works[1].up.total, 200_000);
+  assert.equal(works[1].listeners, 1);
+  for (const each of [last, middle]) each.close();
+});
+
 test('a session object reports without the address that opens its file', () => {
   const info = { id: 'a', state: 'downloading', name: 'n', link: 'pudn://v1/x', streamUrl: 'http://127.0.0.1/secret', path: '/Users/someone/n', totalBytes: 100, doneBytes: 0, blockCount: 4, doneBlocks: 0, uploadedBytes: 0, peersActive: 2, peersKnown: 3 };
   const object = new PudnObject({ watch() {} }, info);
@@ -72,7 +101,7 @@ test('a session object reports without the address that opens its file', () => {
   assert.equal(work.progress, 0.5);
   assert.equal(work.down.total, 50);
   assert.equal(createStatus(work).name, 'Downloading');
-  assert.doesNotMatch(saveRecording(ledger), /secret|someone/);
+  assert.doesNotMatch(saveRecording(whole()), /secret|someone/);
   object.emit('removed', object);
   assert.ok(newest(readAll().ledger).isClosed);
 });
@@ -94,9 +123,71 @@ test('a long download keeps its totals after its first reports are let go', () =
   assert.equal(work.sum('answers'), COUNT);
   assert.equal(work.connected, 1);
   const again = new Ledger();
-  new Recording(saveRecording(ledger)).follow((batch) => again.add(batch));
+  new Recording(saveRecording(whole())).follow((batch) => again.add(batch));
   assert.equal(newest(again).down.total, COUNT * 10);
   assert.ok(newest(again).isWhole);
+});
+
+test('a recording without names holds none, and still adds up', () => {
+  const report = inspector().begin('download', { root: 'SECRET', name: 'SECRET', link: 'pudn://SECRET' });
+  report('source', { source: 1, kind: 'web', address: 'http://SECRET/' });
+  report('ready', { name: 'SECRET', size: 20, signed: 'SECRET', held: [], files: [{ path: 'SECRET', offset: 0, length: 20 }], blocks: [10, 10] });
+  report('answer', { source: 1, index: 0, bytes: 10, checking: 0, result: 'kept' });
+  report('lost', { source: 1, reason: 'SECRET', last: false });
+  report('something', { new: 'SECRET' });
+  const text = saveRecording(redact(whole()));
+  assert.doesNotMatch(text, /SECRET|127\.0\.0\.1|film|both\.bin/);
+  const ledger = new Ledger();
+  new Recording(text).follow((batch) => ledger.add(batch));
+  assert.equal(newest(ledger).progress, 0.5);
+});
+
+test('the policy of an organisation is followed, and without one all is allowed', async () => {
+  assert.deepEqual(await readPolicy(), { recordings: 'full' });
+  globalThis.chrome = { storage: { managed: { get: async (usual) => ({ ...usual, recordings: 'redacted' }) } } };
+  assert.deepEqual(await readPolicy(), { recordings: 'redacted' });
+  delete globalThis.chrome;
+});
+
+test('a million blocks, a thousand objects and a reader that falls behind', () => {
+  const COUNT = 1_000_000;
+  const report = inspector().begin('download', { root: 'm', name: 'million' });
+  for (let source = 1; source <= 64; source++) report('source', { source, kind: 'web', address: `http://${source}/` });
+  report('ready', { name: 'million', size: COUNT * 65536, signed: null, held: [], files: [], blocks: new Array(COUNT).fill(65536) });
+  const { ledger, batch } = readAll();
+  assert.ok(JSON.stringify(batch).length < 5_000_000);
+  for (let index = 0; index < COUNT / 10; index++) report('answer', { source: index % 64 + 1, index, bytes: 65536, checking: 0, result: 'kept' });
+  const late = overWire(inspector().read(batch.last, batch.epoch));
+  assert.ok(late.fresh, 'reports it never saw are gone, so it starts over');
+  const began = performance.now();
+  const { ledger: again } = readAll();
+  assert.ok(performance.now() - began < 3000);
+  assert.equal(newest(again).here, COUNT / 10);
+  assert.equal(newest(again).down.total, COUNT / 10 * 65536);
+  assert.equal(newest(ledger).here, 0);
+  for (let i = 0; i < 3000; i++) {
+    const each = inspector().begin('download', { name: `object ${i}` });
+    each('ready', { name: `object ${i}`, size: 1, signed: null, held: [0], files: [], blocks: [1] });
+    each('close');
+  }
+  const { ledger: many } = readAll();
+  assert.ok(many.works.size <= 2000);
+  assert.ok([...many.works.values()].some(({ name }) => name === 'million'), 'a work that runs is never dropped');
+});
+
+test('peers that left are added up', () => {
+  const report = inspector().begin('share', { name: 'busy' });
+  report('ready', { name: 'busy', size: 10, signed: null, held: [0], files: [], blocks: [10] });
+  for (let caller = 1; caller <= 9000; caller++) {
+    report('caller', { caller });
+    report('sent', { caller, index: 0, bytes: 10 });
+    report('left', { caller });
+  }
+  const work = newest(readAll().ledger);
+  assert.equal(work.up.total, 90_000);
+  assert.ok(work.callers.size <= 500);
+  assert.equal(work.gone.count + work.callers.size, 9000);
+  assert.equal(work.listeners, 0);
 });
 
 test('a reader that follows gets each report once, and one from another page starts over', () => {
@@ -107,7 +198,8 @@ test('a reader that follows gets each report once, and one from another page sta
   assert.deepEqual(next.events.map(({ event }) => event), ['source']);
   ledger.add(next);
   assert.equal(newest(ledger).sources.size, 1);
-  assert.equal(inspector().read(batch.last, 'another').events[0].number, 1);
+  assert.ok(inspector().read(batch.last, 'another').fresh);
+  assert.ok(!inspector().read(batch.last, batch.epoch).fresh);
 });
 
 test('reports that make no sense are left out', () => {
@@ -117,7 +209,7 @@ test('reports that make no sense are left out', () => {
   const ledger = new Ledger();
   ledger.add({ now: 1, events: [
     { number: 1, at: 0, work: 1, event: 'begin', detail: { kind: 'constructor', name: '<b>x' } },
-    { number: 2, at: 0, work: 1, event: 'ready', detail: { blocks: 'no' } },
+    { number: 2, at: 0, work: 1, event: 'ready', detail: { blocks: 5 } },
     { number: 3, at: 0, work: 1, event: 'toString', detail: null },
     { number: 4, at: 0, work: 9, event: 'ask', detail: {} },
     { number: 5, at: 0, work: 1, event: 'source', detail: { source: 1, kind: 'web', address: 'here' } }

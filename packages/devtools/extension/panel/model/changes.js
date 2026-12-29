@@ -32,7 +32,8 @@ const CHANGES = {
     place.checking += checking;
     place.meter.add(at, bytes);
     work.down.add(at, bytes);
-    if (result === 'kept') work.keep(index, source);
+    work.flows.push({ at, source, bytes, result });
+    if (result === 'kept') work.keep(index, source, at);
     else place[result === 'forged' ? 'forged' : 'spare'] += 1;
   },
 
@@ -41,7 +42,7 @@ const CHANGES = {
     work.settle(source, index, at, 'failed');
   },
 
-  wait: (work, { index, waited }, at) => work.waits.push({ index, from: at - waited, to: at }),
+  wait: (work, { index, waited }, at) => work.wait(index, at - waited, at),
 
   caller: (work, { caller }) => work.caller(caller),
 
@@ -50,9 +51,10 @@ const CHANGES = {
     peer.blocks += 1;
     peer.meter.add(at, bytes);
     work.up.add(at, bytes);
+    work.flows.push({ at, caller, bytes, result: 'sent' });
   },
 
-  left: (work, { caller }) => { work.caller(caller).left = true; },
+  left: (work, { caller }) => work.leave(caller),
 
   state: (work, { info }, at) => work.update?.(info, at),
 
@@ -69,19 +71,23 @@ export function createChange({ event, detail, at }) {
 }
 
 /** Take in the sums of what happened before the first report that is still kept. */
-export function recall(work, { held = [], sources = {}, callers = {}, states = {}, info = null }, at) {
-  for (const [index, source] of held) work.keep(index, source);
+export function recall(work, { origins = [], sources = {}, callers = {}, states = {}, gone = null, info = null }, at) {
+  work.recall(origins);
   for (const [number, sum] of Object.entries(sources)) {
     const place = work.source(Number(number));
-    for (const field of ['answers', 'spare', 'forged', 'failed']) place[field] += Number(sum[field]) || 0;
+    for (const field of ['answers', 'spare', 'forged', 'failed', 'checking']) place[field] += Number(sum[field]) || 0;
     place.meter.total += Number(sum.bytes) || 0;
     work.down.total += Number(sum.bytes) || 0;
   }
   for (const [number, sum] of Object.entries(callers)) {
     const peer = work.caller(Number(number));
-    Object.assign(peer, { blocks: Number(sum.blocks) || 0, left: Boolean(sum.left) });
+    Object.assign(peer, { blocks: Number(sum.blocks) || 0 });
     peer.meter.total += Number(sum.bytes) || 0;
     work.up.total += Number(sum.bytes) || 0;
+  }
+  if (gone) {
+    for (const field of Object.keys(work.gone)) work.gone[field] += Number(gone[field]) || 0;
+    work.up.total += Number(gone.bytes) || 0;
   }
   for (const [event, detail] of Object.values(states)) createChange({ event, detail, at })?.(work);
   if (info) work.update?.(info, at);

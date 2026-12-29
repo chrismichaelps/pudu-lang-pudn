@@ -1,0 +1,12 @@
+{
+  "$schema": "http://json-schema.org/draft-03/schema#",
+  "type": "object",
+  "properties": {
+    "recordings": {
+      "title": "What a saved recording may hold",
+      "description": "full: everything the panel shows. redacted: timings and sizes, without names, links and addresses. off: nothing can be saved.",
+      "type": "string",
+      "enum": ["full", "redacted", "off"]
+    }
+  }
+}

@@ -22,13 +22,13 @@ export class Peers {
   #now = 0;
   #work = null;
   #sources = new Table('Sources', [
-    { title: 'Address', value: ({ address }) => address, wide: true },
+    { title: 'Address', value: ({ address }) => address, by: ({ address }) => address, wide: true },
     { title: 'Route', value: ({ kind }) => ROUTES[kind] ?? kind },
-    { title: 'State', fill: showState },
-    { title: 'Speed', number: true, value: ({ meter }) => speed(meter.rate(this.#now)) },
-    { title: 'Received', number: true, value: ({ meter }) => bytes(meter.total) },
+    { title: 'State', fill: showState, by: ({ state }) => state },
+    { title: 'Speed', number: true, value: ({ meter }) => speed(meter.rate(this.#now)), by: ({ meter }) => meter.rate(this.#now) },
+    { title: 'Received', number: true, value: ({ meter }) => bytes(meter.total), by: ({ meter }) => meter.total },
     { title: 'Has', number: true, hint: 'The part of the object this source offers', value: ({ has }) => (has === null || !this.#work.blocks.length ? orNothing(null) : percent(has / this.#work.blocks.length)) },
-    { title: 'Answer', number: true, hint: 'The time half of its last answers took', value: (source) => delay(source.delay()) },
+    { title: 'Answer', number: true, hint: 'The time half of its last answers took', value: (source) => delay(source.delay()), by: (source) => source.delay() ?? Infinity },
     { title: 'Slowest 5%', number: true, hint: 'The time all but the slowest twentieth of its last answers took', value: (source) => delay(source.delay(0.95)) },
     { title: 'Open', number: true, hint: 'Requests under way, and how many may be', value: ({ open, window }) => (window ? `${open} of ${window}` : orNothing(null)) },
     { title: 'Twice', number: true, hint: 'Blocks that another source brought first', value: ({ spare }) => count(spare) },
@@ -39,13 +39,14 @@ export class Peers {
   #callers = new Table('Peers that take blocks from here', [
     { title: 'Peer', value: ({ number }) => `Peer ${number}` },
     { title: 'State', value: ({ left }) => (left ? 'Left' : 'Connected') },
-    { title: 'Speed', number: true, value: ({ meter }) => speed(meter.rate(this.#now)) },
-    { title: 'Sent', number: true, value: ({ meter }) => bytes(meter.total) },
+    { title: 'Speed', number: true, value: ({ meter }) => speed(meter.rate(this.#now)), by: ({ meter }) => meter.rate(this.#now) },
+    { title: 'Sent', number: true, value: ({ meter }) => bytes(meter.total), by: ({ meter }) => meter.total },
     { title: 'Blocks', number: true, value: ({ blocks }) => count(blocks) }
   ], { empty: 'Nobody takes blocks from this page.' });
 
+  #gone = el('p', { className: 'quiet' });
   #session = el('p', { className: 'empty' });
-  #lists = el('div', {}, el('h2', { text: 'Receives from' }), this.#sources.element, el('h2', { text: 'Sends to' }), this.#callers.element);
+  #lists = el('div', {}, el('h2', { text: 'Receives from' }), this.#sources.element, el('h2', { text: 'Sends to' }), this.#callers.element, this.#gone);
 
   constructor() { this.element = el('div', { className: 'peers' }, this.#session, this.#lists); }
 
@@ -59,6 +60,8 @@ export class Peers {
       return;
     }
     this.#sources.update([...work.sources.values()], ({ number }) => number);
-    this.#callers.update([...work.callers.values()].sort((a, b) => a.left - b.left || b.number - a.number).slice(0, 200), ({ number }) => number);
+    this.#callers.update([...work.callers.values()].sort((a, b) => a.left - b.left || b.number - a.number), ({ number }) => number);
+    this.#gone.hidden = work.gone.count === 0;
+    write(this.#gone, `${count(work.gone.count)} earlier peers took ${bytes(work.gone.bytes)} in ${count(work.gone.blocks)} blocks.`);
   }
 }

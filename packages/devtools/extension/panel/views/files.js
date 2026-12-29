@@ -22,21 +22,31 @@ function hereOf(work, starts, { offset, length }) {
   return sum;
 }
 
-const MOST = 1000;
+function startsOf(blocks) {
+  const starts = new Float64Array(blocks.length);
+  for (let index = 1; index < blocks.length; index++) starts[index] = starts[index - 1] + blocks[index - 1];
+  return starts;
+}
 
 /** The files of an object, and how much of each is here. */
 export class Files {
   #table = new Table('Files', [
-    { title: 'Path', value: ({ path }) => path, wide: true },
-    { title: 'Size', number: true, value: ({ length }) => bytes(length) },
-    { title: 'Here', number: true, value: ({ here, length }) => percent(length > 0 ? here / length : 1) }
+    { title: 'Path', value: ({ path }) => path, wide: true, by: ({ path }) => path },
+    { title: 'Size', number: true, value: ({ length }) => bytes(length), by: ({ length }) => length },
+    { title: 'Here', number: true, value: ({ here, length }) => percent(length > 0 ? here / length : 1), by: ({ here, length }) => (length > 0 ? here / length : 1) }
   ], { empty: 'The files are not known.' });
+
+  #work = null;
+  #here = -1;
+  #files = null;
+  #starts = null;
 
   constructor() { this.element = this.#table.element; }
 
   show(work) {
-    let at = 0;
-    const starts = work.blocks.map((length) => (at += length) - length);
-    this.#table.update(work.files.slice(0, MOST).map((file) => ({ ...file, here: hereOf(work, starts, file) })), ({ path }) => path);
+    if (work === this.#work && work.here === this.#here && work.files === this.#files) return;
+    if (work.files !== this.#files) this.#starts = startsOf(work.blocks);
+    [this.#work, this.#here, this.#files] = [work, work.here, work.files];
+    this.#table.update(work.files.map((file) => ({ ...file, here: hereOf(work, this.#starts, file) })), ({ path }) => path);
   }
 }

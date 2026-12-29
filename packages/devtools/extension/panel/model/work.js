@@ -1,11 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Chris M. Perez Santiago
 
+import { Journal } from './journal.js';
 import { Meter } from './meter.js';
 import { Caller, Source } from './party.js';
 
 const MAX_BLOCKS = 1_000_000;
 const MAX_REQUESTS = 20000;
+const MAX_CHANGES = 20000;
+const MAX_WAITS = 4000;
+const MAX_LEFT = 500;
+
+const clean = (number) => Math.max(0, Number(number) || 0);
+
+/** Writes out pairs of a value and how often it follows itself. */
+function spread(runs, List, most) {
+  const count = runs.reduce((sum, [, times]) => sum + clean(times), 0);
+  const list = new List(Math.min(count, most));
+  let at = 0;
+  for (const [value, times] of runs) {
+    list.fill(clean(value), at, at + clean(times));
+    at += clean(times);
+  }
+  return list;
+}
 
 export const BLOCK = Object.freeze({ missing: 0, asked: 1, here: 2 });
 
@@ -16,7 +34,7 @@ export class Work {
   size = 0;
   signed = null;
   files = [];
-  blocks = [];
+  blocks = new Uint32Array(0);
   states = new Uint8Array(0);
   origins = new Uint32Array(0);
   here = 0;
@@ -30,7 +48,12 @@ export class Work {
   info = null;
   down = new Meter();
   up = new Meter();
+  longest = 0;
+  changes = new Journal(MAX_CHANGES);
+  flows = new Journal(MAX_CHANGES);
+  gone = { count: 0, blocks: 0, bytes: 0 };
   #open = new Map();
+  #askers = new Map();
 
   constructor(id, kind, { root, link, name } = {}, at = 0) {
     this.id = id;
@@ -46,19 +69,25 @@ export class Work {
     this.name = String(name || this.name);
     this.size = Number(size) || 0;
     this.signed = signed ? String(signed) : null;
-    this.blocks = blocks.slice(0, MAX_BLOCKS).map(Number);
+    this.blocks = spread(blocks, Uint32Array, MAX_BLOCKS);
     this.files = files.map(({ path, offset, length }) => ({ path: String(path), offset: Number(offset), length: Number(length) }));
     this.states = new Uint8Array(this.blocks.length);
     this.origins = new Uint32Array(this.blocks.length);
-    for (const index of held) this.keep(index, 0);
+    for (const [first, times] of held) for (let index = first; index < first + times && index < this.blocks.length; index++) this.keep(index, 0);
   }
 
-  keep(index, source) {
+  /** Take in who brought each block, as runs of source numbers with 0 for a block that is not here. */
+  recall(origins) {
+    spread(origins, Uint32Array, MAX_BLOCKS).forEach((source, index) => source > 0 && this.keep(index, source));
+  }
+
+  keep(index, source, at = 0) {
     if (!(index in this.states) || this.states[index] === BLOCK.here) return;
     this.states[index] = BLOCK.here;
     this.origins[index] = source;
     this.here += 1;
     this.hereBytes += this.blocks[index];
+    if (at > 0) this.changes.push({ at, index });
   }
 
   source(number) {
@@ -73,13 +102,34 @@ export class Work {
     return this.callers.get(number);
   }
 
+  /** Peers that left are kept for a while, and then only their sums. */
+  leave(number) {
+    this.caller(number).left = true;
+    if (this.callers.size <= MAX_LEFT) return;
+    const old = [...this.callers.values()].find(({ left }) => left);
+    this.callers.delete(old.number);
+    this.gone.count += 1;
+    this.gone.blocks += old.blocks;
+    this.gone.bytes += old.meter.total;
+  }
+
   ask(source, index, at) {
-    const request = { source, index, from: at, to: null, bytes: 0, checking: 0, result: 'open' };
+    const slot = this.source(source).takeSlot();
+    const request = { source, index, slot, from: at, to: null, bytes: 0, checking: 0, result: 'open' };
     this.#open.set(`${source} ${index}`, request);
     this.requests.push(request);
     if (this.requests.length > MAX_REQUESTS) this.requests.splice(0, MAX_REQUESTS / 4);
-    if (this.states[index] === BLOCK.missing) this.states[index] = BLOCK.asked;
+    this.#askers.set(index, (this.#askers.get(index) ?? 0) + 1);
+    if (this.states[index] === BLOCK.missing) {
+      this.states[index] = BLOCK.asked;
+      this.changes.push({ at, index });
+    }
     this.source(source).open += 1;
+  }
+
+  wait(index, from, to) {
+    this.waits.push({ index, from, to });
+    if (this.waits.length > MAX_WAITS) this.waits.splice(0, MAX_WAITS / 4);
   }
 
   /** Ends a request; null when its start was not seen. */
@@ -91,8 +141,34 @@ export class Work {
     Object.assign(request, { to: at, bytes, checking, result });
     const place = this.source(source);
     place.open = Math.max(0, place.open - 1);
-    if (this.states[index] === BLOCK.asked && ![...this.sources.keys()].some((other) => this.#open.has(`${other} ${index}`))) this.states[index] = BLOCK.missing;
+    place.freeSlot(request.slot);
+    this.longest = Math.max(this.longest, at - request.from);
+    const askers = this.#askers.get(index) - 1;
+    if (askers > 0) this.#askers.set(index, askers);
+    else this.#askers.delete(index);
+    if (this.states[index] === BLOCK.asked && askers === 0 && result !== 'kept') {
+      this.states[index] = BLOCK.missing;
+      this.changes.push({ at, index });
+    }
     return request;
+  }
+
+  /** The requests that touch a time, found without reading all of them. */
+  requestsIn(from, to) {
+    const { requests } = this;
+    let low = 0;
+    let high = requests.length;
+    /* None that ended lasted longer than the longest, so earlier ones are over, or still open */
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (requests[middle].from < from - this.longest) low = middle + 1;
+      else high = middle;
+    }
+    const found = [...this.#open.values()].filter((request) => request.from < from - this.longest);
+    for (let place = low; place < requests.length && requests[place].from <= to; place++) {
+      if ((requests[place].to ?? Infinity) >= from) found.push(requests[place]);
+    }
+    return found;
   }
 
   get connected() { return [...this.sources.values()].filter(({ state }) => state === 'connected').length; }

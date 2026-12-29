@@ -22,8 +22,8 @@ export async function until(ask, ms = 20000) {
   }
 }
 
-export async function browse(folder) {
-  const flags = ['--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--window-size=1280,860', '--no-first-run', '--mute-audio', `--user-data-dir=${join(folder, 'profile')}`, 'about:blank'];
+export async function browse(folder, { more = [], isSeen = false } = {}) {
+  const flags = [...(isSeen ? [] : ['--headless=new']), '--remote-debugging-pipe', '--enable-unsafe-extension-debugging', '--window-size=1280,860', '--no-first-run', '--mute-audio', ...more, `--user-data-dir=${join(folder, 'profile')}`, 'about:blank'];
   const [command, args] = process.platform === 'darwin' ? ['/usr/bin/arch', ['-arm64', '-x86_64', chrome, ...flags]] : [chrome, process.env.CI ? ['--no-sandbox', ...flags] : flags];
   const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
   const waiting = new Map();
