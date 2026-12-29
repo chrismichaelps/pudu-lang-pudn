@@ -1,0 +1,21 @@
+<!doctype html>
+<!-- The link preview and the banner of the README, drawn by icons/build.sh: the opening of the home
+     page, with the eye running off the bottom edge. Another size is another window size. -->
+<html lang="en">
+<meta charset="utf-8">
+<title>PUDN</title>
+<style>
+  @font-face { font-family: "Funnel Display"; src: url("../template/public/fonts/funnel-display.woff2"); font-weight: 300 800; }
+  * { box-sizing: border-box; margin: 0; }
+  body { position: relative; height: 100vh; overflow: hidden; background: #e3271b; color: #fff; font-family: "Funnel Display"; }
+  div { position: absolute; left: 6vw; top: 50%; width: 52vw; transform: translateY(-50%); }
+  h1 { font-size: min(12.5vw, 28vh); font-weight: 700; line-height: .9; letter-spacing: -.01em; }
+  p { margin-top: min(2.6vw, 5vh); font-size: min(3.7vw, 9.4vh); font-weight: 600; line-height: 1.12; letter-spacing: -.015em; }
+  img { --high: min(108vh, 47vw); position: absolute; right: 3.5vw; bottom: calc(var(--high) * -.14); height: var(--high); }
+</style>
+<div>
+  <h1>PUDN</h1>
+  <p>Share a file with a link.<br>Play it while it arrives.</p>
+</div>
+<img src="../template/public/mark-white.svg" alt="">
+</html>

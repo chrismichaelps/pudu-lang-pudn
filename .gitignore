@@ -23,7 +23,7 @@ node_modules/
 *.swp
 
 # Local governance and discovery documents; never committed.
-docs/
+/docs/
 fmcf.md
 spec.pdf
 
