@@ -1,120 +1,72 @@
 ![PUDN: share a file with a link, play it while it arrives](website/template/public/banner.png)
 
-# pudu-lang-pudn
+# Pudu Data Network (PUDN)
 
-This repository holds the Pudu Data Network (PUDN) protocol, the native C11 player engine, the SDK, the desktop application, and the website.
+PUDN is a peer-to-peer protocol for sharing files by link. A link pins the exact content through the root of a SHA-256 Merkle tree, so a receiver verifies every block no matter which peer sent it. Peers exchange blocks over encrypted connections and may fetch from several sources at once. A reader can open or play a file while it is still arriving. Peers that cannot reach each other directly meet through a relay, which carries only encrypted traffic. This repository holds the reference implementation.
 
-The repository is structured as a Pudu workspace (`pudu.toml`) containing four packages:
+## Status
 
-- [`packages/core`](packages/core/pudu.toml) (`@chrismichaelps/pudu-lang-pudn/core`, root `Pudn`) — content-addressed block verification over domain-separated SHA-256 Merkle trees, canonical signed manifests and `.pudn` descriptors, `pudn://` content-pinned URIs, multi-source scheduling, progressive range streaming, delay-tolerant store-carry-forward bundles, causal event feeds with CRDT convergence, tenant-scoped policy enforcement, and the C11 native accelerator ([`packages/core/native/pudn_accel/`](packages/core/native/pudn_accel/)).
-- [`packages/player`](packages/player/pudu.toml) (`@chrismichaelps/pudu-lang-pudn/player`, root `PudnPlayer`) — format-agnostic C11 verified media and file player engine ([`packages/player/native/pudn_player/`](packages/player/native/pudn_player/)) providing multi-container probing (MP4/MOV, WebM, MKV, MP3, FLAC, Ogg, WAV, PNG/JPEG/WebP/GIF, PDF, and arbitrary binary), on-the-fly `.srt` to WebVTT subtitle conversion, RFC 9110 HTTP/1.1 `206 Partial Content` Range streaming with external player and LAN casting bind support, and POSIX TCP binary peer block exchange.
-- [`packages/sdk`](packages/sdk/README.md) (`@chrismichaelps/pudu-lang-pudn/sdk`, root `PudnSdk`) — the primary SDK is the Pudu package ([`packages/sdk/src/`](packages/sdk/src/PudnSdk.pudu)), which runs the native engine inside the Pudu program with no separate process. The C library `libpudn_sdk` and the `pudn` command ([`packages/sdk/native/pudn_sdk/`](packages/sdk/native/pudn_sdk/)) and the JavaScript package `@chrismichaelps/pudn` ([`packages/sdk/js/`](packages/sdk/js/README.md)) are secondary.
-- [`packages/desktop`](packages/desktop/README.md) (`@chrismichaelps/pudu-lang-pudn/desktop`, root `PudnDesktop`) — the PUDN desktop app, written in Pudu on `Std.Desktop` over the SDK: a library of shared and downloading items, a player that plays while downloading, and settings. See [`packages/desktop/README.md`](packages/desktop/README.md).
+PUDN is under active development, and its interfaces are not frozen. The test suite runs on macOS and Linux. Windows is not supported. The protocol has been measured on simulated networks. It has not yet been validated between independent networks on the public internet, and no outside security auditor has reviewed it. This software should be treated as research software.
 
-The workspace is under active development; interfaces are not yet frozen. Architectural records and module specifications are maintained in [`wiki/`](wiki/00-INDEX.md). The source of the website is in [`website/`](website/).
+## Organization
 
-## Quick start
+The protocol is written in Pudu. Hashing, networking, and media handling run in C11 for speed. The table maps each part of the repository to its purpose.
 
-Use the Pudu SDK from a Pudu program. Install the engine to a folder, then point the system loader at it (`DYLD_LIBRARY_PATH` on macOS, `LD_LIBRARY_PATH` on Linux):
+| Component | Location | Purpose |
+|---|---|---|
+| Protocol core | [packages/core](packages/core) | Block verification, signed manifests, descriptors, and scheduling |
+| Player engine | [packages/player](packages/player) | Media and file probing, subtitles, and range streaming |
+| SDK | [packages/sdk](packages/sdk/README.md) | Pudu package over a native C engine, the `pudn` command, and a JavaScript package |
+| Desktop application | [packages/desktop](packages/desktop/README.md) | Library, downloads, and playback built on the SDK |
+| Conformance vectors | [packages/conformance](packages/conformance/README.md) | Test vectors and an independent Python peer |
+| Website | [website](website) | Source of the project website |
+| Design records | [wiki](wiki/00-INDEX.md) | Architectural records and module specifications |
 
-```bash
-PREFIX=<folder> bash packages/sdk/native/pudn_sdk/build.sh
-export DYLD_LIBRARY_PATH=<folder>/lib
-```
+## Building
 
-```pudu
-import Std.Io as Io
-import PudnSdk
-import PudnSdk.Problem {SdkError}
-import PudnSdk.Session as Session
-
-fn share(home: Str, path: Str) -> Result[(), SdkError] {
-  let session = PudnSdk.open(home)?
-  let shared = PudnSdk.share(&session, path, 600000)
-
-  if let Ok(info) = shared {
-    let _ = Io.writeLines(&[info.link, "Press Enter to stop sharing."])
-    let _ = readLine()
-  }
-
-  Session.close(&session)
-  shared?
-
-  Ok(())
-}
-```
-
-Close each session once with `Session.close`. A shared link works only while its session is open. The full example is in [`packages/sdk/README.md`](packages/sdk/README.md).
-
-Another Pudu project adds the package in its `pudu.toml` with `pudn = { path = "<checkout>/packages/sdk/src" }` under `[dependencies]`, then runs `pudu install`. The path must end in `src`.
-
-The same build also provides the `pudn` command. Build it with the script above, then add it to `PATH` for this shell, run from the repository root:
-
-```bash
-export PATH="$PWD/packages/sdk/native/pudn_sdk:$PATH"
-```
-
-Share a file or folder. The command starts a background session when none is running and prints a `pudn://` link:
-
-```bash
-pudn share ./movie.mp4
-```
-
-Download a link, then keep seeding it:
-
-```bash
-pudn get "pudn://v1/..." --to ~/Videos
-```
-
-Watch a link while it downloads:
-
-```bash
-pudn play "pudn://v1/..."
-```
-
-See [`packages/sdk/README.md`](packages/sdk/README.md) for the Pudu API, every command, the C and JavaScript APIs, the gateway, and the limits.
-
-## Native libraries and player server
-
-Build the C11 protocol accelerator, the universal C11 player engine, and the older WebView shell:
+Building requires a C11 compiler, Bash, and Pudu 0.1.6 or newer. The JavaScript package requires Node.js 22. The desktop application is packaged on macOS only. Run the following commands from the repository root.
 
 ```bash
 bash packages/core/native/pudn_accel/build.sh
 bash packages/player/native/pudn_player/build.sh
-bash packages/desktop/native/pudn_webview/build.sh
+bash packages/sdk/native/pudn_sdk/build.sh
 ```
 
-The `pudn_webview` build is only for the older WebView shell, which the desktop app does not use. Build the desktop app (macOS only) with:
+The last command produces the engine library and the `pudn` command inside `packages/sdk/native/pudn_sdk`. The desktop application is built separately with the following command.
 
 ```bash
 bash packages/desktop/bundle.sh
 ```
 
-It writes `packages/desktop/dist/macos/PUDN.app` and `PUDN-0.1.0.dmg`. See [`packages/desktop/README.md`](packages/desktop/README.md).
+This writes `packages/desktop/dist/macos/PUDN.app` and a disk image in the same folder.
 
-Publish and stream any local file or directory with verified HTTP `206 Partial Content` streaming, optional `.srt`/`.vtt` subtitles, LAN multicast announcement, and `--lan` bind:
+## Local experiment
+
+The following experiment shares a file from one computer and fetches it on another in the same network. The first command runs where the file is stored, and it prints a link. The link remains available while the sharing session stays open. The second command runs on another computer, with the link as its argument, and it downloads the content into the named folder while verifying every block against the link.
 
 ```bash
-./packages/player/native/pudn_player/pudn_player <file-or-dir> --publish <out.pudn> [--sub <subs.srt|vtt>] [--port 8765] [--lan] [--announce]
+packages/sdk/native/pudn_sdk/pudn share <file>
+packages/sdk/native/pudn_sdk/pudn get "<link>" --to <folder>
 ```
 
-## Verification
+The programming interfaces, commands, and limits of the SDK are described in [packages/sdk/README.md](packages/sdk/README.md).
 
-The protocol vectors and the independent Python peer are in [`packages/conformance`](packages/conformance/README.md). CI runs `packages/conformance/run.sh`, which holds the engine, the JavaScript SDK, and the Python peer to the same vectors.
+## Reproducing the tests
+
+Four commands cover the main claims of the implementation. The first command runs the session tests under the undefined behaviour checker. The second exchanges blocks between the SDK and the standalone node. The third checks the engine, the JavaScript SDK, and the Python peer against the published vectors. The fourth measures download times over simulated long and lossy lines, which requires Docker.
 
 ```bash
-(cd packages/core && pudu check $(find src test tools examples -name '*.pudu') && pudu fmt --check src test tools examples && pudu lint src test tools examples && pudu run tools/Dag.pudu check && pudu test tools/DagTest.pudu && pudu test test)
-(cd packages/player && pudu check $(find src test -name '*.pudu') && pudu fmt --check src test && pudu lint src test && pudu test test)
-bash packages/sdk/native/pudn_sdk/build.sh
-(cd packages/sdk && pudu check $(find src test examples -name '*.pudu') && pudu fmt --check src test examples && pudu lint src test examples && DYLD_LIBRARY_PATH=$PWD/native/pudn_sdk pudu test test)
 bash packages/sdk/native/pudn_sdk/test/run.sh undefined
 bash packages/sdk/native/pudn_sdk/test/interop.sh
-(cd packages/sdk/js && npm test)
+bash packages/conformance/run.sh
+bash packages/sdk/native/pudn_sdk/bench/distance.sh
 ```
 
-`run.sh` takes one of `undefined`, `address`, `thread`, or `memory`. On macOS, it falls back to the Command Line Tools compiler when the default compiler cannot start the address or thread check. It exits with 77 when no installed compiler can run that check. On Linux, set `LD_LIBRARY_PATH` in place of `DYLD_LIBRARY_PATH` for the SDK package tests.
+The full sequence that runs on every change is defined in [.github/workflows/security-ci.yml](.github/workflows/security-ci.yml).
 
-Contributions target `dev`. See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+## Contributing
+
+Contributions target the `dev` branch. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a change. Security reports follow [SECURITY.md](SECURITY.md), and participation is governed by [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
 ## License
 
