@@ -1277,7 +1277,7 @@ static int run_seed(node_server_state *srv, const node_options *o) {
     return 1;
   }
   /* The descriptor stays private until its blocks can be served: whoever reads it may dial at once */
-  char ready_path[NODE_MAX_PATH];
+  char ready_path[NODE_MAX_PATH + 32];
   snprintf(ready_path, sizeof(ready_path), "%s/publishing.pudn", srv->data_dir);
   pudn_publish_result pub;
   if (pudn_publish_path(o->input_path, ready_path, o->req_block_size, &pub) != PUDN_PLAYER_OK) {

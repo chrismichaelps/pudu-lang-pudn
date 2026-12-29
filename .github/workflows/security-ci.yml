@@ -179,3 +179,11 @@ jobs:
 
       - name: Run Multi-Node Chaos, Resume & Self-Healing Stress Suite
         run: bash packages/player/native/pudn_player/bench/stress_nodes.sh
+
+      # Last, because it replaces what the steps above ran
+      - name: Build every native part with the other compiler on Linux
+        if: runner.os == 'Linux'
+        run: |
+          for part in core/native/pudn_accel player/native/pudn_player sdk/native/pudn_sdk; do
+            CC=gcc bash "packages/${part}/build.sh"
+          done
