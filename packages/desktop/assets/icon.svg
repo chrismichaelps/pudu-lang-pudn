@@ -1,12 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- SPDX-License-Identifier: Apache-2.0 -->
-  <!-- Copyright (C) 2026 Chris M. Perez Santiago -->
-  <defs>
-    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff5b45"/><stop offset="1" stop-color="#d11f1a"/></linearGradient>
-    <linearGradient id="cup" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#ffe3dd"/></linearGradient>
-  </defs>
-  <rect x="100" y="100" width="824" height="824" rx="190" fill="url(#body)"/>
-  <rect x="103" y="103" width="818" height="818" rx="187" fill="none" stroke="#fff" stroke-opacity=".28" stroke-width="6"/>
-  <path d="M400 318v388c0 35 38 57 68 39l326-194c29-17 29-60 0-78L468 279c-30-18-68 4-68 39z" fill="url(#cup)"/>
-  <g fill="#fff"><rect x="236" y="372" width="96" height="60" rx="30" opacity=".95"/><rect x="196" y="482" width="136" height="60" rx="30" opacity=".75"/><rect x="236" y="592" width="96" height="60" rx="30" opacity=".5"/></g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="PUDN"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F0392B"/><stop offset="1" stop-color="#CB1C11"/></linearGradient></defs><rect x="100" y="100" width="824" height="824" rx="186" fill="url(#tile)"/><g transform="translate(295 268) scale(1.02)"><g fill="#FFFFFF"><path fill="none" stroke="#FFFFFF" stroke-width="72" stroke-linecap="round" d="M44 436V190C44 108 114 44 200 44C278 44 340 84 382 146Q408 184 382 222C340 284 278 324 200 324C184 324 172 322 160 318"/><circle cx="212" cy="184" r="54"/></g></g></svg>
