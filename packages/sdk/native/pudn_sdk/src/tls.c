@@ -83,6 +83,8 @@ static int load_api(void) {
 
 struct sdk_tls {
   int fd;
+  int flowing;                      /* The socket no longer waits */
+  int queued;                       /* The system still holds bytes it took from us */
   void *ctx;
 };
 
@@ -104,7 +106,17 @@ static int32_t move_in(const void *user, void *data, size_t *len) {
 }
 
 static int32_t move_out(const void *user, void *data, size_t *len) {
-  return pudn_net_send_all(((const sdk_tls *)user)->fd, data, *len) == PUDN_PLAYER_OK ? 0 : ABORTED_STATUS;
+  const sdk_tls *t = (const sdk_tls *)user;
+  size_t want = *len;
+  if (!t->flowing) {
+    return pudn_net_send_all(t->fd, data, want) == PUDN_PLAYER_OK ? 0 : ABORTED_STATUS;
+  }
+  ssize_t n;
+  do {
+    n = send(t->fd, data, want, 0);
+  } while (n < 0 && errno == EINTR);
+  *len = n > 0 ? (size_t)n : 0u;
+  return *len == want ? 0 : n >= 0 || errno == EAGAIN ? AGAIN_STATUS : ABORTED_STATUS;
 }
 
 static int begin(sdk_tls *t, const char *host) {
@@ -127,7 +139,20 @@ static ssize_t read_some(sdk_tls *t, void *out, size_t cap) {
 static ssize_t write_some(sdk_tls *t, const void *data, size_t len) {
   size_t sent = 0u;
   int32_t rc = g_api.write(t->ctx, data, len, &sent);
+  t->queued = t->flowing && rc == AGAIN_STATUS;
   return sent > 0u ? (ssize_t)sent : rc == AGAIN_STATUS ? TLS_AGAIN : TLS_FAILED;
+}
+
+static int holds_back(const sdk_tls *t) {
+  return t->queued;
+}
+
+/* Send on what the system took but could not send yet */
+static ssize_t flush(sdk_tls *t) {
+  size_t sent = 0u;
+  int32_t rc = g_api.write(t->ctx, NULL, 0u, &sent);
+  t->queued = rc == AGAIN_STATUS;
+  return rc == 0 ? 1 : t->queued ? TLS_AGAIN : TLS_FAILED;
 }
 
 static void end(sdk_tls *t) {
@@ -142,6 +167,8 @@ static void end(sdk_tls *t) {
 #define VERIFY_PEER 1
 #define SET_HOST_NAME 55
 #define SET_OLDEST 123
+#define SET_MODE 33
+#define MODE_PARTIAL_WRITE 1
 #define VERSION_1_2 0x0303
 #define WANT_READ 2
 #define WANT_WRITE 3
@@ -184,11 +211,13 @@ static int load_api(void) {
     return 0;
   }
   g_api.set_verify(g_ctx, VERIFY_PEER, NULL);
+  (void)g_api.ctx_ctrl(g_ctx, SET_MODE, MODE_PARTIAL_WRITE, NULL);
   return 1;
 }
 
 struct sdk_tls {
   int fd;
+  int flowing;
   void *ssl;
 };
 
@@ -233,6 +262,16 @@ static ssize_t write_some(sdk_tls *t, const void *data, size_t len) {
   g_api.clear();
   ssize_t rc = outcome(t, g_api.write(t->ssl, data, len < 65536u ? (int)len : 65536));
   return rc == 0 ? TLS_FAILED : rc;
+}
+
+static int holds_back(const sdk_tls *t) {
+  (void)t;
+  return 0;
+}
+
+static ssize_t flush(sdk_tls *t) {
+  (void)t;
+  return 1;
 }
 
 static void end(sdk_tls *t) {
@@ -299,6 +338,81 @@ void sdk_tls_close(sdk_tls *t) {
   }
 }
 
+#define CARRY_IDLE_MS 60000
+#define CARRY_BUFFER_BYTES 65536u
+
+typedef struct {
+  uint8_t data[CARRY_BUFFER_BYTES];
+  size_t at, end;
+} held;
+
+static int64_t clock_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* Each direction has its own buffer, so one that is stuck never stops the other */
+static void carry(sdk_tls *t, int plain) {
+  held *in = (held *)calloc(2u, sizeof(held));
+  held *out = in != NULL ? in + 1 : NULL;
+  int open = in != NULL;
+  int64_t moved_at = clock_ms();
+  while (open) {
+    int moved = 0;
+    if (in->at == in->end) {
+      ssize_t n = read_some(t, in->data, sizeof(in->data));
+      open = n > 0 || n == TLS_AGAIN;
+      in->at = 0u;
+      in->end = n > 0 ? (size_t)n : 0u;
+    }
+    if (open && in->at < in->end) {
+      ssize_t n = send(plain, in->data + in->at, in->end - in->at, MSG_DONTWAIT | MSG_NOSIGNAL);
+      open = n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
+      in->at += n > 0 ? (size_t)n : 0u;
+      moved |= n > 0;
+    }
+    if (open && out->at == out->end) {
+      ssize_t n = recv(plain, out->data, sizeof(out->data), MSG_DONTWAIT);
+      open = n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
+      out->at = 0u;
+      out->end = n > 0 ? (size_t)n : 0u;
+    }
+    if (open && holds_back(t)) {
+      open = flush(t) != TLS_FAILED;
+      moved |= !holds_back(t);
+    }
+    if (open && out->at < out->end && !holds_back(t)) {
+      ssize_t n = write_some(t, out->data + out->at, out->end - out->at);
+      open = n != TLS_FAILED;
+      out->at += n > 0 ? (size_t)n : 0u;
+      moved |= n > 0;
+    }
+    if (moved) {
+      moved_at = clock_ms();
+      continue;
+    }
+    if (open) {
+      /* A side nothing is asked of is left out, or its hanging up would end every wait at once */
+      short outer = (short)((in->at < in->end ? 0 : POLLIN) | (out->at < out->end || holds_back(t) ? POLLOUT : 0));
+      short inner = (short)((out->at < out->end ? 0 : POLLIN) | (in->at < in->end ? POLLOUT : 0));
+      struct pollfd fds[2] = { { outer != 0 ? t->fd : -1, outer, 0 }, { inner != 0 ? plain : -1, inner, 0 } };
+      int64_t left = CARRY_IDLE_MS - (clock_ms() - moved_at);
+      open = left > 0 && poll(fds, 2u, (int)left) > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) == 0;
+    }
+  }
+  free(in);
+}
+
+/* What sdk_tls_carry() runs between; both are closed when either ends */
+void sdk_tls_carry(sdk_tls *t, int plain) {
+  int flags = fcntl(t->fd, F_GETFL, 0);
+  if (flags >= 0 && fcntl(t->fd, F_SETFL, flags | O_NONBLOCK) == 0) {
+    t->flowing = 1;
+    carry(t, plain);
+  }
+}
+
 #ifdef __APPLE__
 
 int32_t sdk_tls_identity_open(const char *certificate, const char *key, sdk_tls_identity **out) {
@@ -312,6 +426,12 @@ void sdk_tls_identity_close(sdk_tls_identity *identity) {
   (void)identity;
 }
 
+int sdk_tls_identity_lasts(sdk_tls_identity *identity, int64_t *left) {
+  (void)identity;
+  *left = 0;
+  return 0;
+}
+
 void sdk_tls_serve(sdk_tls_identity *identity, int fd, int (*open_plain)(void *user), void *user) {
   (void)identity;
   (void)fd;
@@ -322,12 +442,8 @@ void sdk_tls_serve(sdk_tls_identity *identity, int fd, int (*open_plain)(void *u
 #else
 
 #define PEM_FILE 1
-#define SET_MODE 33
-#define MODE_PARTIAL_WRITE 1
 #define RENEWAL_LOOK_SEC 5
 #define SERVE_SHAKE_MS 5000
-#define SERVE_IDLE_MS 60000
-#define SERVE_BUFFER_BYTES 65536u
 
 static struct {
   const void *(*method)(void);
@@ -337,8 +453,15 @@ static struct {
   int (*accept)(void *ssl);
   void (*release)(void *ctx);
 } g_server;
+/* Only to tell when a certificate ends, so a relay works without them */
+static struct {
+  void *(*certificate)(const void *ctx);
+  const void *(*ends)(const void *certificate);
+  int (*between)(int *days, int *seconds, const void *from, const void *to);
+} g_dates;
 static pthread_once_t g_server_once = PTHREAD_ONCE_INIT;
 static int g_server_loaded;
+static int g_dates_loaded;
 
 struct sdk_tls_identity {
   pthread_mutex_t lock;
@@ -360,6 +483,13 @@ static void load_server(void) {
     { "SSL_CTX_free", (size_t)((char *)&g_server.release - (char *)&g_server) }
   };
   (void)pthread_once(&g_once, load_once);
+  static const char *const MORE[] = { "libcrypto.so.3", "libcrypto.so.1.1", "libcrypto.so" };
+  const symbol of_context[] = { { "SSL_CTX_get0_certificate", (size_t)((char *)&g_dates.certificate - (char *)&g_dates) } };
+  const symbol of_dates[] = {
+    { "X509_get0_notAfter", (size_t)((char *)&g_dates.ends - (char *)&g_dates) },
+    { "ASN1_TIME_diff", (size_t)((char *)&g_dates.between - (char *)&g_dates) }
+  };
+  g_dates_loaded = load(FILES, 3u, of_context, 1u, &g_dates) && load(MORE, 3u, of_dates, 2u, &g_dates);
   g_server_loaded = g_api.create != NULL && load(FILES, 3u, symbols, sizeof(symbols) / sizeof(symbols[0]), &g_server);
 }
 
@@ -412,6 +542,18 @@ void sdk_tls_identity_close(sdk_tls_identity *identity) {
   }
 }
 
+int sdk_tls_identity_lasts(sdk_tls_identity *identity, int64_t *left) {
+  int days = 0;
+  int seconds = 0;
+  pthread_mutex_lock(&identity->lock);
+  renew(identity);
+  const void *certificate = g_dates_loaded ? g_dates.certificate(identity->ctx) : NULL;
+  int known = certificate != NULL && g_dates.between(&days, &seconds, NULL, g_dates.ends(certificate)) == 1;
+  pthread_mutex_unlock(&identity->lock);
+  *left = (int64_t)days * 86400 + seconds;
+  return known;
+}
+
 /* certificate is a PEM file with the whole chain, key its private key */
 int32_t sdk_tls_identity_open(const char *certificate, const char *key, sdk_tls_identity **out) {
   *out = NULL;
@@ -441,67 +583,8 @@ static ssize_t accept_client(sdk_tls *t) {
   return rc == 0 ? TLS_FAILED : rc;
 }
 
-typedef struct {
-  uint8_t data[SERVE_BUFFER_BYTES];
-  size_t at, end;
-} held;
-
-static int64_t clock_ms(void) {
-  struct timespec now;
-  clock_gettime(CLOCK_MONOTONIC, &now);
-  return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
-}
-
-/* Each direction has its own buffer, so one that is stuck never stops the other */
-static void carry(sdk_tls *t, int plain) {
-  held *in = (held *)calloc(2u, sizeof(held));
-  held *out = in != NULL ? in + 1 : NULL;
-  int open = in != NULL;
-  int64_t moved_at = clock_ms();
-  while (open) {
-    int moved = 0;
-    if (in->at == in->end) {
-      ssize_t n = read_some(t, in->data, sizeof(in->data));
-      open = n > 0 || n == TLS_AGAIN;
-      in->at = 0u;
-      in->end = n > 0 ? (size_t)n : 0u;
-    }
-    if (open && in->at < in->end) {
-      ssize_t n = send(plain, in->data + in->at, in->end - in->at, MSG_DONTWAIT | MSG_NOSIGNAL);
-      open = n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
-      in->at += n > 0 ? (size_t)n : 0u;
-      moved |= n > 0;
-    }
-    if (open && out->at == out->end) {
-      ssize_t n = recv(plain, out->data, sizeof(out->data), MSG_DONTWAIT);
-      open = n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
-      out->at = 0u;
-      out->end = n > 0 ? (size_t)n : 0u;
-    }
-    if (open && out->at < out->end) {
-      ssize_t n = write_some(t, out->data + out->at, out->end - out->at);
-      open = n != TLS_FAILED;
-      out->at += n > 0 ? (size_t)n : 0u;
-      moved |= n > 0;
-    }
-    if (moved) {
-      moved_at = clock_ms();
-      continue;
-    }
-    if (open) {
-      /* A side nothing is asked of is left out, or its hanging up would end every wait at once */
-      short outer = (short)((in->at < in->end ? 0 : POLLIN) | (out->at < out->end ? POLLOUT : 0));
-      short inner = (short)((out->at < out->end ? 0 : POLLIN) | (in->at < in->end ? POLLOUT : 0));
-      struct pollfd fds[2] = { { outer != 0 ? t->fd : -1, outer, 0 }, { inner != 0 ? plain : -1, inner, 0 } };
-      int64_t left = SERVE_IDLE_MS - (clock_ms() - moved_at);
-      open = left > 0 && poll(fds, 2u, (int)left) > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) == 0;
-    }
-  }
-  free(in);
-}
-
 void sdk_tls_serve(sdk_tls_identity *identity, int fd, int (*open_plain)(void *user), void *user) {
-  sdk_tls t = { fd, NULL };
+  sdk_tls t = { fd, 1, NULL };
   sigset_t pipe;
   sigemptyset(&pipe);
   sigaddset(&pipe, SIGPIPE);

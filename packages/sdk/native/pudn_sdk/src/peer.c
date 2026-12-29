@@ -23,6 +23,7 @@
 typedef struct {
   pudn_session *session;
   int fd;
+  uint32_t relay;                   /* Which of the session's relays called */
   uint8_t secret[32];
 } peer_job;
 
@@ -525,7 +526,7 @@ static void *inbound_main(void *arg) {
 static void *answer_main(void *arg) {
   peer_job job = *(peer_job *)arg;
   free(arg);
-  int32_t fd = sdk_relay_join(job.session->relay, 'A', job.secret);
+  int32_t fd = sdk_relay_join(job.session->relays[job.relay], 'A', job.secret);
   if (fd >= 0) {
     sdk_peer_serve(job.session, fd, 1);
   }
@@ -535,12 +536,13 @@ static void *answer_main(void *arg) {
 }
 
 /* Start an inbound worker; closes fd when the session is at its limit */
-static void start_inbound(pudn_session *s, void *(*entry)(void *), int fd, const uint8_t *secret) {
+static void start_inbound(pudn_session *s, void *(*entry)(void *), int fd, uint32_t relay, const uint8_t *secret) {
   peer_job *job = (peer_job *)calloc(1u, sizeof(*job));
   int admitted = atomic_fetch_add(&s->inbound, 1u) < SDK_MAX_INBOUND;
   if (job != NULL) {
     job->session = s;
     job->fd = fd;
+    job->relay = relay;
     if (secret != NULL) {
       memcpy(job->secret, secret, 16u);
     }
@@ -563,7 +565,7 @@ void *sdk_peer_listen_main(void *arg) {
     }
     int fd = accept(s->peer_fd, NULL, NULL);
     if (fd >= 0) {
-      start_inbound(s, inbound_main, fd, NULL);
+      start_inbound(s, inbound_main, fd, 0u, NULL);
     } else {
       usleep(10000);
     }
@@ -673,12 +675,14 @@ static int sync_offers(pudn_session *s, int fd, id_set *sent, id_set *now) {
 }
 
 /* Stay registered at the relay and dial back whoever it sends */
-void *sdk_peer_relay_main(void *arg) {
+static void *attend_main(void *arg) {
   static const uint8_t NOBODY[32] = { 0 };
-  pudn_session *s = (pudn_session *)arg;
+  pudn_session *s = ((peer_job *)arg)->session;
+  uint32_t relay = ((peer_job *)arg)->relay;
+  free(arg);
   id_set *sets = (id_set *)calloc(2u, sizeof(*sets));
   while (sets != NULL && !atomic_load(&s->stopping)) {
-    int32_t fd = sdk_relay_join(s->relay, 'C', NOBODY);
+    int32_t fd = sdk_relay_join(s->relays[relay], 'C', NOBODY);
     uint64_t pinged = sdk_now_ms();
     sets[0].count = 0u;
     while (fd >= 0 && !atomic_load(&s->stopping) && sync_offers(s, fd, &sets[0], &sets[1])) {
@@ -689,7 +693,7 @@ void *sdk_peer_relay_main(void *arg) {
           break;
         }
         if (record[0] == 'D' && id_set_has(&sets[0], record + 1)) {
-          start_inbound(s, answer_main, -1, record + 33);
+          start_inbound(s, answer_main, -1, relay, record + 33);
         }
       }
       if (sdk_now_ms() - pinged > RELAY_PING_MS) {
@@ -709,4 +713,18 @@ void *sdk_peer_relay_main(void *arg) {
   free(sets);
   sdk_session_thread_done(s);
   return NULL;
+}
+
+int sdk_peer_attend(pudn_session *s, uint32_t relay) {
+  peer_job *job = (peer_job *)calloc(1u, sizeof(*job));
+  if (job == NULL) {
+    return 0;
+  }
+  job->session = s;
+  job->relay = relay;
+  if (!sdk_session_spawn(s, attend_main, job)) {
+    free(job);
+    return 0;
+  }
+  return 1;
 }

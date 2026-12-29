@@ -95,6 +95,29 @@ export type NetworkInfo = { directory: Bool, nodes: Int, routerOpen: Bool, addre
 @since("0.1.0")
 export type StatusInfo = { version: Str, peerPort: Int, gatewayPort: Int, objects: Int, network: NetworkInfo } derives Show, Ord, Encode, Decode
 
+/**
+ * @PudnSdk.Model.RelayStatus — what a relay does and has done; it names no address and no object.
+ * `certificateSecondsLeft` is `None` without TLS, and below 0 once the certificate has ended
+ */
+
+@since("0.1.0")
+export type RelayStatus = {
+  uptimeSeconds: Int,
+  draining: Bool,
+  connections: Int,
+  connectionLimit: Int,
+  sharers: Int,
+  offers: Int,
+  pairs: Int,
+  pairsTotal: Int,
+  notFoundTotal: Int,
+  refusedTotal: Int,
+  bytesTotal: Int,
+  rateLimit: Int,
+  hostRateLimit: Int,
+  certificateSecondsLeft: Option[Int]
+} derives Show, Ord, Encode, Decode
+
 /** @PudnSdk.Model.ObjectList — reply that lists every object */
 @since("0.1.0")
 export type ObjectList = { objects: Array[ObjectInfo] } derives Show, Ord, Encode, Decode

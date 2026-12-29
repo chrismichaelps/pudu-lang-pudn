@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Private types of the session engine. Layers, lowest first: storage, router,
- * tls, web, directory, object, websocket, relay, peer (wire), finder, transfer,
+ * tls, web, directory, object, websocket, tunnel, relay, peer (wire), finder, transfer,
  * persist, gateway, session. Each file calls only down.
  * Lock order: session lock, then object lock. Neither is held during I/O on a
  * socket.
@@ -138,7 +138,8 @@ struct pudn_session {
   int no_discovery;
   int local_only;
   char advertise[PUDN_NET_ENDPOINT_BYTES];
-  char relay[PUDN_NET_ENDPOINT_BYTES];
+  char relays[PUDN_URI_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTES]; /* Where this session can be met */
+  uint32_t relay_count;
   sdk_directory *directory;         /* NULL when finding peers is off */
   sdk_router *router;
   char token[PUDN_SDK_TOKEN_BYTES];
@@ -156,6 +157,7 @@ struct pudn_session {
 
 /* storage.c */
 uint64_t sdk_now_ms(void);
+int32_t sdk_random(uint8_t *out, size_t len);
 int32_t sdk_random_hex(char *out, size_t digits);
 char *sdk_join(const char *a, const char *b);
 char *sdk_strdup(const char *text);
@@ -202,7 +204,7 @@ int32_t sdk_peer_hear(sdk_object *o, pudn_secure_conn *conn, peer_kind kind, uin
 void sdk_peer_serve(pudn_session *s, int fd, int relayed);
 void *sdk_peer_listen_main(void *arg);
 void *sdk_peer_discover_main(void *arg);
-void *sdk_peer_relay_main(void *arg);
+int sdk_peer_attend(pudn_session *s, uint32_t relay);
 void sdk_peer_announce(pudn_session *s);
 void sdk_peer_pace(void *user, int32_t sending, size_t bytes);
 

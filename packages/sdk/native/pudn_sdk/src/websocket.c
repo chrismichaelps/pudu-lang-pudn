@@ -2,7 +2,7 @@
 /*
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
- * The server half of RFC 6455, without extensions. Message boundaries carry no
+ * Both halves of RFC 6455, without extensions. Message boundaries carry no
  * meaning here, so frames are passed on as they arrive and never held whole.
  */
 #include <poll.h>
@@ -15,19 +15,21 @@
 #include "pudn_net.h"
 #include "pudn_player.h"
 #include "pudn_sdk.h"
+#include "engine.h"
 #include "websocket.h"
 
 #define WS_HEAD_BYTES 8192u
 #define WS_KEY_BYTES 24u
 #define WS_CHUNK_BYTES 65536u
 #define WS_CONTROL_BYTES 125u
-#define WS_ROOM_BYTES 4u            /* Kept free in front of what is sent, for its header */
+#define WS_ROOM_BYTES 8u            /* Kept free in front of what is sent, for its header */
 #define WS_GUID "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 enum { WS_CONTINUE = 0, WS_BINARY = 2, WS_CLOSE = 8, WS_PING = 9, WS_PONG = 10 };
 
 /* One frame as it comes in; its payload may take many reads */
 typedef struct {
+  ws_side side;
   uint8_t head[14];
   size_t have;
   int opcode;
@@ -111,6 +113,19 @@ static const char *header_of(const char *head, const char *name, size_t *len) {
   return NULL;
 }
 
+/* Read up to the blank line, which leaves what follows to the connection. Returns the length, or 0 */
+static size_t read_head(int fd, char head[WS_HEAD_BYTES]) {
+  size_t len = 0u;
+  while (len < 4u || memcmp(head + len - 4u, "\r\n\r\n", 4u) != 0) {
+    if (len + 1u >= WS_HEAD_BYTES || pudn_net_recv_all(fd, head + len, 1u) != PUDN_PLAYER_OK) {
+      return 0u;
+    }
+    ++len;
+  }
+  head[len] = '\0';
+  return len;
+}
+
 static int32_t refuse(int fd) {
   static const char TEXT[] = "HTTP/1.1 426 Upgrade Required\r\nUpgrade: websocket\r\nConnection: Upgrade, close\r\n"
                              "Content-Type: text/plain\r\nContent-Length: 34\r\n\r\nThis is a PUDN relay, not a page.\r\n";
@@ -123,9 +138,7 @@ static int32_t refuse(int fd) {
  *      sdk_websocket_accept - answer a page's request to open a WebSocket
  *
  * DESCRIPTION
- *      Reads one byte at a time up to the blank line, because what follows
- *      already belongs to the connection. The caller sets the read timeout and
- *      a deadline.
+ *      The caller sets the read timeout and a deadline.
  *
  * RETURN VALUE
  *      Returns PUDN_SDK_OK, PUDN_SDK_ERR_NET when the caller went away, or
@@ -133,14 +146,10 @@ static int32_t refuse(int fd) {
  */
 int32_t sdk_websocket_accept(int fd) {
   char head[WS_HEAD_BYTES];
-  size_t len = 0u;
-  while (len < 4u || memcmp(head + len - 4u, "\r\n\r\n", 4u) != 0) {
-    if (len + 1u >= sizeof(head) || pudn_net_recv_all(fd, head + len, 1u) != PUDN_PLAYER_OK) {
-      return PUDN_SDK_ERR_NET;
-    }
-    ++len;
+  size_t len = read_head(fd, head);
+  if (len == 0u) {
+    return PUDN_SDK_ERR_NET;
   }
-  head[len] = '\0';
   size_t upgrade_len = 0u;
   size_t version_len = 0u;
   size_t key_len = 0u;
@@ -160,18 +169,56 @@ int32_t sdk_websocket_accept(int fd) {
   return pudn_net_send_all(fd, reply, (size_t)size) == PUDN_PLAYER_OK ? PUDN_SDK_OK : PUDN_SDK_ERR_NET;
 }
 
+/* Ask the server named host to open a WebSocket. The caller sets a deadline */
+int32_t sdk_websocket_open(int fd, const char *host) {
+  static const char HEX[] = "0123456789abcdef";
+  uint8_t raw[WS_KEY_BYTES - 2u];
+  char key[WS_KEY_BYTES + 1u];
+  char head[WS_HEAD_BYTES];
+  char expected[29];
+  if (sdk_random(raw, sizeof(raw)) != PUDN_SDK_OK) {
+    return PUDN_SDK_ERR_IO;
+  }
+  /* 16 bytes in base 64; the last sign holds only two bits of them */
+  for (size_t i = 0u; i < sizeof(raw); ++i) {
+    key[i] = HEX[raw[i] & 15u];
+  }
+  memcpy(key + sizeof(raw) - 1u, "A==", 4u);
+  int size = snprintf(head, sizeof(head),
+                      "GET / HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\nUser-Agent: pudn/%s\r\n\r\n",
+                      host, key, PUDN_SDK_VERSION);
+  if (size < 0 || (size_t)size >= sizeof(head) || pudn_net_send_all(fd, head, (size_t)size) != PUDN_PLAYER_OK || read_head(fd, head) == 0u) {
+    return PUDN_SDK_ERR_NET;
+  }
+  size_t len = 0u;
+  const char *accept = header_of(head, "Sec-WebSocket-Accept", &len);
+  accept_value(key, expected);
+  return strncmp(head, "HTTP/1.1 101", 12u) == 0 && accept != NULL && len == 28u && memcmp(accept, expected, 28u) == 0 ? PUDN_SDK_OK : PUDN_SDK_ERR_NET;
+}
+
 /*
  * Send len bytes that begin WS_ROOM_BYTES into buf. The header goes in front of
  * them, because one sent alone would wait for the other side's acknowledgement.
  */
-static int send_frame(int fd, int opcode, uint8_t *buf, size_t len) {
-  size_t size = len > WS_CONTROL_BYTES ? 4u : 2u;
+static int send_frame(int fd, ws_side side, int opcode, uint8_t *buf, size_t len) {
+  size_t wide = len > WS_CONTROL_BYTES ? 4u : 2u;
+  size_t size = wide + (side == WS_CLIENT ? 4u : 0u);
   uint8_t *head = buf + WS_ROOM_BYTES - size;
   head[0] = (uint8_t)(0x80 | opcode);
-  head[1] = (uint8_t)(size == 4u ? 126u : len);
-  if (size == 4u) {
+  head[1] = (uint8_t)((side == WS_CLIENT ? 0x80u : 0u) | (wide == 4u ? 126u : len));
+  if (wide == 4u) {
     head[2] = (uint8_t)(len >> 8);
     head[3] = (uint8_t)len;
+  }
+  if (side == WS_CLIENT) {
+    uint8_t *mask = head + wide;
+    if (sdk_random(mask, 4u) != PUDN_SDK_OK) {
+      return 0;
+    }
+    for (size_t i = 0u; i < len; ++i) {
+      buf[WS_ROOM_BYTES + i] ^= mask[i & 3u];
+    }
   }
   return pudn_net_send_all(fd, head, size + len) == PUDN_PLAYER_OK;
 }
@@ -182,10 +229,10 @@ static size_t head_size(const ws_frame *f) {
     return 2u;
   }
   unsigned len = f->head[1] & 0x7Fu;
-  return 6u + (len == 126u ? 2u : len == 127u ? 8u : 0u);
+  return (f->side == WS_SERVER ? 6u : 2u) + (len == 126u ? 2u : len == 127u ? 8u : 0u);
 }
 
-/* Read a complete header; pages must mask, and may not use extensions or text */
+/* Read a complete header; only a client masks, and nobody may use extensions or text */
 static int begin_frame(ws_frame *f) {
   unsigned len = f->head[1] & 0x7Fu;
   size_t wide = len == 126u ? 2u : len == 127u ? 8u : 0u;
@@ -194,20 +241,23 @@ static int begin_frame(ws_frame *f) {
   for (size_t i = 0u; i < wide; ++i) {
     f->left = f->left << 8 | f->head[2u + i];
   }
-  memcpy(f->mask, f->head + 2u + wide, 4u);
+  memset(f->mask, 0, sizeof(f->mask));
+  if (f->side == WS_SERVER) {
+    memcpy(f->mask, f->head + 2u + wide, 4u);
+  }
   f->at = 0u;
   int control = f->opcode >= WS_CLOSE;
   int known = f->opcode == WS_CONTINUE || f->opcode == WS_BINARY || f->opcode == WS_CLOSE || f->opcode == WS_PING || f->opcode == WS_PONG;
-  return known && (f->head[0] & 0x70u) == 0u && (f->head[1] & 0x80u) != 0u && f->left < (uint64_t)1 << 63 &&
+  return known && (f->head[0] & 0x70u) == 0u && ((f->head[1] & 0x80u) != 0u) == (f->side == WS_SERVER) && f->left < (uint64_t)1 << 63 &&
          (!control || (f->left <= WS_CONTROL_BYTES && (f->head[0] & 0x80u) != 0u));
 }
 
 static int end_frame(ws_frame *f, int web) {
   int ok = f->opcode != WS_CLOSE;
   if (f->opcode == WS_CLOSE) {
-    (void)send_frame(web, WS_CLOSE, f->control, f->at >= 2u ? 2u : 0u);
+    (void)send_frame(web, f->side, WS_CLOSE, f->control, f->at >= 2u ? 2u : 0u);
   } else if (f->opcode == WS_PING) {
-    ok = send_frame(web, WS_PONG, f->control, (size_t)f->at);
+    ok = send_frame(web, f->side, WS_PONG, f->control, (size_t)f->at);
   }
   f->have = 0u;
   return ok;
@@ -247,11 +297,12 @@ static int unwrap(ws_frame *f, int web, int plain, uint8_t *data, size_t len) {
 }
 
 /* Move bytes both ways until either side closes or breaks the rules */
-void sdk_websocket_carry(int web, int plain) {
+void sdk_websocket_carry(int web, ws_side side, int plain) {
   uint8_t *buf = (uint8_t *)malloc(WS_ROOM_BYTES + WS_CHUNK_BYTES);
   struct pollfd fds[2] = { { web, POLLIN, 0 }, { plain, POLLIN, 0 } };
   ws_frame frame;
   memset(&frame, 0, sizeof(frame));
+  frame.side = side;
   int open = buf != NULL;
   while (open && poll(fds, 2u, -1) > 0) {
     if (fds[0].revents != 0) {
@@ -260,9 +311,9 @@ void sdk_websocket_carry(int web, int plain) {
     }
     if (open && fds[1].revents != 0) {
       ssize_t n = recv(plain, buf + WS_ROOM_BYTES, WS_CHUNK_BYTES - 1u, 0);
-      open = n > 0 && send_frame(web, WS_BINARY, buf, (size_t)n);
+      open = n > 0 && send_frame(web, side, WS_BINARY, buf, (size_t)n);
       if (n <= 0) {
-        (void)send_frame(web, WS_CLOSE, buf, 0u);
+        (void)send_frame(web, side, WS_CLOSE, buf, 0u);
       }
     }
   }

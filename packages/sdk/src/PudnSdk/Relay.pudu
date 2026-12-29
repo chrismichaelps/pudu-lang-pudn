@@ -5,7 +5,9 @@
 @since("0.1.0")
 module PudnSdk.Relay
 
+import Std.Json as Json
 import Std.Option as Option
+import PudnSdk.Model {RelayStatus}
 import PudnSdk.Native.Engine as Engine
 import PudnSdk.Problem as Problem
 import PudnSdk.Problem {SdkError}
@@ -60,6 +62,50 @@ export fn port(relay: &Relay) -> Int {
   let number = unsafe(foreign) { Engine.relayPort(relay.handle) }
 
   Option.unwrapOr(convertInteger[Int](number), 0)
+}
+
+/**
+ * Caps what the relay carries, in bytes per second, where 0 means no limit. It may change at any time.
+ *
+ * @param total for everybody together
+ * @param each for each address that downloads through it
+ * @param connections one address may hold, or 0 for the usual 32
+ */
+
+@since("0.1.0")
+export fn limit(relay: &Relay, total: Int, each: Int, connections: Int) -> Result[(), SdkError] {
+  let refused = Problem.problem(Problem.InvalidInput, "a limit cannot be negative")
+  let Some(all) = convertInteger[UInt64](total) else { return Err(refused) }
+  let Some(one) = convertInteger[UInt64](each) else { return Err(refused) }
+  let Some(held) = convertInteger[UInt32](connections) else { return Err(refused) }
+
+  unsafe(foreign) { Engine.limitRelay(relay.handle, all, one, held) }
+  Ok(())
+}
+
+/** What the relay does now and has done since it started. */
+@since("0.1.0")
+export fn status(relay: &Relay) -> Result[RelayStatus, SdkError] {
+  let unreadable = Problem.problem(Problem.Unknown, "the engine sent a reply that this version cannot read")
+  let text = Engine.takeText(unsafe(foreign) { Engine.relayStatus(relay.handle) })?
+  let Ok(raw) = Json.decode(text) else { return Err(unreadable) }
+  let decoded: Result[RelayStatus, Json.DecodeError] = RelayStatus.decode(&raw)
+  let Ok(known) = decoded else { return Err(unreadable) }
+
+  Ok(known)
+}
+
+/**
+ * Gives up the port and takes nobody new, then waits for open transfers. Close the relay after.
+ *
+ * @returns `Err` with `Busy` when some were left after `millis`
+ */
+
+@since("0.1.0")
+export fn drain(relay: &Relay, millis: Int) -> Result[(), SdkError] {
+  let Some(wait) = convertInteger[UInt32](millis) else { return Err(Problem.problem(Problem.InvalidInput, "a wait cannot be negative")) }
+
+  Engine.settle(unsafe(foreign) { Engine.drainRelay(relay.handle, wait) })
 }
 
 /** Stops the relay. */

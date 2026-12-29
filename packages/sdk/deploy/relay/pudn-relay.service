@@ -8,15 +8,18 @@
 #   [Service]
 #   SupplementaryGroups=pudn-certificates
 #   ExecStart=
-#   ExecStart=/usr/local/bin/pudn relay --port 443 --certificate /etc/pudn/certificate.pem --key /etc/pudn/key.pem
+#   ExecStart=/usr/local/bin/pudn relay --port 443 --certificate /etc/pudn/certificate.pem --key /etc/pudn/key.pem --rate 12500000 --rate-per-host 2500000 --drain 60 --status-port 47791
 # with both files readable by that group. A renewed certificate is taken up without a restart.
+# The rates are bytes per second: 100 Mbit/s for everybody and 20 Mbit/s for one address. Set them to what you pay for.
+# "curl http://127.0.0.1:47791" tells what the relay does; only this machine can ask.
 [Unit]
 Description=PUDN relay
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/pudn relay --port 47790
+ExecStart=/usr/local/bin/pudn relay --port 47790 --rate 12500000 --rate-per-host 2500000 --drain 60 --status-port 47791
+TimeoutStopSec=75
 Restart=on-failure
 RestartSec=5
 DynamicUser=yes

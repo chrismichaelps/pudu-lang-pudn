@@ -5,6 +5,8 @@
 
   relay_tls.py <pudn command> [javascript package folder]
 """
+import filecmp
+import json
 import os
 import random
 import shutil
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import warnings
 
 JOIN = b"PRL2G" + bytes(32)
@@ -37,22 +40,36 @@ process.exit(0);
 """
 
 
+FETCH = """
+import { readFileSync } from 'node:fs';
+import { openLink } from '%(js)s/src/peer/computer.js';
+const remote = await openLink('%(link)s');
+const got = Buffer.from(await remote.files[0].arrayBuffer());
+process.exit(got.equals(readFileSync('%(source)s')) ? 0 : 1);
+"""
+
+
 def check(what, held):
     print(f"  [{'OK' if held else 'FAILED'}] {what}", flush=True)
     if not held:
         sys.exit(1)
 
 
-def make_certificate(folder, name):
+def make_certificate(folder, name, names="DNS:localhost"):
     new = [os.path.join(folder, part) for part in ("key.new", "certificate.new")]
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", f"/CN={name}", "-addext", "subjectAltName=DNS:localhost",
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", f"/CN={name}", "-addext", f"subjectAltName={names}",
                     "-keyout", new[0], "-out", new[1]], check=True, capture_output=True)
     for path in new:
         os.replace(path, path.removesuffix(".new") + ".pem")
 
 
+def modern(context):
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
 def trusting(folder):
-    return ssl.create_default_context(cafile=os.path.join(folder, "certificate.pem"))
+    return modern(ssl.create_default_context(cafile=os.path.join(folder, "certificate.pem")))
 
 
 def wrapped(port, folder):
@@ -86,7 +103,10 @@ def processor_seconds(pid):
 
 
 def leave_unread(port, folder, sharer, size):
-    """A downloader inside TLS with a small window that reads nothing, and a sharer that sends and hangs up."""
+    """A downloader inside TLS with a small window that reads nothing, and a sharer that sends and hangs up.
+
+    Returns the downloader and the bytes that were sent, which is less than size where the system holds less.
+    """
     plain = socket.socket()
     plain.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     plain.settimeout(5)
@@ -97,8 +117,129 @@ def leave_unread(port, folder, sharer, size):
     with socket.create_connection(("127.0.0.1", port), timeout=5) as sending:
         sending.sendall(b"PRL2A" + ticket + bytes(16))
         answer(sending, 1)
-        sending.sendall(bytes(size))
-    return asking
+        sending.settimeout(0.2)
+        sent = 0
+        try:
+            while sent < size:
+                sent += sending.send(bytes(size - sent))
+        except TimeoutError:
+            pass  # The way is full, which is what this needs
+    return asking, sent
+
+
+def end_certificate(folder):
+    """Sign the key in folder again, for a month that is long over."""
+    settings = os.path.join(folder, "settings.cnf")
+    with open(settings, "w", encoding="utf-8") as file:
+        file.write(f"[ca]\ndefault_ca=own\n[own]\ndatabase={folder}/index\nnew_certs_dir={folder}\nrand_serial=yes\ndefault_md=sha256\n"
+                   "policy=any\nx509_extensions=names\n[any]\ncommonName=supplied\n[names]\nsubjectAltName=DNS:localhost\nbasicConstraints=CA:TRUE\n"
+                   "[req]\ndistinguished_name=who\n[who]\n")
+    with open(os.path.join(folder, "index"), "w", encoding="utf-8"):
+        pass
+    key, request = os.path.join(folder, "key.pem"), os.path.join(folder, "request.pem")
+    subprocess.run(["openssl", "req", "-new", "-config", settings, "-key", key, "-subj", "/CN=old", "-out", request], check=True, capture_output=True)
+    subprocess.run(["openssl", "ca", "-batch", "-selfsign", "-notext", "-config", settings, "-keyfile", key, "-in", request, "-startdate", "20200101000000Z",
+                    "-enddate", "20200201000000Z", "-out", os.path.join(folder, "certificate.pem")], check=True, capture_output=True)
+
+
+class Relay:
+    """A relay on the port that means TLS, and the count of sharers it sees."""
+
+    def __init__(self, command, *options):
+        self.process = subprocess.Popen([command, "relay", "--port", "443", "--no-discovery", "--status-port", "0", *options], stdout=subprocess.PIPE, text=True)
+        started = self.process.stdout.readline()
+        if not started:
+            sys.exit("Port 443 is not free to use. Run as root, or lower net.ipv4.ip_unprivileged_port_start.")
+        self.status_at = self.process.stdout.readline().split()[-1]
+
+    def status(self):
+        with urllib.request.urlopen(self.status_at, timeout=5) as reply:
+            return json.load(reply)
+
+    def sees_sharer(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if self.status()["sharers"] > 0:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def close(self):
+        self.process.terminate()
+        self.process.wait(20)
+
+
+class Node:
+    """A native session that keeps to itself but for one relay."""
+
+    def __init__(self, command, folder, trusted, relay="localhost:443"):
+        self.command, self.home = command, tempfile.mkdtemp(dir=folder)
+        self.environment = {**os.environ, "PUDN_HOME": self.home, "PUDN_DOWNLOADS": self.home + "/got", "PUDN_NO_DISCOVERY": "1"}
+        if relay:
+            self.environment["PUDN_RELAY"] = relay
+        if trusted:
+            self.environment["SSL_CERT_FILE"] = trusted
+        self.process = subprocess.Popen([command, "daemon", "--port", "0", "--gateway-port", "0"], stdout=subprocess.PIPE, text=True, env=self.environment)
+        self.process.stdout.readline()
+
+    def run(self, *arguments):
+        return subprocess.run([self.command, *arguments], check=True, capture_output=True, text=True, env=self.environment, timeout=60).stdout
+
+    def close(self):
+        self.process.terminate()
+        self.process.wait(20)
+
+
+def native_clients(command, folder, javascript):
+    """Programs take the way pages take, and only to a relay that proves its name."""
+    good = [os.path.join(folder, name) for name in ("certificate.pem", "key.pem")]
+    make_certificate(folder, "native")
+    source = os.path.join(folder, "film.bin")
+    with open(source, "wb") as file:
+        file.write(os.urandom(6_000_000))
+
+    def refuses(what, certificate, trusted):
+        relay = Relay(command, *(["--certificate", certificate[0], "--key", certificate[1]] if certificate else []))
+        node = Node(command, folder, trusted)
+        check(f"a program refuses {what}", not relay.sees_sharer(3))
+        node.close()
+        relay.close()
+
+    other, old = os.path.join(folder, "other"), os.path.join(folder, "old")
+    os.makedirs(other)
+    os.makedirs(old)
+    make_certificate(other, "other", names="DNS:elsewhere.example")
+    make_certificate(old, "old")
+    end_certificate(old)
+    refuses("a certificate nobody vouches for", good, None)
+    refuses("a certificate for another name", [f"{other}/certificate.pem", f"{other}/key.pem"], f"{other}/certificate.pem")
+    refuses("a certificate that has ended", [f"{old}/certificate.pem", f"{old}/key.pem"], f"{old}/certificate.pem")
+    refuses("a relay without TLS on this port", None, good[0])
+
+    relay = Relay(command, "--certificate", good[0], "--key", good[1])
+    seeder = Node(command, folder, good[0])
+    check("a program registers at a relay over TLS", relay.sees_sharer(8))
+    left = relay.status()["certificateSecondsLeft"]
+    check(f"the relay tells how long its certificate lasts ({left} s)", 86400 < left <= 2 * 86400)
+    link = seeder.run("share", source).split()[-1]
+    link = "&".join(part for part in link.split("&") if not part.startswith("peer="))
+    getter = Node(command, folder, good[0], relay=None)
+    began = time.monotonic()
+    getter.run("get", link, "--detach")
+    got = os.path.join(getter.home, "got", "film.bin")
+    while not os.path.exists(got) and time.monotonic() - began < 30:
+        time.sleep(0.05)
+    check(f"two programs exchange 6 MB through it ({time.monotonic() - began:.1f} s)", os.path.exists(got) and filecmp.cmp(source, got, shallow=False))
+    if javascript:
+        script = os.path.join(folder, "fetch.mjs")
+        with open(script, "w", encoding="utf-8") as file:
+            file.write(FETCH % {"js": javascript, "link": link, "source": source})
+        done = subprocess.run(["node", script], capture_output=True, text=True, timeout=60, env={**os.environ, "NODE_EXTRA_CA_CERTS": good[0]})
+        if done.returncode != 0:
+            print(done.stderr)
+        check("a JavaScript client gets it from the program through the same relay", done.returncode == 0)
+    for one in (getter, seeder, relay):
+        one.close()
 
 
 def main():
@@ -158,7 +299,7 @@ def main():
             try:
                 renewed = joins(port, folder)
             except ssl.SSLError:
-                pass
+                pass  # Still the old certificate
         with wrapped(port, folder) as asking:
             asking.sendall(b"PRL2G" + WANTED)
             called = answer(sharer, 49)
@@ -170,17 +311,17 @@ def main():
         time.sleep(1)
         used = processor_seconds(relay.pid) - before
         check(f"clients that read nothing after the sharer left cost no processor time ({used:.2f} s of 1)", used < 0.3)
-        for asking in stuck:
+        for asking, _ in stuck:
             asking.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
-        whole = [len(answer(asking, size + 2)) == size + 1 for asking, size in zip(stuck, sizes)]
+        whole = [len(answer(asking, sent + 2)) == sent + 1 for asking, sent in stuck]
         check("and still get everything once they read", all(whole))
-        for asking in stuck:
+        for asking, _ in stuck:
             asking.close()
         sharer.close()
         with open(f"{folder}/certificate.pem", "w", encoding="utf-8") as half:
             half.write("-----BEGIN CERTIFICATE-----\nhalf")
         time.sleep(6)
-        with ssl._create_unverified_context().wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=15)) as page:
+        with modern(ssl._create_unverified_context()).wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=15)) as page:
             page.sendall(JOIN)
             check("a half-written renewal leaves the old certificate in use", answer(page, 1) == b"N")
         if len(sys.argv) > 2:
@@ -193,8 +334,10 @@ def main():
             check(f"two JavaScript clients exchange 6 MB over wss {done.stdout.strip()}", done.returncode == 0)
     finally:
         relay.terminate()
-        check("the relay closes", relay.wait(20) == 0)
-        shutil.rmtree(folder)
+        closed = relay.wait(20) == 0
+    check("the relay closes", closed)
+    native_clients(command, folder, os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else None)
+    shutil.rmtree(folder)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,10 @@
 # With TLS, on the port that https pages may reach everywhere:
 #   docker run -d --restart unless-stopped -p 443:47790/tcp -p 47790:47790/udp -v /etc/pudn:/etc/pudn:ro \
 #     pudn-relay --certificate /etc/pudn/certificate.pem --key /etc/pudn/key.pem
+# Port 47790/tcp is worth publishing as well, because the directory tells programs of it.
+# Before strangers use it, cap what it carries, in bytes per second, and let transfers finish when it stops:
+#     docker run --stop-timeout 70 ... pudn-relay --rate 12500000 --rate-per-host 2500000 --drain 60
+# Behind a proxy everybody shares one address, so there also raise --connections-per-host and leave --rate-per-host out.
 FROM debian:trixie-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
 COPY packages/core/native /source/packages/core/native

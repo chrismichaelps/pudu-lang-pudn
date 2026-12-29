@@ -156,7 +156,9 @@ int32_t sdk_finder_open(pudn_session *s, const char *entries) {
     return rc == PUDN_SDK_ERR_NET ? PUDN_SDK_OK : rc;
   }
   sdk_directory_contacts(s->directory, entries, 1);
-  sdk_directory_contact(s->directory, s->relay, 1);
+  for (uint32_t i = 0u; i < s->relay_count; ++i) {
+    sdk_directory_contact(s->directory, s->relays[i], 1);
+  }
   read_nodes(s);
   sdk_object **list = sdk_object_snapshot(s, &count);
   for (uint32_t i = 0u; i < count; ++i) {

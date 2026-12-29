@@ -541,8 +541,9 @@ int32_t sdk_object_link(sdk_object *o, pudn_buf *out) {
       pudn_endpoint_format(&self, text);
       add_link_peer(&link, text);
     }
-    if (s->relay[0] != '\0') {
-      snprintf(link.relays[link.relay_count++], sizeof(link.relays[0]), "%s", s->relay);
+    while (link.relay_count < s->relay_count) {
+      snprintf(link.relays[link.relay_count], sizeof(link.relays[0]), "%s", s->relays[link.relay_count]);
+      link.relay_count++;
     }
   }
   return pudn_link_format(&link, out);

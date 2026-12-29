@@ -20,6 +20,7 @@
  * A relay is also a directory node, and lists itself for every meeting id that
  * is registered here, so a link needs to name no relay at all.
  */
+#include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -31,6 +32,7 @@
 #include <unistd.h>
 #include "engine.h"
 #include "tls.h"
+#include "tunnel.h"
 #include "websocket.h"
 
 #define RELAY_MAGIC "PRL2"
@@ -46,11 +48,17 @@
 #define RELAY_OFFER_MS (10u * 60u * 1000u)
 #define RELAY_LOOK_MS 1000u
 #define RELAY_WEB_BUFFER (256 * 1024)
+#define RELAY_LEAST_RATE 16384u     /* Slower than this and peers give each other up */
+#define RELAY_NAP_US 100000u
 
-typedef struct {
-  int used;
-  char host[PUDN_NET_HOST_BYTES];
-} relay_guest;
+/* Everyone behind one address, or behind one home's range of IPv6 addresses */
+typedef struct relay_host {
+  struct relay_host *next;
+  char name[PUDN_NET_HOST_BYTES];
+  uint32_t connections;
+  uint32_t refs;
+  uint64_t free_at;                 /* When its next byte may move, in microseconds */
+} relay_host;
 
 typedef struct relay_control {
   struct relay_control *next;
@@ -74,8 +82,16 @@ struct pudn_relay {
   int stopping;
   uint32_t live;
   uint32_t turn;
-  relay_guest guests[RELAY_MAX_CONNS];
-  int fds[RELAY_MAX_CONNS];
+  int fds[RELAY_MAX_CONNS];         /* -1 for a free slot */
+  relay_host *hosts;
+  uint64_t rate, host_rate;         /* Bytes per second, 0 for no limit */
+  uint32_t host_connections;
+  uint64_t free_at;
+  int draining;                     /* Nobody new, but whoever is joined may finish */
+  int accepting;                    /* The accept thread is still to be joined */
+  uint64_t since;
+  uint32_t pairs;
+  uint64_t carried, joined, missed, refused;
   relay_control *controls;
   relay_ticket *tickets;
   pthread_t accept_thread;
@@ -86,12 +102,17 @@ struct pudn_relay {
 
 typedef struct {
   pudn_relay *relay;
+  relay_host *host;
   uint32_t slot;
 } relay_job;
+
+/* Whom this thread works for */
+static _Thread_local relay_host *t_host;
 
 /* The relay's own end of a connection that came wrapped in something */
 typedef struct {
   pudn_relay *relay;
+  relay_host *host;
   int fd;
   void (*serve)(pudn_relay *r, int fd);
 } relay_inner;
@@ -145,7 +166,7 @@ int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32]) {
   if (pudn_endpoint_parse(relay, &ep) != PUDN_PLAYER_OK) {
     return PUDN_SDK_ERR_ARG;
   }
-  int32_t fd = pudn_net_connect(ep.host, ep.port, PUDN_NET_CONNECT_TIMEOUT_MS);
+  int32_t fd = sdk_tunnel_leads_to(&ep) ? sdk_tunnel_open(&ep) : pudn_net_connect(ep.host, ep.port, PUDN_NET_CONNECT_TIMEOUT_MS);
   if (fd < 0) {
     return PUDN_SDK_ERR_NET;
   }
@@ -161,7 +182,34 @@ int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32]) {
   return fd;
 }
 
-static void splice(int a, int b) {
+/* The next moment this many bytes fit in a rate; each booking moves it on */
+static uint64_t book(uint64_t *free_at, uint64_t rate, uint64_t now, size_t bytes) {
+  if (rate == 0u) {
+    return now;
+  }
+  uint64_t at = *free_at > now ? *free_at : now;
+  *free_at = at + (uint64_t)bytes * 1000000u / rate;
+  return at;
+}
+
+/* Count bytes and wait until both the relay and the one who asked for them may have more */
+static void pace(pudn_relay *r, size_t bytes) {
+  uint64_t now = sdk_now_ms() * 1000u;
+  pthread_mutex_lock(&r->lock);
+  uint64_t mine = book(&t_host->free_at, r->host_rate, now, bytes);
+  uint64_t all = book(&r->free_at, r->rate, now, bytes);
+  uint64_t until = mine > all ? mine : all;
+  r->carried += bytes;
+  while (!r->stopping && now < until) {
+    pthread_mutex_unlock(&r->lock);
+    usleep(until - now < RELAY_NAP_US ? (useconds_t)(until - now) : RELAY_NAP_US);
+    now = sdk_now_ms() * 1000u;
+    pthread_mutex_lock(&r->lock);
+  }
+  pthread_mutex_unlock(&r->lock);
+}
+
+static void splice(pudn_relay *r, int a, int b) {
   uint8_t *buf = (uint8_t *)malloc(RELAY_SPLICE_BYTES);
   struct pollfd fds[2] = { { a, POLLIN, 0 }, { b, POLLIN, 0 } };
   while (buf != NULL && poll(fds, 2u, RELAY_PAIR_IDLE_MS) > 0) {
@@ -169,6 +217,9 @@ static void splice(int a, int b) {
     for (int i = 0; i < 2 && open; ++i) {
       if (fds[i].revents != 0) {
         ssize_t n = recv(fds[i].fd, buf, RELAY_SPLICE_BYTES, 0);
+        if (n > 0) {
+          pace(r, (size_t)n);
+        }
         open = n > 0 && pudn_net_send_all(fds[1 - i].fd, buf, (size_t)n) == PUDN_PLAYER_OK;
       }
     }
@@ -200,7 +251,7 @@ static void serve_control(pudn_relay *r, int fd, const uint8_t unused[32]) {
   pthread_mutex_lock(&r->lock);
   c->next = r->controls;
   r->controls = c;
-  int ok = pudn_net_send_all(fd, "O", 1u) == PUDN_PLAYER_OK;
+  int ok = !r->draining && pudn_net_send_all(fd, "O", 1u) == PUDN_PLAYER_OK;
   pthread_mutex_unlock(&r->lock);
   while (ok && pudn_net_recv_all(fd, record, sizeof(record)) == PUDN_PLAYER_OK) {
     pthread_mutex_lock(&r->lock);
@@ -264,7 +315,7 @@ static int summon(pudn_relay *r, const uint8_t id[32]) {
     t->secret[i] = (uint8_t)byte;
   }
   pthread_mutex_lock(&r->lock);
-  if (call_seeder(r, id, t->secret)) {
+  if (!r->draining && call_seeder(r, id, t->secret)) {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec += RELAY_ANSWER_MS / 1000;
@@ -286,6 +337,11 @@ static int summon(pudn_relay *r, const uint8_t id[32]) {
 
 static void serve_get(pudn_relay *r, int fd, const uint8_t id[32]) {
   int answer = summon(r, id);
+  pthread_mutex_lock(&r->lock);
+  r->pairs += answer >= 0;
+  r->joined += answer >= 0;
+  r->missed += answer < 0;
+  pthread_mutex_unlock(&r->lock);
   if (answer < 0) {
     (void)pudn_net_send_all(fd, "N", 1u);
     return;
@@ -293,9 +349,13 @@ static void serve_get(pudn_relay *r, int fd, const uint8_t id[32]) {
   set_wait(fd, RELAY_PAIR_IDLE_MS / 1000);
   set_wait(answer, RELAY_PAIR_IDLE_MS / 1000);
   if (pudn_net_send_all(answer, "O", 1u) == PUDN_PLAYER_OK && pudn_net_send_all(fd, "O", 1u) == PUDN_PLAYER_OK) {
-    splice(fd, answer);
+    splice(r, fd, answer);
   }
   close(answer);
+  pthread_mutex_lock(&r->lock);
+  r->pairs--;
+  pthread_cond_broadcast(&r->changed);
+  pthread_mutex_unlock(&r->lock);
 }
 
 /* Hands a duplicate of fd to the waiting downloader */
@@ -332,8 +392,46 @@ static void serve(pudn_relay *r, int fd) {
   }
 }
 
+/* The lock is held for both of these */
+static relay_host *host_of(pudn_relay *r, const char *address) {
+  char name[PUDN_NET_HOST_BYTES];
+  uint8_t ip[16];
+  snprintf(name, sizeof(name), "%s", address);
+  name[strcspn(name, "%")] = '\0';
+  /* One home has a whole range, so counting single addresses would count nothing */
+  if (inet_pton(AF_INET6, name, ip) == 1) {
+    memset(ip + 8, 0, 8u);
+    (void)inet_ntop(AF_INET6, ip, name, sizeof(name));
+  }
+  relay_host *h = r->hosts;
+  while (h != NULL && strcmp(h->name, name) != 0) {
+    h = h->next;
+  }
+  if (h == NULL && (h = (relay_host *)calloc(1u, sizeof(*h))) != NULL) {
+    memcpy(h->name, name, sizeof(name));
+    h->next = r->hosts;
+    r->hosts = h;
+  }
+  return h;
+}
+
+/* A host that still owes time is kept, or it could shed the debt by calling again */
+static void drop_hosts(pudn_relay *r, int all) {
+  uint64_t now = sdk_now_ms() * 1000u;
+  for (relay_host **p = &r->hosts; *p != NULL;) {
+    relay_host *h = *p;
+    if (h->refs == 0u && (all || h->free_at <= now)) {
+      *p = h->next;
+      free(h);
+    } else {
+      p = &h->next;
+    }
+  }
+}
+
 static void one_less(pudn_relay *r) {
   pthread_mutex_lock(&r->lock);
+  t_host->refs--;
   r->live--;
   pthread_cond_broadcast(&r->changed);
   pthread_mutex_unlock(&r->lock);
@@ -342,6 +440,7 @@ static void one_less(pudn_relay *r) {
 static void *relay_inner_main(void *arg) {
   relay_inner inner = *(relay_inner *)arg;
   free(arg);
+  t_host = inner.host;
   inner.serve(inner.relay, inner.fd);
   close(inner.fd);
   one_less(inner.relay);
@@ -357,7 +456,7 @@ static int open_inner(pudn_relay *r, void (*serve_it)(pudn_relay *r, int fd)) {
     free(inner);
     return -1;
   }
-  *inner = (relay_inner){ r, pair[1], serve_it };
+  *inner = (relay_inner){ r, t_host, pair[1], serve_it };
   /* Room for a full window of requests while blocks fill the other direction */
   for (size_t i = 0u; i < 2u; ++i) {
     int room = RELAY_WEB_BUFFER;
@@ -367,6 +466,7 @@ static int open_inner(pudn_relay *r, void (*serve_it)(pudn_relay *r, int fd)) {
   pudn_net_no_sigpipe(pair[0]);
   set_wait(pair[0], RELAY_PAIR_IDLE_MS / 1000);
   pthread_mutex_lock(&r->lock);
+  t_host->refs++;
   r->live++;
   pthread_mutex_unlock(&r->lock);
   if (pthread_create(&thread, NULL, relay_inner_main, inner) != 0) {
@@ -387,7 +487,7 @@ static void serve_page(pudn_relay *r, int fd) {
   int plain = rc == PUDN_SDK_OK ? open_inner(r, serve) : -1;
   if (plain >= 0) {
     set_wait(fd, RELAY_PAIR_IDLE_MS / 1000);
-    sdk_websocket_carry(fd, plain);
+    sdk_websocket_carry(fd, WS_SERVER, plain);
     close(plain);
   }
 }
@@ -442,11 +542,13 @@ static void *relay_conn_main(void *arg) {
   free(arg);
   pudn_relay *r = job.relay;
   int fd = r->fds[job.slot];
+  t_host = job.host;
   unwrap(r, fd, sizeof(WRAPPINGS) / sizeof(WRAPPINGS[0]));
   pthread_mutex_lock(&r->lock);
   close(fd);
   r->fds[job.slot] = -1;
-  r->guests[job.slot].used = 0;
+  t_host->connections--;
+  t_host->refs--;
   r->live--;
   pthread_cond_broadcast(&r->changed);
   pthread_mutex_unlock(&r->lock);
@@ -454,28 +556,26 @@ static void *relay_conn_main(void *arg) {
 }
 
 /* Reserve a slot, or refuse when the relay or this address is at its limit */
-static int admit(pudn_relay *r, int fd) {
+static int admit(pudn_relay *r, int fd, relay_job *job) {
   pudn_endpoint from;
-  int slot = -1;
-  uint32_t same = 0u;
-  if (pudn_net_address(fd, 1, &from) != PUDN_PLAYER_OK) {
-    return -1;
+  uint32_t slot = 0u;
+  while (slot < RELAY_MAX_CONNS && r->fds[slot] >= 0) {
+    ++slot;
   }
-  for (uint32_t i = 0u; i < RELAY_MAX_CONNS; ++i) {
-    if (!r->guests[i].used) {
-      slot = slot < 0 ? (int)i : slot;
-    } else if (strcmp(r->guests[i].host, from.host) == 0) {
-      ++same;
-    }
+  drop_hosts(r, 0);
+  if (slot == RELAY_MAX_CONNS || pudn_net_address(fd, 1, &from) != PUDN_PLAYER_OK) {
+    return 0;
   }
-  if (slot < 0 || (same >= RELAY_MAX_PER_HOST && !pudn_net_is_local(from.host))) {
-    return -1;
+  relay_host *h = host_of(r, from.host);
+  if (h == NULL || (h->connections >= r->host_connections && !pudn_net_is_local(from.host))) {
+    return 0;
   }
-  r->guests[slot].used = 1;
-  memcpy(r->guests[slot].host, from.host, sizeof(from.host));
+  h->connections++;
+  h->refs++;
   r->fds[slot] = fd;
   r->live++;
-  return slot;
+  *job = (relay_job){ r, h, slot };
+  return 1;
 }
 
 static void *relay_accept_main(void *arg) {
@@ -484,7 +584,7 @@ static void *relay_accept_main(void *arg) {
     struct pollfd pfd = { r->fd, POLLIN, 0 };
     int ready = poll(&pfd, 1u, SDK_TICK_MS);
     pthread_mutex_lock(&r->lock);
-    int stopping = r->stopping;
+    int stopping = r->stopping || r->draining;
     pthread_mutex_unlock(&r->lock);
     if (stopping) {
       return NULL;
@@ -498,23 +598,21 @@ static void *relay_accept_main(void *arg) {
     }
     relay_job *job = (relay_job *)malloc(sizeof(*job));
     pthread_mutex_lock(&r->lock);
-    int slot = job != NULL ? admit(r, fd) : -1;
     pthread_t thread;
-    if (slot >= 0) {
-      job->relay = r;
-      job->slot = (uint32_t)slot;
-      if (pthread_create(&thread, NULL, relay_conn_main, job) == 0) {
-        pthread_detach(thread);
-        job = NULL;
-      } else {
-        r->guests[slot].used = 0;
-        r->fds[slot] = -1;
-        r->live--;
-        slot = -1;
-      }
+    int taken = job != NULL && admit(r, fd, job);
+    if (taken && pthread_create(&thread, NULL, relay_conn_main, job) == 0) {
+      pthread_detach(thread);
+      job = NULL;
+    } else if (taken) {
+      job->host->connections--;
+      job->host->refs--;
+      r->fds[job->slot] = -1;
+      r->live--;
+      taken = 0;
     }
+    r->refused += !taken;
     pthread_mutex_unlock(&r->lock);
-    if (slot < 0) {
+    if (!taken) {
       close(fd);
     }
     free(job);
@@ -569,6 +667,8 @@ int32_t pudn_relay_open(uint16_t port, pudn_reach reach, const char *directory, 
   }
   pthread_mutex_init(&r->lock, NULL);
   pthread_cond_init(&r->changed, NULL);
+  r->host_connections = RELAY_MAX_PER_HOST;
+  r->since = sdk_now_ms();
   for (uint32_t i = 0u; i < RELAY_MAX_CONNS; ++i) {
     r->fds[i] = -1;
   }
@@ -585,6 +685,7 @@ int32_t pudn_relay_open(uint16_t port, pudn_reach reach, const char *directory, 
     free(r);
     return rc;
   }
+  r->accepting = 1;
   sdk_directory_contacts(r->directory, directory, 1);
   *out = r;
   return PUDN_SDK_OK;
@@ -613,16 +714,103 @@ uint16_t pudn_relay_port(const pudn_relay *r) {
   return r->port;
 }
 
+/* A rate of 0 is no limit, and 0 connections the usual number */
+void pudn_relay_limit(pudn_relay *r, uint64_t rate, uint64_t host_rate, uint32_t host_connections) {
+  pthread_mutex_lock(&r->lock);
+  r->rate = rate > 0u && rate < RELAY_LEAST_RATE ? RELAY_LEAST_RATE : rate;
+  r->host_rate = host_rate > 0u && host_rate < RELAY_LEAST_RATE ? RELAY_LEAST_RATE : host_rate;
+  r->host_connections = host_connections == 0u ? RELAY_MAX_PER_HOST : host_connections;
+  r->free_at = 0u;
+  for (relay_host *h = r->hosts; h != NULL; h = h->next) {
+    h->free_at = 0u;
+  }
+  pthread_mutex_unlock(&r->lock);
+}
+
+int32_t pudn_relay_status_json(pudn_relay *r, char **out) {
+  pudn_buf text = { NULL, 0u, 0u, 0 };
+  uint32_t open = 0u, sharers = 0u, offers = 0u;
+  int64_t left = 0;
+  pthread_mutex_lock(&r->lock);
+  for (uint32_t i = 0u; i < RELAY_MAX_CONNS; ++i) {
+    open += r->fds[i] >= 0;
+  }
+  for (const relay_control *c = r->controls; c != NULL; c = c->next) {
+    ++sharers;
+    offers += c->id_count;
+  }
+  pudn_buf_printf(&text,
+                  "{\"uptimeSeconds\":%llu,\"draining\":%s,\"connections\":%u,\"connectionLimit\":%u,\"sharers\":%u,\"offers\":%u,\"pairs\":%u,"
+                  "\"pairsTotal\":%llu,\"notFoundTotal\":%llu,\"refusedTotal\":%llu,\"bytesTotal\":%llu,\"rateLimit\":%llu,\"hostRateLimit\":%llu",
+                  (unsigned long long)((sdk_now_ms() - r->since) / 1000u), r->draining ? "true" : "false", open, RELAY_MAX_CONNS, sharers, offers, r->pairs,
+                  (unsigned long long)r->joined, (unsigned long long)r->missed, (unsigned long long)r->refused, (unsigned long long)r->carried,
+                  (unsigned long long)r->rate, (unsigned long long)r->host_rate);
+  sdk_tls_identity *identity = r->identity;
+  pthread_mutex_unlock(&r->lock);
+  if (identity != NULL && sdk_tls_identity_lasts(identity, &left)) {
+    pudn_buf_printf(&text, ",\"certificateSecondsLeft\":%lld", (long long)left);
+  }
+  pudn_buf_printf(&text, "}");
+  if (text.failed) {
+    pudn_buf_free(&text);
+    return PUDN_SDK_ERR_OOM;
+  }
+  *out = text.data;
+  return PUDN_SDK_OK;
+}
+
+/* Give up the port, so another program can have it */
+static void stop_accepting(pudn_relay *r) {
+  if (r->accepting) {
+    r->accepting = 0;
+    pthread_join(r->accept_thread, NULL);
+    close(r->fd);
+    sdk_directory_close(r->directory);
+    r->directory = NULL;
+  }
+}
+
+/*
+ * NAME
+ *      pudn_relay_drain - take nobody new and let open transfers finish
+ *
+ * DESCRIPTION
+ *      The port is free when this begins to wait, so a newer relay can start
+ *      beside this one. Sharers are sent away at once and register there.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_SDK_OK once nothing is carried any more, or
+ *      PUDN_SDK_ERR_BUSY when wait_ms passed first.
+ */
+int32_t pudn_relay_drain(pudn_relay *r, uint32_t wait_ms) {
+  uint64_t until = sdk_now_ms() + wait_ms;
+  pthread_mutex_lock(&r->lock);
+  r->draining = 1;
+  pthread_mutex_unlock(&r->lock);
+  stop_accepting(r);
+  pthread_mutex_lock(&r->lock);
+  for (const relay_control *c = r->controls; c != NULL; c = c->next) {
+    (void)shutdown(c->fd, SHUT_RDWR);
+  }
+  while (r->pairs > 0u && sdk_now_ms() < until) {
+    pthread_mutex_unlock(&r->lock);
+    usleep(RELAY_NAP_US);
+    pthread_mutex_lock(&r->lock);
+  }
+  int left = r->pairs > 0u;
+  pthread_mutex_unlock(&r->lock);
+  return left ? PUDN_SDK_ERR_BUSY : PUDN_SDK_OK;
+}
+
 void pudn_relay_close(pudn_relay *r) {
   if (r == NULL) {
     return;
   }
-  sdk_directory_close(r->directory);
   pthread_mutex_lock(&r->lock);
   r->stopping = 1;
   pthread_cond_broadcast(&r->changed);
   pthread_mutex_unlock(&r->lock);
-  pthread_join(r->accept_thread, NULL);
+  stop_accepting(r);
   pthread_mutex_lock(&r->lock);
   for (uint32_t i = 0u; i < RELAY_MAX_CONNS; ++i) {
     if (r->fds[i] >= 0) {
@@ -634,7 +822,7 @@ void pudn_relay_close(pudn_relay *r) {
   }
   pthread_mutex_unlock(&r->lock);
   sdk_tls_identity_close(r->identity);
-  close(r->fd);
+  drop_hosts(r, 1);
   pthread_cond_destroy(&r->changed);
   pthread_mutex_destroy(&r->lock);
   free(r);

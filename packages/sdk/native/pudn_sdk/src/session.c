@@ -160,6 +160,28 @@ static int32_t copy_endpoint(const char *text, char out[PUDN_NET_ENDPOINT_BYTES]
   return PUDN_SDK_OK;
 }
 
+/* Relays between commas, as many as a link can name */
+static int32_t copy_relays(pudn_session *s, const char *list) {
+  for (const char *p = list; p != NULL && *p != '\0';) {
+    char text[PUDN_NET_ENDPOINT_BYTES];
+    size_t len = strcspn(p, ", ");
+    if (len > 0u) {
+      if (len >= sizeof(text) || s->relay_count == PUDN_URI_MAX_RELAYS) {
+        return PUDN_SDK_ERR_ARG;
+      }
+      memcpy(text, p, len);
+      text[len] = '\0';
+      int32_t rc = copy_endpoint(text, s->relays[s->relay_count]);
+      if (rc != PUDN_SDK_OK) {
+        return rc;
+      }
+      s->relay_count++;
+    }
+    p += len + (p[len] != '\0' ? 1u : 0u);
+  }
+  return PUDN_SDK_OK;
+}
+
 static int32_t open_ports(pudn_session *s, const pudn_session_options *options) {
   s->peer_fd = s->local_only ? pudn_peer_listen(options->peer_port, &s->peer_port) : pudn_net_listen_any(options->peer_port, &s->peer_port);
   s->gateway_fd = pudn_http_listen(options->gateway_port, &s->gateway_port);
@@ -227,7 +249,7 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   pudn_session_set_limits(s, options->download_limit, options->upload_limit);
   int32_t rc = s->state_dir != NULL && s->download_dir != NULL ? open_folders(s) : PUDN_SDK_ERR_OOM;
   rc = rc == PUDN_SDK_OK ? copy_endpoint(options->advertise, s->advertise) : rc;
-  rc = rc == PUDN_SDK_OK ? copy_endpoint(options->relay, s->relay) : rc;
+  rc = rc == PUDN_SDK_OK ? copy_relays(s, options->relay) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_persist_secret(s, "token", s->token) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_persist_secret(s, "stream-token", s->stream_token) : rc;
   rc = rc == PUDN_SDK_OK ? open_ports(s, options) : rc;
@@ -240,7 +262,9 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   int ok = sdk_session_spawn(s, sdk_peer_listen_main, s) && sdk_session_spawn(s, sdk_gateway_main, s) &&
            sdk_session_spawn(s, housekeeping_main, s);
   ok = ok && (s->no_discovery || s->local_only || sdk_session_spawn(s, sdk_peer_discover_main, s));
-  ok = ok && (s->relay[0] == '\0' || sdk_session_spawn(s, sdk_peer_relay_main, s));
+  for (uint32_t i = 0u; ok && i < s->relay_count; ++i) {
+    ok = sdk_peer_attend(s, i);
+  }
   if (!ok) {
     pudn_session_close(s);
     return PUDN_SDK_ERR_OOM;
@@ -337,8 +361,8 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
   }
   sdk_finder_meet(s, &link);
   sdk_object_add_hints(kept, &link);
-  if (fresh && s->relay[0] != '\0') {
-    sdk_object_add_peer(kept, s->relay, PEER_RELAY);
+  for (uint32_t i = 0u; fresh && i < s->relay_count; ++i) {
+    sdk_object_add_peer(kept, s->relays[i], PEER_RELAY);
   }
   if (out_id != NULL) {
     memcpy(out_id, kept->id, PUDN_SDK_ID_BYTES);

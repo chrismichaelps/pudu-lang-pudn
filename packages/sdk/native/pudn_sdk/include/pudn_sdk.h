@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 4
+#define PUDN_SDK_ABI_VERSION 5
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 512u
@@ -58,7 +58,7 @@ typedef struct {
   int32_t no_discovery;      /* 1 announces nothing: no LAN multicast, directory, or router */
   int32_t local_only;        /* 1 accepts peers from this machine only */
   const char *advertise;     /* host:port to put in links, or NULL */
-  const char *relay;         /* host:port of a relay to be reachable through, or NULL */
+  const char *relay;         /* host:port of up to 4 relays to be reachable through, between commas, or NULL */
   uint64_t download_limit;   /* Bytes per second, 0 for unlimited */
   uint64_t upload_limit;
   const char *directory;     /* Entry points as host:port, separated by commas, or NULL */
@@ -168,11 +168,31 @@ typedef enum {
  * the certificate with its chain, and a renewed certificate is taken up within
  * seconds. It returns PUDN_SDK_ERR_IO for files that cannot be used, and an
  * error on systems other than Linux.
+ *
+ * pudn_relay_limit() caps what the relay carries, in bytes per second, for
+ * everybody together and for each address that downloads through it (each /64 of
+ * IPv6), and how many connections one address may hold. A rate of 0 is no limit
+ * and 0 connections the usual 32. It may be called at any time.
+ *
+ * pudn_relay_drain() gives the port up, takes nobody new, sends sharers away to
+ * register elsewhere, and waits for open transfers. It returns
+ * PUDN_SDK_ERR_BUSY when some were left after wait_ms. Close the relay after.
+ *
+ * pudn_relay_status_json() counts connections, transfers and bytes, and tells
+ * how long the certificate lasts. It names no address and no object. Release
+ * the text with pudn_sdk_free().
+ *
+ * Drain and close belong to one thread; the rest may be called from any.
+ *
+ * A name on port 443 is reached through TLS and a WebSocket, as pages do.
  */
 typedef struct pudn_relay pudn_relay;
 int32_t pudn_relay_open(uint16_t port, pudn_reach reach, const char *directory, pudn_relay **out);
 int32_t pudn_relay_secure(pudn_relay *relay, const char *certificate, const char *key);
 uint16_t pudn_relay_port(const pudn_relay *relay);
+void pudn_relay_limit(pudn_relay *relay, uint64_t rate, uint64_t host_rate, uint32_t host_connections);
+int32_t pudn_relay_drain(pudn_relay *relay, uint32_t wait_ms);
+int32_t pudn_relay_status_json(pudn_relay *relay, char **out);
 void pudn_relay_close(pudn_relay *relay);
 
 /*

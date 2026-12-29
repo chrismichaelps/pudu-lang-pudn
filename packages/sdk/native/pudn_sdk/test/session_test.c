@@ -1187,6 +1187,135 @@ static void test_web_source(void) {
   web_stop(&w);
 }
 
+/* What the relay counts under this name */
+static uint64_t relay_count(pudn_relay *relay, const char *name) {
+  char key[64];
+  char *text = NULL;
+  CHECK(pudn_relay_status_json(relay, &text) == PUDN_SDK_OK);
+  snprintf(key, sizeof(key), "\"%s\":", name);
+  const char *found = strstr(text, key);
+  CHECK(found != NULL);
+  uint64_t value = strtoull(found + strlen(key), NULL, 10);
+  pudn_sdk_free(text);
+  return value;
+}
+
+static void wait_count(pudn_relay *relay, const char *name, uint64_t least) {
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  while (relay_count(relay, name) < least && sdk_now_ms() < deadline) {
+    usleep(20000);
+  }
+  CHECK(relay_count(relay, name) >= least);
+}
+
+/* Shares the big file, and leaves only relays in the link */
+static char *share_at_relays(pudn_session *s, char id[PUDN_SDK_ID_BYTES]) {
+  char *link = share(s, "folder", id);
+  char *peer = strstr(link, "&peer=");
+  char *hint = strstr(link, "&relay=");
+  CHECK(peer != NULL && hint != NULL && hint > peer);
+  memmove(peer, hint, strlen(hint) + 1u);
+  return link;
+}
+
+static void wait_blocks(pudn_session *s, const char *id, uint32_t least) {
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  while (info_of(s, id).done_blocks < least && sdk_now_ms() < deadline) {
+    usleep(5000);
+  }
+  CHECK(info_of(s, id).done_blocks >= least);
+}
+
+static pudn_relay *relay_at(uint16_t port, char address[64]) {
+  pudn_relay *relay = NULL;
+  CHECK(pudn_relay_open(port, PUDN_REACH_THIS_MACHINE, NULL, &relay) == PUDN_SDK_OK);
+  snprintf(address, 64u, "127.0.0.1:%u", (unsigned)pudn_relay_port(relay));
+  return relay;
+}
+
+/* Two seconds' worth of bytes at the limit take about two seconds, whoever sets it */
+static void test_relay_limits(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
+  pudn_relay *relay = relay_at(0u, address);
+  pudn_session *a = start("la", 0u, address);
+  char *link = share_at_relays(a, seed_id);
+  uint64_t rate = info_of(a, seed_id).total_bytes / 2u;
+  for (int round = 0; round < 2; ++round) {
+    pudn_relay_limit(relay, round == 0 ? rate : 0u, round == 1 ? rate : 0u, 0u);
+    pudn_session *b = start("lb", 0u, NULL);
+    uint64_t began = sdk_now_ms();
+    CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+    (void)wait_state(b, id, PUDN_STATE_SEEDING);
+    uint64_t took = sdk_now_ms() - began;
+    CHECK(took >= 1500u && took < 8000u);
+    CHECK(pudn_session_remove(b, id, 1) == PUDN_SDK_OK);
+    pudn_session_close(b);
+  }
+  CHECK(relay_count(relay, "bytesTotal") >= 2u * info_of(a, seed_id).total_bytes);
+  CHECK(relay_count(relay, "sharers") == 1u && relay_count(relay, "offers") == 1u && relay_count(relay, "pairsTotal") >= 2u);
+  free(link);
+  pudn_session_close(a);
+  pudn_relay_close(relay);
+}
+
+static void *drain_main(void *arg) {
+  CHECK(pudn_relay_drain((pudn_relay *)arg, WAIT_MS) == PUDN_SDK_OK);
+  return NULL;
+}
+
+/* A relay that dies is replaced by another in the link; one that drains leaves its port to the next */
+static void test_relay_change(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], first_at[64], second_at[64], both[132];
+  pudn_relay *first = relay_at(0u, first_at);
+  pudn_relay *second = relay_at(0u, second_at);
+  uint16_t port = pudn_relay_port(second);
+  snprintf(both, sizeof(both), "%s,%s", first_at, second_at);
+  pudn_session *a = start("ca", 2000000u, both);
+  char *link = share_at_relays(a, seed_id);
+  CHECK(strstr(link, "&relay=") != strrchr(link, '&'));
+  wait_count(first, "offers", 1u);
+  wait_count(second, "offers", 1u);
+  pudn_session *b = start("cb", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  wait_blocks(b, id, 5u);
+  pudn_relay_close(first);
+  wait_count(second, "pairs", 1u);
+  uint32_t before = info_of(b, id).done_blocks;
+  wait_blocks(b, id, before + 3u);
+
+  /* The second goes on carrying while a third takes its port */
+  pthread_t thread;
+  CHECK(pthread_create(&thread, NULL, drain_main, second) == 0);
+  pudn_relay *third = NULL;
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  while (pudn_relay_open(port, PUDN_REACH_THIS_MACHINE, NULL, &third) != PUDN_SDK_OK && sdk_now_ms() < deadline) {
+    usleep(20000);
+  }
+  CHECK(third != NULL && info_of(b, id).state != PUDN_STATE_SEEDING);
+  wait_count(third, "offers", 1u);
+  pudn_session_set_limits(a, 0u, 0u);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
+  CHECK(pthread_join(thread, NULL) == 0);
+  pudn_relay_close(second);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  pudn_relay_close(third);
+}
+
+/* A list that a link could not hold, or that is not one */
+static void test_relay_list(void) {
+  static const char *const BAD[] = { "a.example:1,b.example:1,c.example:1,d.example:1,e.example:1", "a.example:1,nonsense", "a.example:70000" };
+  char *path = at("bad-relays");
+  for (size_t i = 0u; i < sizeof(BAD) / sizeof(BAD[0]); ++i) {
+    pudn_session *s = NULL;
+    pudn_session_options options = { path, path, 0u, 0u, 1, 1, NULL, BAD[i], 0u, 0u, NULL };
+    CHECK(pudn_session_open(&options, &s) == PUDN_SDK_ERR_ARG && s == NULL);
+  }
+  free(path);
+}
+
 /* A page's side of the relay, by hand */
 static int page_open(uint16_t port, const char *headers, char *reply, size_t cap) {
   char head[512];
@@ -1436,6 +1565,9 @@ int main(int argc, char **argv) {
     { "file selection and partial seeding", test_selection_and_swarm },
     { "gateway access and early seek", test_gateway },
     { "relay-only download", test_relay },
+    { "what a relay may carry", test_relay_limits },
+    { "one relay after another", test_relay_change },
+    { "lists of relays", test_relay_list },
     { "web servers, good and bad", test_web_source },
     { "a page at a relay, good and bad", test_page_relay },
     { "a long line gets a wider window", test_window },

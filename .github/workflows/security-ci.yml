@@ -164,7 +164,9 @@ jobs:
 
       - name: Meet at a relay over TLS on Linux
         if: runner.os == 'Linux'
-        run: python3 packages/sdk/native/pudn_sdk/test/relay_tls.py packages/sdk/native/pudn_sdk/pudn packages/sdk/js
+        run: |
+          sudo sysctl net.ipv4.ip_unprivileged_port_start=443
+          python3 packages/sdk/native/pudn_sdk/test/relay_tls.py packages/sdk/native/pudn_sdk/pudn packages/sdk/js
 
       - name: Run JavaScript client tests against the native tools
         run: cd packages/sdk/js && npm test

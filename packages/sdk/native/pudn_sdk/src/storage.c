@@ -24,16 +24,20 @@ uint64_t sdk_now_ms(void) {
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+int32_t sdk_random(uint8_t *out, size_t len) {
+  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  int ok = fd >= 0 && read(fd, out, len) == (ssize_t)len;
+  if (fd >= 0) {
+    close(fd);
+  }
+  return ok ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
+}
+
 int32_t sdk_random_hex(char *out, size_t digits) {
   static const char HEX[] = "0123456789abcdef";
   uint8_t raw[32];
   size_t bytes = digits / 2u;
-  int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-  int ok = fd >= 0 && bytes <= sizeof(raw) && read(fd, raw, bytes) == (ssize_t)bytes;
-  if (fd >= 0) {
-    close(fd);
-  }
-  if (!ok) {
+  if (bytes > sizeof(raw) || sdk_random(raw, bytes) != PUDN_SDK_OK) {
     return PUDN_SDK_ERR_IO;
   }
   for (size_t i = 0u; i < bytes; ++i) {

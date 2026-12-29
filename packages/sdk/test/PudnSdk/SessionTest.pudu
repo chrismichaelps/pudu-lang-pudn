@@ -6,6 +6,7 @@ module PudnSdk.SessionTest
 
 import Std.Env as Env
 import Std.Io as Io
+import Std.Result as Result
 import Std.Test as Test
 import PudnSdk
 import PudnSdk.Model {FileInfo, ObjectInfo}
@@ -144,12 +145,26 @@ fn lookedUp(seeder: &Session.Session, viewer: &Session.Session, source: Str) -> 
 fn relaying(root: Str, source: Str) -> Facts {
   match Relay.open(0, Reach.ThisMachine, &[]) {
     case Ok(relay) => {
-      let facts = told(throughDirectory(root, source, "127.0.0.1:" + show(Relay.port(&relay))))
+      let facts = told(throughDirectory(root, source, "127.0.0.1:" + show(Relay.port(&relay)))).concat(told(governed(&relay)))
       Relay.close(&relay)
       facts
     }
     case Err(problem) => [("a relay opens: " + problem.message, false)]
   }
+}
+
+fn governed(relay: &Relay.Relay) -> Result[Facts, SdkError] {
+  Relay.limit(relay, 5000000, 1000000, 8)?
+  let before = Relay.status(relay)?
+  Relay.drain(relay, 1000)?
+  let after = Relay.status(relay)?
+
+  Ok([
+      ("a relay tells its limits", before.rateLimit == 5000000 && before.hostRateLimit == 1000000 && !before.draining),
+      ("a relay without TLS has no certificate", before.certificateSecondsLeft == None),
+      ("a drained relay carries nothing", after.draining && after.pairs == 0),
+      ("a relay refuses a negative limit", Result.isErr(&Relay.limit(relay, 0 - 1, 0, 0)))
+    ])
 }
 
 fn both(seeder: &Session.Session, viewer: &Session.Session, source: Str, folder: Str) -> Result[Facts, SdkError] {

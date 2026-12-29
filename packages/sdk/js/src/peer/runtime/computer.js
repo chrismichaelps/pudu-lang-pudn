@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 
 import { createCipheriv, createDecipheriv } from 'node:crypto';
+import { isIP } from 'node:net';
 import { dialTcp } from '../carrier/tcp.js';
 import { dialWebSocket } from '../carrier/websocket.js';
 import { concat } from '../crypto/bytes.js';
@@ -34,12 +35,19 @@ const nativeAead = {
   }
 };
 
+/** A name on port 443 speaks TLS, as it does for pages. An address in digits has no certificate to check. */
+function dialRelay(address, signal) {
+  if (/^wss?:\/\//.test(address)) return dialWebSocket(address, signal);
+  const secure = address.endsWith(':443') && !isIP(address.slice(0, -4).replace(/^\[|\]$/g, ''));
+  return secure ? dialWebSocket(`wss://${address}/`, signal) : dialTcp(address, signal);
+}
+
 /** What a program on a computer has to build connections with. */
 export const computerRuntime = Object.freeze({
   aead: nativeAead,
   canDial: true,
   mayDial,
   dialPeer: dialTcp,
-  dialRelay: (address, signal) => (/^wss?:\/\//.test(address) ? dialWebSocket(address, signal) : dialTcp(address, signal)),
+  dialRelay,
   fetch: fetchPublic
 });

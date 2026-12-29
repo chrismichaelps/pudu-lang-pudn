@@ -8,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -46,6 +47,11 @@ typedef struct {
   const char *web;
   const char *certificate;
   const char *key;
+  const char *rate;
+  const char *host_rate;
+  const char *host_connections;
+  const char *drain;
+  const char *status_port;
   int json;
   int sign;
   int paused;
@@ -71,7 +77,9 @@ static const cli_flag FLAGS[] = {
   { "--gateway-port", offsetof(cli_args, gateway_port), 1 }, { "--down", offsetof(cli_args, down), 1 },
   { "--up", offsetof(cli_args, up), 1 }, { "--files", offsetof(cli_args, files), 1 },
   { "--web", offsetof(cli_args, web), 1 }, { "--certificate", offsetof(cli_args, certificate), 1 },
-  { "--key", offsetof(cli_args, key), 1 },
+  { "--key", offsetof(cli_args, key), 1 }, { "--rate", offsetof(cli_args, rate), 1 },
+  { "--rate-per-host", offsetof(cli_args, host_rate), 1 }, { "--connections-per-host", offsetof(cli_args, host_connections), 1 },
+  { "--drain", offsetof(cli_args, drain), 1 }, { "--status-port", offsetof(cli_args, status_port), 1 },
   { "--json", offsetof(cli_args, json), 0 }, { "--sign", offsetof(cli_args, sign), 0 },
   { "--paused", offsetof(cli_args, paused), 0 }, { "--detach", offsetof(cli_args, detach), 0 },
   { "--delete", offsetof(cli_args, delete_data), 0 }, { "--print", offsetof(cli_args, print_only), 0 },
@@ -696,6 +704,46 @@ static int cmd_daemon(const cli_args *a) {
   return rc == PUDN_SDK_OK ? 0 : fail(rc == PUDN_SDK_ERR_NET ? "The ports are already in use." : pudn_sdk_error_text(rc));
 }
 
+static uint64_t number_or_none(const char *text) {
+  return text != NULL ? strtoull(text, NULL, 10) : 0u;
+}
+
+/* Answer whoever on this machine asks how the relay does */
+static void tell_status(int listener, pudn_relay *relay) {
+  char asked[2048];
+  char *status = NULL;
+  struct timeval wait = { 1, 0 };
+  int fd = accept(listener, NULL, NULL);
+  if (fd < 0) {
+    return;
+  }
+  pudn_net_no_sigpipe(fd);
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+  (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &wait, sizeof(wait));
+  if (recv(fd, asked, sizeof(asked), 0) > 0 && pudn_relay_status_json(relay, &status) == PUDN_SDK_OK) {
+    char head[160];
+    int len = snprintf(head, sizeof(head), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+                       strlen(status));
+    if (pudn_net_send_all(fd, head, (size_t)len) == PUDN_PLAYER_OK) {
+      (void)pudn_net_send_all(fd, status, strlen(status));
+    }
+  }
+  pudn_sdk_free(status);
+  close(fd);
+}
+
+static void watch_relay(pudn_relay *relay, int listener) {
+  signal(SIGINT, on_signal);
+  signal(SIGTERM, on_signal);
+  signal(SIGHUP, SIG_IGN);
+  while (!g_stop) {
+    struct pollfd asked = { listener, POLLIN, 0 };
+    if (poll(&asked, 1u, CLI_POLL_US / 1000) > 0) {
+      tell_status(listener, relay);
+    }
+  }
+}
+
 static int cmd_relay(const cli_args *a) {
   pudn_relay *relay = NULL;
   pudn_reach reach = a->no_discovery ? PUDN_REACH_QUIET : a->local_only ? PUDN_REACH_THIS_MACHINE : PUDN_REACH_OPEN;
@@ -707,9 +755,30 @@ static int cmd_relay(const cli_args *a) {
     pudn_relay_close(relay);
     return fail("The certificate and key cannot be used. Both are needed, as PEM files this user may read, on Linux.");
   }
+  uint16_t status_port = 0u;
+  int listener = a->status_port != NULL ? pudn_http_listen(port_or(a->status_port, 0u), &status_port) : -1;
+  if (a->status_port != NULL && listener < 0) {
+    pudn_relay_close(relay);
+    return fail("The status port is already in use.");
+  }
+  pudn_relay_limit(relay, number_or_none(a->rate), number_or_none(a->host_rate), (uint32_t)number_or_none(a->host_connections));
   printf("PUDN relay on port %u%s\n", (unsigned)pudn_relay_port(relay), a->certificate != NULL ? ", with TLS" : "");
+  if (listener >= 0) {
+    printf("Status on http://%s:%u\n", PUDN_PLAYER_LOOPBACK_HOST, (unsigned)status_port);
+  }
   fflush(stdout);
-  wait_for_signal(NULL);
+  watch_relay(relay, listener);
+  if (listener >= 0) {
+    close(listener);
+  }
+  if (a->drain != NULL) {
+    printf("Waiting up to %s s for open transfers\n", a->drain);
+    fflush(stdout);
+    /* A second signal ends the wait */
+    signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    (void)pudn_relay_drain(relay, (uint32_t)number_or_none(a->drain) * 1000u);
+  }
   pudn_relay_close(relay);
   return 0;
 }
@@ -736,9 +805,10 @@ static const cli_command COMMANDS[] = {
   { "limit", 0, cmd_limit, "limit [--down BYTES] [--up BYTES]", "Cap the speed per second; no value means none" },
   { "create", 1, cmd_create, "create <file-or-folder> [-o out.pudn] [--sign]", "Write a descriptor without sharing" },
   { "verify", 2, cmd_verify, "verify <file.pudn> <file-or-folder>", "Check files against a descriptor" },
-  { "daemon", 0, cmd_daemon, "daemon [--relay H:P] [--directory H:P,...] [--no-discovery]", "Run the session in the foreground" },
+  { "daemon", 0, cmd_daemon, "daemon [--relay H:P,...] [--directory H:P,...] [--no-discovery]", "Run the session in the foreground" },
   { "stop", 0, cmd_stop, "stop", "Stop the background daemon" },
-  { "relay", 0, cmd_relay, "relay [--port N] [--certificate F --key F] [--no-discovery]", "Run a relay and directory entry point" }
+  { "relay", 0, cmd_relay, "relay [--port N] [--certificate F --key F] [--rate BYTES] [--rate-per-host BYTES]\n"
+    "        [--connections-per-host N] [--drain SECONDS] [--status-port N] [--no-discovery]", "Run a relay and directory entry point" }
 };
 
 static int usage(FILE *out) {

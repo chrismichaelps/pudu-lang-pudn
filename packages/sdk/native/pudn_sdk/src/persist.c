@@ -243,8 +243,8 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
   }
   o->state = o->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
   sdk_object_add_hints(o, &o->link);
-  if (s->relay[0] != '\0') {
-    sdk_object_add_peer(o, s->relay, PEER_RELAY);
+  for (uint32_t i = 0u; i < s->relay_count; ++i) {
+    sdk_object_add_peer(o, s->relays[i], PEER_RELAY);
   }
   return o;
 }
