@@ -20,7 +20,8 @@
 #include <unistd.h>
 #include "pudn_player.h"
 
-#define LAN_ANNOUNCE_MAGIC "PUDN1"
+#define LAN_ANNOUNCE_MAGIC "PUDN2"
+#define LAN_TAG_LABEL "PUDN-LAN-V1|"
 #define LAN_PACKET_MAX_BYTES 512u
 #define SIGNAL_QUEUE_CAP 64u
 #define SIGNAL_MSG_MAX_BYTES 4097u
@@ -88,6 +89,26 @@ int32_t pudn_lan_open_listener(uint16_t port) {
 
 /*
  * NAME
+ *      pudn_lan_tag - name an object on the network without revealing it
+ *
+ * DESCRIPTION
+ *      Hashes the object ID. Whoever holds the link recognizes the tag; anyone
+ *      else learns nothing that would let them ask a peer for the object.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
+ */
+int32_t pudn_lan_tag(const char *object_id, char out[65]) {
+  char text[sizeof(LAN_TAG_LABEL) + 160u];
+  if (object_id == NULL || strlen(object_id) >= 160u) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  int len = snprintf(text, sizeof(text), "%s%s", LAN_TAG_LABEL, object_id);
+  return pudn_secure_sha256_hex((const uint8_t *)text, (size_t)len, out);
+}
+
+/*
+ * NAME
  *      pudn_lan_announce - broadcast a PUDN peer presence datagram on the LAN
  *
  * SYNOPSIS
@@ -108,7 +129,8 @@ int32_t pudn_lan_announce(
   uint16_t peer_port,
   uint16_t http_port
 ) {
-  if (object_id == NULL) {
+  char tag[65];
+  if (pudn_lan_tag(object_id, tag) != PUDN_PLAYER_OK) {
     return PUDN_PLAYER_ERR_ARG;
   }
   if (mcast_port == 0u) {
@@ -132,7 +154,7 @@ int32_t pudn_lan_announce(
   char pkt[LAN_PACKET_MAX_BYTES];
   int plen = snprintf(
     pkt, sizeof(pkt), "%s %s %u %u",
-    LAN_ANNOUNCE_MAGIC, object_id, (unsigned)peer_port, (unsigned)http_port
+    LAN_ANNOUNCE_MAGIC, tag, (unsigned)peer_port, (unsigned)http_port
   );
   ssize_t sent = sendto(fd, pkt, (size_t)plen, 0, (struct sockaddr *)&dst, sizeof(dst));
   if (sent != plen) {
@@ -156,9 +178,9 @@ int32_t pudn_lan_announce(
  *
  * DESCRIPTION
  *      Polls mcast_fd for up to timeout_ms milliseconds using select(),
- *      parses an incoming PUDN1 announcement packet, and populates out with
+ *      parses an incoming PUDN2 announcement packet, and populates out with
  *      the sender IPv4 address, TCP peer port, HTTP streaming port, and
- *      announced object_id.
+ *      announced object's tag.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK when a valid peer announcement is received,
@@ -189,10 +211,10 @@ int32_t pudn_lan_discover_once(int32_t mcast_fd, int32_t timeout_ms, pudn_lan_pe
   pkt[n] = '\0';
 
   char magic[16] = {0};
-  char obj[160] = {0};
+  char tag[65] = {0};
   unsigned pport = 0u;
   unsigned hport = 0u;
-  if (sscanf(pkt, "%15s %159s %u %u", magic, obj, &pport, &hport) != 4 ||
+  if (sscanf(pkt, "%15s %64s %u %u", magic, tag, &pport, &hport) != 4 ||
       strcmp(magic, LAN_ANNOUNCE_MAGIC) != 0) {
     return PUDN_PLAYER_ERR_NET;
   }
@@ -202,7 +224,7 @@ int32_t pudn_lan_discover_once(int32_t mcast_fd, int32_t timeout_ms, pudn_lan_pe
   snprintf(out->host, sizeof(out->host), "%s", ip != NULL ? ip : PUDN_PLAYER_LOOPBACK_HOST);
   out->peer_port = (uint16_t)pport;
   out->http_port = (uint16_t)hport;
-  snprintf(out->object_id, sizeof(out->object_id), "%s", obj);
+  snprintf(out->tag, sizeof(out->tag), "%s", tag);
   return PUDN_PLAYER_OK;
 }
 

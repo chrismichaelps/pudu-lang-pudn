@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../security_lab/lab_handshake.h"
 #include "pudn_player.h"
 
 #define VERIFY_BLOCK_COUNT 9u
@@ -125,7 +126,7 @@ static void *relay_server_peer(void *arg) {
   int32_t fd = pudn_relay_connect(PUDN_PLAYER_LOOPBACK_HOST, a->relay_port, a->session_id);
   assert(fd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_server(fd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_server(fd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, lab_roots, NULL, &sc) == PUDN_PLAYER_OK);
   uint8_t msg[4096];
   uint8_t mtype = 0u;
   size_t mlen = 0u;
@@ -278,7 +279,7 @@ int main(void) {
     assert(pudn_lan_announce(47779u, pub.object_id, 9001u, 8765u) == PUDN_PLAYER_OK);
     pudn_lan_peer discovered;
     if (pudn_lan_discover_once(mfd, 500, &discovered) == PUDN_PLAYER_OK) {
-      assert(discovered.peer_port == 9001u && discovered.http_port == 8765u);
+      assert(discovered.peer_port == 9001u && discovered.http_port == 8765u && strstr(pub.object_id, discovered.tag) == NULL);
       printf("  [OK] Live LAN UDP multicast discovery verified (%s:%u)\n",
              discovered.host, (unsigned)discovered.peer_port);
     }
@@ -312,7 +313,7 @@ int main(void) {
   int32_t cfd = pudn_relay_connect(PUDN_PLAYER_LOOPBACK_HOST, relay_port, rpa.session_id);
   assert(cfd >= 0);
   pudn_secure_conn csc;
-  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &csc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, LAB_ROOT, &csc) == PUDN_PLAYER_OK);
   uint8_t compressible[2048];
   memset(compressible, 'P', sizeof(compressible));
   assert(pudn_secure_send_frame(&csc, PUDN_WIRE_BLOCK, compressible, sizeof(compressible)) == PUDN_PLAYER_OK);

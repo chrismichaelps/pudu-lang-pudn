@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "pudn_accel.h"
+#include "lab_handshake.h"
 #include "pudn_player.h"
 
 /* Known Curve25519 low-order points per RFC 7748 Section 6.1 */
@@ -91,7 +92,7 @@ static void *downgrade_srv_worker(void *arg) {
   assert(cfd >= 0);
   pudn_secure_conn sc;
   /* Even if server calls with local_caps = 0, AEAD is mandatory */
-  assert(pudn_secure_handshake_server(cfd, 0u, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_server(cfd, 0u, lab_roots, NULL, &sc) == PUDN_PLAYER_OK);
   assert((sc.caps_mask & PUDN_CAP_AEAD) != 0u);
   close(cfd);
   return NULL;
@@ -114,7 +115,7 @@ static void test_p0_cry_03_downgrade_defense(void) {
   assert(connect(cfd, (struct sockaddr *)&addr, sizeof(addr)) == 0);
 
   pudn_secure_conn csc;
-  assert(pudn_secure_handshake_client(cfd, 0u, &csc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, 0u, LAB_ROOT, &csc) == PUDN_PLAYER_OK);
   assert((csc.caps_mask & PUDN_CAP_AEAD) != 0u);
   close(cfd);
   pthread_join(th, NULL);

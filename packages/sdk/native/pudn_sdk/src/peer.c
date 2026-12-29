@@ -91,7 +91,7 @@ int32_t sdk_peer_dial(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *con
   if (fd < 0) {
     return PUDN_SDK_ERR_NET;
   }
-  if (pudn_secure_handshake_client(fd, SDK_CAPS, conn) != PUDN_PLAYER_OK) {
+  if (pudn_secure_handshake_client(fd, SDK_CAPS, o->link.root_hex, conn) != PUDN_PLAYER_OK) {
     close(fd);
     return PUDN_SDK_ERR_NET;
   }
@@ -403,6 +403,33 @@ static const frame_handler FRAME_HANDLERS[] = {
   { PUDN_WIRE_REG, answer_reg }, { PUDN_WIRE_DESC, answer_descriptor }, { PUDN_WIRE_MAP, answer_map }
 };
 
+typedef struct {
+  pudn_session *session;
+  sdk_object **list; /* Taken once a caller has something to prove */
+  uint32_t count;
+} root_walk;
+
+static int32_t next_root(void *user, uint32_t index, char root_hex[65]) {
+  root_walk *w = (root_walk *)user;
+  if (w->list == NULL) {
+    w->list = sdk_object_snapshot(w->session, &w->count);
+  }
+  if (w->list == NULL || index >= w->count) {
+    return 0;
+  }
+  pthread_mutex_lock(&w->list[index]->lock);
+  memcpy(root_hex, w->list[index]->link.root_hex, 65u);
+  pthread_mutex_unlock(&w->list[index]->lock);
+  return 1;
+}
+
+static int32_t accept_handshake(pudn_session *s, int fd, pudn_secure_conn *conn) {
+  root_walk walk = { s, NULL, 0u };
+  int32_t rc = pudn_secure_handshake_server(fd, SDK_CAPS, next_root, &walk, conn);
+  sdk_object_snapshot_free(walk.list, walk.count);
+  return rc;
+}
+
 /* Answer one connection until it closes, idles out, or breaks the protocol */
 void sdk_peer_serve(pudn_session *s, int fd, int relayed) {
   uint8_t payload[PEER_REQUEST_BYTES];
@@ -411,7 +438,7 @@ void sdk_peer_serve(pudn_session *s, int fd, int relayed) {
   in.session = s;
   in.relayed = relayed;
   pudn_net_no_sigpipe(fd);
-  int32_t rc = pudn_secure_handshake_server(fd, SDK_CAPS, &in.conn);
+  int32_t rc = accept_handshake(s, fd, &in.conn);
   if (rc == PUDN_PLAYER_OK) {
     set_reply_wait(fd);
     pudn_net_set_pacer(sdk_peer_pace, s);
@@ -506,6 +533,20 @@ void *sdk_peer_listen_main(void *arg) {
   return NULL;
 }
 
+static sdk_object *find_by_tag(pudn_session *s, const char *tag) {
+  uint32_t count = 0u;
+  sdk_object *found = NULL;
+  sdk_object **list = sdk_object_snapshot(s, &count);
+  for (uint32_t i = 0u; i < count && found == NULL; ++i) {
+    char own[65];
+    if (pudn_lan_tag(list[i]->link.object_id, own) == PUDN_PLAYER_OK && strcmp(own, tag) == 0) {
+      found = sdk_object_find(s, list[i]->link.object_id);
+    }
+  }
+  sdk_object_snapshot_free(list, count);
+  return found;
+}
+
 /* Hear other machines on this network announce objects we are missing */
 void *sdk_peer_discover_main(void *arg) {
   pudn_session *s = (pudn_session *)arg;
@@ -519,7 +560,7 @@ void *sdk_peer_discover_main(void *arg) {
     if (pudn_lan_discover_once(fd, SDK_TICK_MS, &seen) != PUDN_PLAYER_OK || seen.peer_port == 0u) {
       continue;
     }
-    sdk_object *o = sdk_object_find(s, seen.object_id);
+    sdk_object *o = find_by_tag(s, seen.tag);
     if (o != NULL) {
       char address[PUDN_NET_ENDPOINT_BYTES];
       snprintf(address, sizeof(address), "%s:%u", seen.host, (unsigned)seen.peer_port);

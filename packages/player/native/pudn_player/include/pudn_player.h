@@ -107,7 +107,7 @@ typedef struct {
   char host[64];
   uint16_t peer_port;
   uint16_t http_port;
-  char object_id[160];
+  char tag[65]; /* pudn_lan_tag of the object, not its ID */
 } pudn_lan_peer;
 
 typedef struct {
@@ -239,6 +239,7 @@ int32_t pudn_peer_fetch_block(
 
 /* LAN UDP multicast peer announcement and discovery */
 int32_t pudn_lan_open_listener(uint16_t port);
+int32_t pudn_lan_tag(const char *object_id, char out[65]);
 int32_t pudn_lan_announce(
   uint16_t mcast_port,
   const char *object_id,
@@ -251,12 +252,10 @@ int32_t pudn_lan_discover_once(int32_t mcast_fd, int32_t timeout_ms, pudn_lan_pe
 int32_t pudn_signal_enqueue(const char *to_peer, const char *payload_json);
 int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t max_out);
 
-/* Negotiated wire capability flags */
+/* Negotiated wire capability flags; bits 2 and 4 stay reserved */
 #define PUDN_CAP_AEAD   (1u << 0)
 #define PUDN_CAP_LZ77   (1u << 1)
-#define PUDN_CAP_RS_FEC (1u << 2)
 #define PUDN_CAP_PEX    (1u << 3)
-#define PUDN_CAP_DTN    (1u << 4)
 #define PUDN_CAP_MAP    (1u << 5) /* Peer answers PUDN_WIRE_MAP */
 
 /* Encrypted persistent wire frame types */
@@ -305,8 +304,9 @@ int32_t pudn_uri_parse(const char *uri, pudn_parsed_uri *out);
 int32_t pudn_verify_descriptor_root(const char *json, size_t json_len, const char expected_root[65]);
 
 /* Persistent X25519 + HKDF + ChaCha20-Poly1305 AEAD wire sessions */
-int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, pudn_secure_conn *out);
-int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps, pudn_secure_conn *out);
+typedef int32_t (*pudn_root_source)(void *user, uint32_t index, char root_hex[65]); /* 0 when there are no more */
+int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, const char *root_hex, pudn_secure_conn *out);
+int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps, pudn_root_source roots, void *user, pudn_secure_conn *out);
 int32_t pudn_secure_send_frame(
   pudn_secure_conn *conn,
   uint8_t msg_type,

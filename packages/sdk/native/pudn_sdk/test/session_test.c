@@ -706,7 +706,24 @@ typedef struct {
   _Atomic int served;
   int endless;
   int dripping;
+  char root[65]; /* The object it claims to have */
 } liar;
+
+static int32_t liar_root(void *user, uint32_t index, char root_hex[65]) {
+  memcpy(root_hex, ((const liar *)user)->root, 65u);
+  return index == 0u;
+}
+
+static void *liar_main(void *arg);
+
+static pthread_t liar_start(liar *l, const char *link) {
+  pthread_t thread;
+  const char *root = strstr(link, "root=");
+  CHECK(root != NULL);
+  snprintf(l->root, sizeof(l->root), "%.64s", root + 5);
+  CHECK(pthread_create(&thread, NULL, liar_main, l) == 0);
+  return thread;
+}
 
 /* A real encrypted answer, sent so slowly that no single read ever times out */
 static void drip_block(pudn_secure_conn *conn, const uint8_t *data, size_t len) {
@@ -743,7 +760,7 @@ static void *liar_main(void *arg) {
     uint8_t in[2048];
     static uint8_t junk[65536];
     size_t len = 0u;
-    if (pudn_secure_handshake_server(fd, PUDN_CAP_AEAD, &conn) == PUDN_PLAYER_OK) {
+    if (pudn_secure_handshake_server(fd, PUDN_CAP_AEAD, liar_root, l, &conn) == PUDN_PLAYER_OK) {
       while (pudn_secure_recv_frame(&conn, &kind, in, sizeof(in), &len) == PUDN_PLAYER_OK && kind != PUDN_WIRE_BYE) {
         static const uint8_t MORE = 1u;
         while (l->endless && kind == PUDN_WIRE_DESC && pudn_secure_send_frame(&conn, kind, &MORE, 1u) == PUDN_PLAYER_OK) {
@@ -768,14 +785,14 @@ static void test_endless_descriptor(void) {
   char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
   uint16_t port = 0u;
   liar l;
-  pthread_t thread;
   l.fd = pudn_peer_listen(0u, &port);
   l.endless = 1;
   l.dripping = 0;
   atomic_init(&l.served, 0);
-  CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
+  CHECK(l.fd >= 0);
   pudn_session *a = start("ia", 0u, NULL);
   char *link = share(a, "folder/small.mp4", seed_id);
+  pthread_t thread = liar_start(&l, link);
   char *honest = strstr(link, "&peer=");
   CHECK(honest != NULL);
   *honest = '\0';
@@ -804,14 +821,14 @@ static void test_dripping_peer(void) {
   char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
   uint16_t port = 0u;
   liar l;
-  pthread_t thread;
   l.fd = pudn_peer_listen(0u, &port);
   l.endless = 0;
   l.dripping = 1;
   atomic_init(&l.served, 0);
-  CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
+  CHECK(l.fd >= 0);
   pudn_session *a = start("da", 200000u, NULL);
   char *link = share(a, "folder/small.mp4", seed_id);
+  pthread_t thread = liar_start(&l, link);
   pudn_session *b = start("db", 0u, NULL);
   CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
   snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);
@@ -831,14 +848,14 @@ static void test_hostile_peers_and_files(void) {
   char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
   uint16_t port = 0u;
   liar l;
-  pthread_t thread;
   l.fd = pudn_peer_listen(0u, &port);
   l.endless = 0;
   l.dripping = 0;
   atomic_init(&l.served, 0);
-  CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
+  CHECK(l.fd >= 0);
   pudn_session *a = start("ha", 1000000u, NULL);
   char *link = share(a, "mutable.bin", seed_id);
+  pthread_t thread = liar_start(&l, link);
   pudn_session *b = start("hb", 0u, NULL);
   CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
   snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);

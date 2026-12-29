@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "pudn_accel.h"
+#include "lab_handshake.h"
 #include "pudn_player.h"
 
 #define CONCURRENT_READERS 8
@@ -54,12 +55,12 @@ static void *mitm_relay_worker(void *arg) {
   int sfd = dial_local(a->target_port);
   assert(sfd >= 0);
 
-  /* Forward 40-byte X25519 handshakes transparently in both directions */
-  uint8_t hello[40];
-  assert(recv(cfd, hello, 40u, MSG_WAITALL) == 40);
-  assert(send(sfd, hello, 40u, 0) == 40);
-  assert(recv(sfd, hello, 40u, MSG_WAITALL) == 40);
-  assert(send(cfd, hello, 40u, 0) == 40);
+  /* Forward both hellos transparently in both directions */
+  uint8_t hello[72];
+  assert(recv(cfd, hello, 72u, MSG_WAITALL) == 72);
+  assert(send(sfd, hello, 72u, 0) == 72);
+  assert(recv(sfd, hello, 72u, MSG_WAITALL) == 72);
+  assert(send(cfd, hello, 72u, 0) == 72);
 
   /* Intercept encrypted frame, flip 1 single bit in ciphertext, and forward */
   uint8_t frame[256];
@@ -78,7 +79,7 @@ static void *honest_target_worker(void *arg) {
   int cfd = accept(lfd, NULL, NULL);
   assert(cfd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, lab_roots, NULL, &sc) == PUDN_PLAYER_OK);
   uint8_t out[256];
   uint8_t mtype = 0u;
   size_t olen = 0u;
@@ -102,7 +103,7 @@ static void test_p1_dist_01_malicious_relay_tamper(void) {
   int cfd = dial_local(mitm_port);
   assert(cfd >= 0);
   pudn_secure_conn csc;
-  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, &csc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, LAB_ROOT, &csc) == PUDN_PLAYER_OK);
   const uint8_t payload[64] = { 0xABu };
   assert(pudn_secure_send_frame(&csc, PUDN_WIRE_BLOCK, payload, sizeof(payload)) == PUDN_PLAYER_OK);
 

@@ -17,8 +17,13 @@
 #include "pudn_net.h"
 #include "pudn_player.h"
 
-#define SECURE_MAGIC "PSW1"
-#define SECURE_HELLO_BYTES 40u /* 4B magic + 4B caps_be + 32B X25519 pubkey */
+#define SECURE_MAGIC "PSW2"
+#define SECURE_OPEN_BYTES 40u  /* 4B magic + 4B caps_be + 32B X25519 pubkey */
+#define SECURE_PROOF_BYTES 32u /* HMAC-SHA256 over all bytes sent so far */
+#define SECURE_HELLO_BYTES (SECURE_OPEN_BYTES + SECURE_PROOF_BYTES)
+#define SECURE_LINK_LABEL "PUDN-LINK-V1|"
+#define SECURE_HMAC_BLOCK 64u
+#define SECURE_HMAC_MAX_BYTES 192u
 #define SECURE_HDR_BYTES 10u   /* 4B ct_len + 1B type + 1B flags + 4B plain_len */
 #define SECURE_FLAG_LZ77 0x01u
 #define SECURE_LZ_MIN_BYTES 128u
@@ -136,158 +141,248 @@ static int read_os_random(uint8_t *out, size_t len) {
   return PUDN_PLAYER_OK;
 }
 
-static int hkdf_derive_key(
-  const uint8_t shared[32],
-  const char *label,
-  uint8_t out_key[32]
-) {
-  size_t llen = strlen(label);
-  uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)(32u + 16u + llen));
-  if (sa == NULL) {
-    return PUDN_PLAYER_ERR_OOM;
+/* Works on the stack alone, so handshakes never queue behind each other */
+static int32_t hmac_sha256(uint8_t out[32], const uint8_t key[32], const uint8_t *msg, size_t len) {
+  uint8_t inner[SECURE_HMAC_BLOCK + SECURE_HMAC_MAX_BYTES];
+  uint8_t outer[SECURE_HMAC_BLOCK + 32u];
+  if (len > SECURE_HMAC_MAX_BYTES) {
+    return PUDN_PLAYER_ERR_ARG;
   }
-  memcpy(sa, shared, 32u);
-  memcpy(sa + 32, "PUDN-SESSION-V1!", 16u);
-  memcpy(sa + 48, label, llen);
-  if (pudn_accel_hkdf_sha256(32, 16, (int32_t)llen, 32) != PUDN_RC_OK) {
-    return PUDN_PLAYER_ERR_INTEGRITY;
+  memset(inner, 0x36, SECURE_HMAC_BLOCK);
+  memset(outer, 0x5c, SECURE_HMAC_BLOCK);
+  for (size_t i = 0u; i < 32u; ++i) {
+    inner[i] ^= key[i];
+    outer[i] ^= key[i];
   }
-  for (int i = 0; i < 32; ++i) {
-    out_key[i] = (uint8_t)pudn_accel_output_byte(i);
+  memcpy(inner + SECURE_HMAC_BLOCK, msg, len);
+  int32_t rc = pudn_accel_sha256_raw(outer + SECURE_HMAC_BLOCK, inner, SECURE_HMAC_BLOCK + len);
+  if (rc == PUDN_RC_OK) {
+    rc = pudn_accel_sha256_raw(out, outer, sizeof(outer));
   }
-  return PUDN_PLAYER_OK;
+  secure_wipe(inner, sizeof(inner));
+  secure_wipe(outer, sizeof(outer));
+  return rc == PUDN_RC_OK ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_INTEGRITY;
 }
 
-static int exchange_keys(int fd, uint32_t local_caps, int is_client, pudn_secure_conn *out) {
-  if (fd < 0 || out == NULL) {
+static int is_same_proof(const uint8_t a[32], const uint8_t b[32]) {
+  uint8_t diff = 0u;
+  for (size_t i = 0u; i < 32u; ++i) {
+    diff |= (uint8_t)(a[i] ^ b[i]);
+  }
+  return diff == 0u;
+}
+
+/* The secret only holders of the link can compute */
+static int32_t link_key(const char *root_hex, uint8_t out[32]) {
+  uint8_t text[sizeof(SECURE_LINK_LABEL) - 1u + 64u];
+  if (root_hex == NULL || strlen(root_hex) != 64u) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
+  memcpy(text, SECURE_LINK_LABEL, sizeof(SECURE_LINK_LABEL) - 1u);
+  memcpy(text + sizeof(SECURE_LINK_LABEL) - 1u, root_hex, 64u);
+  return pudn_accel_sha256_raw(out, text, sizeof(text)) == PUDN_RC_OK ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_INTEGRITY;
+}
+
+/* Everything both ends saw, in wire order: client hello, then server hello */
+typedef struct {
+  uint8_t bytes[2u * SECURE_HELLO_BYTES];
+} transcript;
+
+/* One keyed digest per purpose; the role keeps them from standing in for each other */
+static int32_t prove(const uint8_t key[32], const char role[8], const transcript *t, size_t len, uint8_t out[32]) {
+  uint8_t msg[SECURE_HMAC_MAX_BYTES];
+  memcpy(msg, role, 8u);
+  memcpy(msg + 8, t->bytes, len);
+  return hmac_sha256(out, key, msg, 8u + len);
+}
+
+static int32_t check_proof(const uint8_t key[32], const char role[8], const transcript *t, size_t at) {
+  uint8_t want[32];
+  int32_t rc = prove(key, role, t, at, want);
+  return rc != PUDN_PLAYER_OK ? rc : is_same_proof(want, t->bytes + at) ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_INTEGRITY;
+}
+
+/* Which of our objects the caller holds a link to, as its key */
+static int32_t find_link(const transcript *t, pudn_root_source roots, void *user, uint8_t key[32]) {
+  char root[65];
+  for (uint32_t i = 0u; roots(user, i, root); ++i) {
+    if (link_key(root, key) == PUDN_PLAYER_OK && check_proof(key, "client..", t, SECURE_OPEN_BYTES) == PUDN_PLAYER_OK) {
+      return PUDN_PLAYER_OK;
+    }
+  }
+  return PUDN_PLAYER_ERR_INTEGRITY;
+}
+
+static int32_t write_hello(transcript *t, size_t at, uint32_t caps, const uint8_t pk[32], const uint8_t key[32], const char role[8]) {
+  uint32_t caps_be = htonl(caps);
+  memcpy(t->bytes + at, SECURE_MAGIC, 4u);
+  memcpy(t->bytes + at + 4u, &caps_be, 4u);
+  memcpy(t->bytes + at + 8u, pk, 32u);
+  return prove(key, role, t, at + SECURE_OPEN_BYTES, t->bytes + at + SECURE_OPEN_BYTES);
+}
+
+/* Trade hellos; the server answers only a caller that proved it has a link */
+static int32_t trade_hellos(int fd, uint32_t caps, const uint8_t pk[32], const char *root_hex, pudn_root_source roots, void *user,
+                            transcript *t, uint8_t key[32]) {
+  uint8_t *client = t->bytes, *server = t->bytes + SECURE_HELLO_BYTES;
+  int32_t rc;
+  if (root_hex != NULL) {
+    rc = link_key(root_hex, key);
+    if (rc == PUDN_PLAYER_OK) {
+      rc = write_hello(t, 0u, caps, pk, key, "client..");
+    }
+    if (rc == PUDN_PLAYER_OK && (pudn_net_send_all(fd, client, SECURE_HELLO_BYTES) != PUDN_PLAYER_OK ||
+                                 pudn_net_recv_all(fd, server, SECURE_HELLO_BYTES) != PUDN_PLAYER_OK)) {
+      rc = PUDN_PLAYER_ERR_NET;
+    }
+    if (rc == PUDN_PLAYER_OK) {
+      rc = memcmp(server, SECURE_MAGIC, 4u) != 0 ? PUDN_PLAYER_ERR_INTEGRITY
+                                                 : check_proof(key, "server..", t, SECURE_HELLO_BYTES + SECURE_OPEN_BYTES);
+    }
+    return rc;
+  }
+  if (pudn_net_recv_all(fd, client, SECURE_HELLO_BYTES) != PUDN_PLAYER_OK) {
+    return PUDN_PLAYER_ERR_NET;
+  }
+  rc = memcmp(client, SECURE_MAGIC, 4u) != 0 ? PUDN_PLAYER_ERR_INTEGRITY : find_link(t, roots, user, key);
+  if (rc == PUDN_PLAYER_OK) {
+    rc = write_hello(t, SECURE_HELLO_BYTES, caps, pk, key, "server..");
+  }
+  if (rc == PUDN_PLAYER_OK && pudn_net_send_all(fd, server, SECURE_HELLO_BYTES) != PUDN_PLAYER_OK) {
+    rc = PUDN_PLAYER_ERR_NET;
+  }
+  return rc;
+}
+
+static int32_t shared_secret(uint8_t out[32], const uint8_t sk[32], const uint8_t peer_pk[32]) {
+  uint8_t acc = 0u;
+  if (pudn_accel_x25519_raw(out, sk, peer_pk) != PUDN_RC_OK) {
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  /* RFC 7748 Section 6.1: reject all-zero shared secrets from low-order points */
+  for (int i = 0; i < 32; ++i) {
+    acc |= out[i];
+  }
+  return acc != 0u ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_INTEGRITY;
+}
+
+/* HKDF-SHA256 with one block of output; salt holds the link and both hellos */
+static int32_t derive_key(const uint8_t salt[32], const uint8_t shared[32], const char *label, uint8_t out[32]) {
+  uint8_t prk[32], info[32];
+  size_t len = strlen(label);
+  memcpy(info, label, len);
+  info[len] = 1u;
+  int32_t rc = hmac_sha256(prk, salt, shared, 32u);
+  if (rc == PUDN_PLAYER_OK) {
+    rc = hmac_sha256(out, prk, info, len + 1u);
+  }
+  secure_wipe(prk, sizeof(prk));
+  return rc;
+}
+
+/* root_hex is set on the calling side, roots on the answering side */
+static int32_t exchange_keys(int fd, uint32_t local_caps, const char *root_hex, pudn_root_source roots, void *user, pudn_secure_conn *out) {
+  int is_client = root_hex != NULL;
+  uint8_t sk[32], pk[32], key[32], shared[32], salt[32], c2s[32], s2c[32];
+  transcript t;
+  uint32_t peer_caps_be = 0u;
+  if (fd < 0 || out == NULL || (!is_client && roots == NULL)) {
     return PUDN_PLAYER_ERR_ARG;
   }
   memset(out, 0, sizeof(*out));
+  memset(&t, 0, sizeof(t));
   int one = 1;
   (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  struct timeval io_tv;
-  io_tv.tv_sec = SECURE_IO_TIMEOUT_SEC;
-  io_tv.tv_usec = 0;
+  struct timeval io_tv = { SECURE_IO_TIMEOUT_SEC, 0 };
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &io_tv, sizeof(io_tv));
   (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &io_tv, sizeof(io_tv));
-
-  uint8_t sk[32], pk[32];
+  local_caps |= PUDN_CAP_AEAD;
   if (read_os_random(sk, sizeof(sk)) != PUDN_PLAYER_OK) {
     return PUDN_PLAYER_ERR_IO;
   }
-  if (pudn_accel_x25519_base_raw(pk, sk) != PUDN_RC_OK) {
-    return PUDN_PLAYER_ERR_INTEGRITY;
+  int32_t rc = pudn_accel_x25519_base_raw(pk, sk) == PUDN_RC_OK ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_INTEGRITY;
+  if (rc == PUDN_PLAYER_OK) {
+    rc = trade_hellos(fd, local_caps, pk, root_hex, roots, user, &t, key);
   }
-
-  uint8_t hello[SECURE_HELLO_BYTES];
-  memcpy(hello, SECURE_MAGIC, 4u);
-  uint32_t caps_be = htonl(local_caps | PUDN_CAP_AEAD);
-  memcpy(hello + 4, &caps_be, 4u);
-  memcpy(hello + 8, pk, 32u);
-
-  uint8_t peer_hello[SECURE_HELLO_BYTES];
-  if (is_client) {
-    if (pudn_net_send_all(fd, hello, sizeof(hello)) != PUDN_PLAYER_OK ||
-        pudn_net_recv_all(fd, peer_hello, sizeof(peer_hello)) != PUDN_PLAYER_OK) {
-      return PUDN_PLAYER_ERR_NET;
-    }
-  } else {
-    if (pudn_net_recv_all(fd, peer_hello, sizeof(peer_hello)) != PUDN_PLAYER_OK ||
-        pudn_net_send_all(fd, hello, sizeof(hello)) != PUDN_PLAYER_OK) {
-      return PUDN_PLAYER_ERR_NET;
-    }
+  const uint8_t *peer = t.bytes + (is_client ? SECURE_HELLO_BYTES : 0u);
+  if (rc == PUDN_PLAYER_OK) {
+    rc = shared_secret(shared, sk, peer + 8);
   }
-
-  if (memcmp(peer_hello, SECURE_MAGIC, 4u) != 0) {
-    return PUDN_PLAYER_ERR_INTEGRITY;
+  if (rc == PUDN_PLAYER_OK) {
+    rc = prove(key, "session.", &t, sizeof(t.bytes), salt);
   }
-  uint32_t peer_caps_be = 0u;
-  memcpy(&peer_caps_be, peer_hello + 4, 4u);
-  uint32_t peer_caps = ntohl(peer_caps_be);
-
-  uint8_t shared[32];
-  if (pudn_accel_x25519_raw(shared, sk, peer_hello + 8) != PUDN_RC_OK) {
-    secure_wipe(sk, sizeof(sk));
-    return PUDN_PLAYER_ERR_INTEGRITY;
+  if (rc == PUDN_PLAYER_OK) {
+    rc = derive_key(salt, shared, "pudn-c2s-key", c2s);
+  }
+  if (rc == PUDN_PLAYER_OK) {
+    rc = derive_key(salt, shared, "pudn-s2c-key", s2c);
+  }
+  if (rc == PUDN_PLAYER_OK) {
+    memcpy(&peer_caps_be, peer + 4, 4u);
+    out->fd = fd;
+    out->caps_mask = local_caps & ntohl(peer_caps_be);
+    memcpy(out->tx_key, is_client ? c2s : s2c, 32u);
+    memcpy(out->rx_key, is_client ? s2c : c2s, 32u);
   }
   secure_wipe(sk, sizeof(sk));
-
-  /* RFC 7748 Section 6.1: reject all-zero shared secrets from low-order points */
-  uint8_t acc = 0u;
-  for (int i = 0; i < 32; ++i) {
-    acc |= shared[i];
-  }
-  if (acc == 0u) {
-    secure_wipe(shared, sizeof(shared));
-    return PUDN_PLAYER_ERR_INTEGRITY;
-  }
-
-  uint8_t c2s[32], s2c[32];
-  pthread_mutex_lock(&g_accel_lock);
-  int r1 = hkdf_derive_key(shared, "pudn-c2s-key", c2s);
-  int r2 = hkdf_derive_key(shared, "pudn-s2c-key", s2c);
-  pthread_mutex_unlock(&g_accel_lock);
+  secure_wipe(key, sizeof(key));
   secure_wipe(shared, sizeof(shared));
-  if (r1 != PUDN_PLAYER_OK || r2 != PUDN_PLAYER_OK) {
-    secure_wipe(c2s, sizeof(c2s));
-    secure_wipe(s2c, sizeof(s2c));
-    return PUDN_PLAYER_ERR_INTEGRITY;
-  }
-
-  out->fd = fd;
-  out->caps_mask = (local_caps | PUDN_CAP_AEAD) & peer_caps;
-  memcpy(out->tx_key, is_client ? c2s : s2c, 32u);
-  memcpy(out->rx_key, is_client ? s2c : c2s, 32u);
+  secure_wipe(salt, sizeof(salt));
   secure_wipe(c2s, sizeof(c2s));
   secure_wipe(s2c, sizeof(s2c));
-  return PUDN_PLAYER_OK;
+  return rc;
 }
 
 /* The whole handshake has a limit, so sending it byte by byte gains nothing */
-static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_secure_conn *out) {
+static int32_t perform_handshake(int fd, uint32_t local_caps, const char *root_hex, pudn_root_source roots, void *user, pudn_secure_conn *out) {
   uint64_t before = pudn_net_shorten_deadline(SECURE_HANDSHAKE_WAIT_MS);
-  int rc = exchange_keys(fd, local_caps, is_client, out);
+  int32_t rc = exchange_keys(fd, local_caps, root_hex, roots, user, out);
   pudn_net_restore_deadline(before);
   return rc;
 }
 
 /*
  * NAME
- *      pudn_secure_handshake_client - initiate an X25519 + AEAD peer session
+ *      pudn_secure_handshake_client - open an encrypted session about one object
  *
  * SYNOPSIS
  *      int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps,
+ *                                           const char *root_hex,
  *                                           pudn_secure_conn *out);
  *
  * DESCRIPTION
- *      Performs an ephemeral RFC 7748 X25519 key exchange, derives directional
- *      HKDF-SHA256 session keys, negotiates wire capabilities (AEAD, LZ77,
- *      RS-FEC, PEX, DTN), and enables TCP_NODELAY on fd.
+ *      Exchanges temporary X25519 keys. Each side also proves that it knows the
+ *      object's root, over every byte sent so far, so whoever carries the bytes
+ *      without holding the link can neither pose as a peer nor change the
+ *      capabilities. The root is never sent. Session keys depend on the secret,
+ *      the root, and both hellos.
  *
  * RETURN VALUE
- *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
+ *      Returns PUDN_PLAYER_OK on success, PUDN_PLAYER_ERR_INTEGRITY when the
+ *      other side does not hold the link, or another error code on failure.
  */
-int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, pudn_secure_conn *out) {
-  return perform_handshake(fd, local_caps, 1, out);
+int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, const char *root_hex, pudn_secure_conn *out) {
+  return root_hex == NULL ? PUDN_PLAYER_ERR_ARG : perform_handshake(fd, local_caps, root_hex, NULL, NULL, out);
 }
 
 /*
  * NAME
- *      pudn_secure_handshake_server - accept an X25519 + AEAD peer session
+ *      pudn_secure_handshake_server - accept an encrypted session
  *
  * SYNOPSIS
  *      int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps,
+ *                                           pudn_root_source roots, void *user,
  *                                           pudn_secure_conn *out);
  *
  * DESCRIPTION
- *      Completes the server side of the ephemeral X25519 + HKDF-SHA256
- *      handshake and initializes directional ChaCha20-Poly1305 session keys.
+ *      Asks roots for index 0, 1, 2 and so on until it returns 0 or the caller's
+ *      proof matches. A caller without a link to any of them gets no answer.
  *
  * RETURN VALUE
  *      Returns PUDN_PLAYER_OK on success, or an error code on failure.
  */
-int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps, pudn_secure_conn *out) {
-  return perform_handshake(fd, local_caps, 0, out);
+int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps, pudn_root_source roots, void *user, pudn_secure_conn *out) {
+  return perform_handshake(fd, local_caps, NULL, roots, user, out);
 }
 
 static void encode_nonce12(uint64_t seq, uint8_t nonce[12]) {

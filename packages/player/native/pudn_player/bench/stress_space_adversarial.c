@@ -24,6 +24,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "pudn_accel.h"
+#include "../security_lab/lab_handshake.h"
 #include "pudn_player.h"
 
 #define RS_DATA_SHARDS 12
@@ -120,7 +121,7 @@ static void *replay_server_worker(void *arg) {
   int cfd = accept(a->listen_fd, NULL, NULL);
   assert(cfd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, lab_roots, NULL, &sc) == PUDN_PLAYER_OK);
 
   uint8_t buf[256];
   uint8_t mtype = 0u;
@@ -154,7 +155,7 @@ static void stress_replay_attack(void) {
   int cfd = connect_loopback(port);
   assert(cfd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, LAB_ROOT, &sc) == PUDN_PLAYER_OK);
 
   uint8_t secret_msg[32];
   memset(secret_msg, 0x5Au, sizeof(secret_msg));
@@ -179,7 +180,7 @@ static void *fuzz_victim_worker(void *arg) {
       break;
     }
     pudn_secure_conn sc;
-    if (pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &sc) == PUDN_PLAYER_OK) {
+    if (pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, lab_roots, NULL, &sc) == PUDN_PLAYER_OK) {
       uint8_t out[1024];
       uint8_t mtype = 0u;
       size_t olen = 0u;
@@ -204,21 +205,21 @@ static void stress_protocol_fuzzer(void) {
     if (i % 4 == 0) {
       /* Complete real handshake then inject 4 GB overflow frame header */
       pudn_secure_conn sc;
-      if (pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &sc) == PUDN_PLAYER_OK) {
+      if (pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, LAB_ROOT, &sc) == PUDN_PLAYER_OK) {
         uint8_t evil_hdr[10] = { 0xFFu, 0xFFu, 0xFFu, 0xFFu, PUDN_WIRE_BLOCK, 0x01u, 0xFFu, 0xFFu, 0xFFu, 0xFFu };
         (void)send(cfd, evil_hdr, sizeof(evil_hdr), 0);
       }
     } else if (i % 4 == 1) {
       /* Complete real handshake then send truncated ciphertext */
       pudn_secure_conn sc;
-      if (pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK) {
+      if (pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, LAB_ROOT, &sc) == PUDN_PLAYER_OK) {
         uint8_t trunc[14] = { 0u, 0u, 0u, 64u, PUDN_WIRE_BLOCK, 0u, 0u, 0u, 0u, 48u, 1u, 2u, 3u, 4u };
         (void)send(cfd, trunc, sizeof(trunc), 0);
       }
     } else {
       /* Random mutated garbage handshake bytes */
-      uint8_t junk[48];
-      size_t jlen = (size_t)(1u + (rng % 48u));
+      uint8_t junk[96];
+      size_t jlen = (size_t)(1u + (rng % 96u));
       for (size_t k = 0u; k < jlen; ++k) {
         rng = rng * 1664525u + 1013904223u;
         junk[k] = (uint8_t)(rng >> 24);

@@ -93,6 +93,7 @@ bash "${LAB_DIR}/p7_formats_and_blocks.sh"
 echo "=== PUDN SECURITY LAB: P8 DESCRIPTOR, LINK & HTTP CONFORMANCE ==="
 run_suite "p8_format"   "${LAB_DIR}/p8_format_link_http.c" "undefined"
 bash "${LAB_DIR}/p8_node_regressions.sh"
+run_suite "p9_handshake" "${LAB_DIR}/p9_link_bound_handshake.c" "undefined"
 
 # Probe host TSan runtime support (runs automatically on Linux CI & compatible macOS toolchains)
 if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=thread - -o /tmp/pudn_tsan_probe 2>/dev/null && /tmp/pudn_tsan_probe 2>/dev/null; then
@@ -101,9 +102,10 @@ if printf 'int main(void){return 0;}\n' | clang -x c -fsanitize=thread - -o /tmp
   run_suite "p1_dist" "${LAB_DIR}/p1_distributed_adversarial.c" "thread"
   run_suite "p1_net"    "${LAB_DIR}/p1_network_faults.c"          "thread"
   run_suite "p6_stream" "${LAB_DIR}/p6_live_p2p_stream.c"         "thread"
+  run_suite "p9_handshake" "${LAB_DIR}/p9_link_bound_handshake.c" "thread"
 else
   rm -f /tmp/pudn_tsan_probe
   echo "=== [SKIP] Host TSan runtime unavailable on this OS toolchain (UBSan + 8-thread concurrency passed) ==="
 fi
 
-echo "ALL PUDN SECURITY LAB P0/P1/P2/P3/P4/P5/P6/P7/P8 SUITES PASSED!"
+echo "ALL PUDN SECURITY LAB P0/P1/P2/P3/P4/P5/P6/P7/P8/P9 SUITES PASSED!"

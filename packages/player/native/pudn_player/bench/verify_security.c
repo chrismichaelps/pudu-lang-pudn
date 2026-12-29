@@ -25,6 +25,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "pudn_accel.h"
+#include "../security_lab/lab_handshake.h"
 #include "pudn_player.h"
 
 static int dial_loopback(uint16_t port) {
@@ -50,7 +51,7 @@ static void *low_order_server_worker(void *arg) {
   assert(cfd >= 0);
   pudn_secure_conn sc;
   /* Server MUST reject all-zero X25519 low-order peer public key */
-  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_ERR_INTEGRITY);
+  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, lab_roots, NULL, &sc) == PUDN_PLAYER_ERR_INTEGRITY);
   close(cfd);
   return NULL;
 }
@@ -64,13 +65,12 @@ static void test_rfc7748_low_order_point_rejection(void) {
 
   int cfd = dial_loopback(port);
   assert(cfd >= 0);
-  uint8_t evil_hello[40];
-  memset(evil_hello, 0, sizeof(evil_hello));
-  memcpy(evil_hello, "PSW1", 4u);
-  evil_hello[7] = (uint8_t)PUDN_CAP_AEAD;
-  /* Bytes 8..39 are all zero (low-order X25519 point) */
-  assert(send(cfd, evil_hello, sizeof(evil_hello), 0) == 40);
-  uint8_t dummy[40];
+  uint8_t evil_hello[LAB_HELLO_BYTES];
+  const uint8_t zero_point[32] = { 0u };
+  /* The proof is right, so only the point can be the reason to refuse */
+  lab_client_hello(evil_hello, zero_point);
+  assert(send(cfd, evil_hello, sizeof(evil_hello), 0) == (ssize_t)sizeof(evil_hello));
+  uint8_t dummy[LAB_HELLO_BYTES];
   (void)recv(cfd, dummy, sizeof(dummy), 0);
   close(cfd);
   pthread_join(th, NULL);
@@ -144,6 +144,32 @@ static void test_http_json_escaping(void) {
   printf("  [OK] SEC-06: HTTP /api/status JSON-escapes quotes in filenames (CWE-116 defended)\n");
 }
 
+/* The Merkle root of a published descriptor, which is what a link to it carries */
+static void published_root(const char *path, char root_hex[65]) {
+  static const char KEY[] = "\"merkleRoot\":\"";
+  char text[8192];
+  FILE *fp = fopen(path, "rb");
+  assert(fp != NULL);
+  size_t len = fread(text, 1u, sizeof(text) - 1u, fp);
+  fclose(fp);
+  text[len] = '\0';
+  const char *at = strstr(text, KEY);
+  assert(at != NULL && strlen(at) >= sizeof(KEY) - 1u + 64u);
+  memcpy(root_hex, at + sizeof(KEY) - 1u, 64u);
+  root_hex[64] = '\0';
+}
+
+/* A failed check must not leave its node holding the port that the next run needs */
+static volatile sig_atomic_t g_node_pid = 0;
+
+static void stop_node_on_abort(int sig) {
+  if (g_node_pid > 0) {
+    kill((pid_t)g_node_pid, SIGKILL);
+  }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
 static void test_path_traversal_and_conn_cap(void) {
   const char *node_bin = "./packages/player/native/pudn_player/pudn_node";
   const char *root = "/tmp/pudn_sec_test";
@@ -170,6 +196,8 @@ static void test_path_traversal_and_conn_cap(void) {
           "--input", fpath, "--out-pudn", ppath, (char *)NULL);
     _exit(127);
   }
+  g_node_pid = (sig_atomic_t)pid;
+  signal(SIGABRT, stop_node_on_abort);
   for (int i = 0; i < 50; ++i) {
     struct stat st;
     if (stat(ppath, &st) == 0 && st.st_size > 0) {
@@ -181,8 +209,10 @@ static void test_path_traversal_and_conn_cap(void) {
   /* Send path-traversal digest over a valid encrypted AEAD session */
   int cfd = dial_loopback(7451u);
   assert(cfd >= 0);
+  char object_root[65];
+  published_root(ppath, object_root);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, object_root, &sc) == PUDN_PLAYER_OK);
   const char *traversal = "../../../../etc/passwd__________________________________________";
   assert(strlen(traversal) == 64u);
   assert(pudn_secure_send_frame(&sc, PUDN_WIRE_GETB, (const uint8_t *)traversal, 64u) == PUDN_PLAYER_OK);

@@ -22,6 +22,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "pudn_accel.h"
+#include "lab_handshake.h"
 #include "pudn_player.h"
 
 #define CHURN_ITERATIONS 40
@@ -67,7 +68,7 @@ static void *churn_server_worker(void *arg) {
     int cfd = accept(a->listen_fd, NULL, NULL);
     assert(cfd >= 0);
     pudn_secure_conn sc;
-    if (pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK) {
+    if (pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, lab_roots, NULL, &sc) == PUDN_PLAYER_OK) {
       uint8_t buf[64];
       uint8_t mtype = 0u;
       size_t got = 0u;
@@ -100,7 +101,7 @@ static void test_p1_net_01_connection_churn_no_fd_leak(void) {
     int cfd = dial_loopback(port);
     assert(cfd >= 0);
     pudn_secure_conn csc;
-    assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, &csc) == PUDN_PLAYER_OK);
+    assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, LAB_ROOT, &csc) == PUDN_PLAYER_OK);
     const uint8_t bye = 0u;
     assert(pudn_secure_send_frame(&csc, PUDN_WIRE_BYE, &bye, 1u) == PUDN_PLAYER_OK);
     close(cfd);
@@ -121,7 +122,7 @@ static void *truncation_server_worker(void *arg) {
     int cfd = accept(lfd, NULL, NULL);
     assert(cfd >= 0);
     pudn_secure_conn sc;
-    int32_t hrc = pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, &sc);
+    int32_t hrc = pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, lab_roots, NULL, &sc);
     if (round < 2) {
       assert(hrc == PUDN_PLAYER_OK);
       uint8_t buf[128];
@@ -162,7 +163,7 @@ static void test_p1_net_02_abrupt_truncation_and_recovery(void) {
   int c1 = dial_loopback(port);
   assert(c1 >= 0);
   pudn_secure_conn sc1;
-  assert(pudn_secure_handshake_client(c1, PUDN_CAP_AEAD, &sc1) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(c1, PUDN_CAP_AEAD, LAB_ROOT, &sc1) == PUDN_PLAYER_OK);
   const uint8_t partial_hdr[3] = { 0x00u, 0x00u, 0x01u };
   (void)send(c1, partial_hdr, sizeof(partial_hdr), 0);
   close(c1);
@@ -171,7 +172,7 @@ static void test_p1_net_02_abrupt_truncation_and_recovery(void) {
   int c2 = dial_loopback(port);
   assert(c2 >= 0);
   pudn_secure_conn sc2;
-  assert(pudn_secure_handshake_client(c2, PUDN_CAP_AEAD, &sc2) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(c2, PUDN_CAP_AEAD, LAB_ROOT, &sc2) == PUDN_PLAYER_OK);
   const uint8_t partial_body[14] = {
     0x00u, 0x00u, 0x00u, 0x50u,
     0xAAu, 0xBBu, 0xCCu, 0xDDu, 0xEEu, 0xFFu, 0x11u, 0x22u, 0x33u, 0x44u
@@ -183,7 +184,7 @@ static void test_p1_net_02_abrupt_truncation_and_recovery(void) {
   int c3 = dial_loopback(port);
   assert(c3 >= 0);
   pudn_secure_conn sc3;
-  assert(pudn_secure_handshake_client(c3, PUDN_CAP_AEAD, &sc3) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(c3, PUDN_CAP_AEAD, LAB_ROOT, &sc3) == PUDN_PLAYER_OK);
   const uint8_t ok_msg[4] = { 'H', 'A', 'V', 'E' };
   assert(pudn_secure_send_frame(&sc3, PUDN_WIRE_HAVE, ok_msg, sizeof(ok_msg)) == PUDN_PLAYER_OK);
   close(c3);
@@ -198,7 +199,7 @@ static void *oversized_server_worker(void *arg) {
   int cfd = accept(lfd, NULL, NULL);
   assert(cfd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, lab_roots, NULL, &sc) == PUDN_PLAYER_OK);
   uint8_t buf[256];
   uint8_t mtype = 0u;
   size_t got = 0u;
@@ -227,7 +228,7 @@ static void test_p1_net_03_oversized_frame_and_lz_bomb(void) {
   int cfd = dial_loopback(port);
   assert(cfd >= 0);
   pudn_secure_conn csc;
-  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &csc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, LAB_ROOT, &csc) == PUDN_PLAYER_OK);
   uint8_t big_hdr[4];
   big_hdr[0] = (uint8_t)((OVERSIZED_FRAME_LEN >> 24) & 0xFFu);
   big_hdr[1] = (uint8_t)((OVERSIZED_FRAME_LEN >> 16) & 0xFFu);

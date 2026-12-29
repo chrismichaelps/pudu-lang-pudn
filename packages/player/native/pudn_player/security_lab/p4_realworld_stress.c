@@ -30,6 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "pudn_accel.h"
+#include "lab_handshake.h"
 #include "pudn_player.h"
 
 #define FD_SCAN_CEILING 256
@@ -161,7 +162,7 @@ static void *partition_peer_b(void *arg) {
   int cfd = accept(a->listen_fd, NULL, NULL);
   assert(cfd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD, lab_roots, NULL, &sc) == PUDN_PLAYER_OK);
 
   /* Exchange odd blocks to Peer A and receive even blocks from Peer A */
   for (uint32_t i = 0u; i < PARTITION_BLOCKS; ++i) {
@@ -227,7 +228,7 @@ static void test_p4_rw_02_split_brain_partition_heal(void) {
   int cfd = dial_ipv4_local(port);
   assert(cfd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD, LAB_ROOT, &sc) == PUDN_PLAYER_OK);
   for (uint32_t i = 0u; i < PARTITION_BLOCKS; ++i) {
     if ((i & 1u) == 0u) {
       assert(pudn_secure_send_frame(
@@ -427,7 +428,7 @@ static void *impair_target_worker(void *arg) {
   int cfd = accept(a->listen_fd, NULL, NULL);
   assert(cfd >= 0);
   pudn_secure_conn sc;
-  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &sc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_server(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, lab_roots, NULL, &sc) == PUDN_PLAYER_OK);
   uint8_t out[PUDN_PLAYER_DEFAULT_BLOCK_BYTES];
   for (uint32_t i = 0u; i < IMPAIR_BLOCK_COUNT; ++i) {
     uint8_t mtype = 0u;
@@ -463,7 +464,7 @@ static void test_p4_rw_05_small_mtu_jitter_impairment_proxy(void) {
   int cfd = dial_ipv4_local(proxy_port);
   assert(cfd >= 0);
   pudn_secure_conn csc;
-  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, &csc) == PUDN_PLAYER_OK);
+  assert(pudn_secure_handshake_client(cfd, PUDN_CAP_AEAD | PUDN_CAP_LZ77, LAB_ROOT, &csc) == PUDN_PLAYER_OK);
   for (uint32_t i = 0u; i < IMPAIR_BLOCK_COUNT; ++i) {
     assert(pudn_secure_send_frame(
       &csc, PUDN_WIRE_BLOCK,
