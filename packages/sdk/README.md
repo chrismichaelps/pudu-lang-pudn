@@ -3,7 +3,7 @@
 Share files and folders, download `pudn://` links, and play media while it downloads. The Pudu package `PudnSdk` runs the native engine inside your Pudu program, so you write only Pudu. There is no separate `pudn` process and no HTTP between your program and the engine.
 
 - [`src/`](src/PudnSdk.pudu): the Pudu package. `PudnSdk` opens sessions; `PudnSdk.Session` has every call; `PudnSdk.Relay` runs a meeting point; `PudnSdk.Client` attaches to a running `pudn` session (see below).
-- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 3, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
+- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 4, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
 - [`js/`](js/README.md): `@chrismichaelps/pudn`, a JavaScript package with no dependencies.
 
 ## Pudu

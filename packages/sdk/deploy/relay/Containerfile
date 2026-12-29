@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Chris M. Perez Santiago
+# A PUDN relay with nothing else inside, for any container host. From the repository root:
+#   docker build -f packages/sdk/deploy/relay/Containerfile -t pudn-relay .
+#   docker run -d --restart unless-stopped -p 47790:47790/tcp -p 47790:47790/udp pudn-relay
+# With TLS, on the port that https pages may reach everywhere:
+#   docker run -d --restart unless-stopped -p 443:47790/tcp -p 47790:47790/udp -v /etc/pudn:/etc/pudn:ro \
+#     pudn-relay --certificate /etc/pudn/certificate.pem --key /etc/pudn/key.pem
+FROM debian:trixie-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev
+COPY packages/core/native /source/packages/core/native
+COPY packages/player/native /source/packages/player/native
+COPY packages/sdk/native /source/packages/sdk/native
+RUN CC=gcc OUT_DIR=/out bash /source/packages/sdk/native/pudn_sdk/build.sh
+
+FROM debian:trixie-slim
+RUN --mount=type=tmpfs,target=/var/lib/apt/lists apt-get update && apt-get install -y --no-install-recommends libssl3t64
+COPY --from=build /out/pudn /usr/local/bin/pudn
+USER 47790:47790
+EXPOSE 47790/tcp 47790/udp
+ENTRYPOINT ["/usr/local/bin/pudn", "relay", "--port", "47790"]

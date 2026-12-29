@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Chris M. Perez Santiago
+# A PUDN relay on a Linux server, started with the system and locked away from the rest of it.
+#   install -m 0755 pudn /usr/local/bin/pudn
+#   install -m 0644 pudn-relay.service /etc/systemd/system/
+#   systemctl enable --now pudn-relay
+# For TLS on the port that https pages may reach everywhere, run "systemctl edit pudn-relay" and enter:
+#   [Service]
+#   SupplementaryGroups=pudn-certificates
+#   ExecStart=
+#   ExecStart=/usr/local/bin/pudn relay --port 443 --certificate /etc/pudn/certificate.pem --key /etc/pudn/key.pem
+# with both files readable by that group. A renewed certificate is taken up without a restart.
+[Unit]
+Description=PUDN relay
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/pudn relay --port 47790
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+LimitNOFILE=8192
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

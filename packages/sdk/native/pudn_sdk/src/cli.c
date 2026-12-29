@@ -44,6 +44,8 @@ typedef struct {
   const char *up;
   const char *files;
   const char *web;
+  const char *certificate;
+  const char *key;
   int json;
   int sign;
   int paused;
@@ -68,7 +70,8 @@ static const cli_flag FLAGS[] = {
   { "--block-size", offsetof(cli_args, block_size), 1 }, { "--port", offsetof(cli_args, port), 1 },
   { "--gateway-port", offsetof(cli_args, gateway_port), 1 }, { "--down", offsetof(cli_args, down), 1 },
   { "--up", offsetof(cli_args, up), 1 }, { "--files", offsetof(cli_args, files), 1 },
-  { "--web", offsetof(cli_args, web), 1 },
+  { "--web", offsetof(cli_args, web), 1 }, { "--certificate", offsetof(cli_args, certificate), 1 },
+  { "--key", offsetof(cli_args, key), 1 },
   { "--json", offsetof(cli_args, json), 0 }, { "--sign", offsetof(cli_args, sign), 0 },
   { "--paused", offsetof(cli_args, paused), 0 }, { "--detach", offsetof(cli_args, detach), 0 },
   { "--delete", offsetof(cli_args, delete_data), 0 }, { "--print", offsetof(cli_args, print_only), 0 },
@@ -700,7 +703,11 @@ static int cmd_relay(const cli_args *a) {
   if (pudn_relay_open(port_or(a->port, PUDN_SDK_DEFAULT_RELAY_PORT), reach, directory, &relay) != PUDN_SDK_OK) {
     return fail("The relay port is already in use.");
   }
-  printf("PUDN relay on port %u\n", (unsigned)pudn_relay_port(relay));
+  if ((a->certificate != NULL || a->key != NULL) && pudn_relay_secure(relay, a->certificate, a->key) != PUDN_SDK_OK) {
+    pudn_relay_close(relay);
+    return fail("The certificate and key cannot be used. Both are needed, as PEM files this user may read, on Linux.");
+  }
+  printf("PUDN relay on port %u%s\n", (unsigned)pudn_relay_port(relay), a->certificate != NULL ? ", with TLS" : "");
   fflush(stdout);
   wait_for_signal(NULL);
   pudn_relay_close(relay);
@@ -731,7 +738,7 @@ static const cli_command COMMANDS[] = {
   { "verify", 2, cmd_verify, "verify <file.pudn> <file-or-folder>", "Check files against a descriptor" },
   { "daemon", 0, cmd_daemon, "daemon [--relay H:P] [--directory H:P,...] [--no-discovery]", "Run the session in the foreground" },
   { "stop", 0, cmd_stop, "stop", "Stop the background daemon" },
-  { "relay", 0, cmd_relay, "relay [--port N] [--directory H:P,...] [--no-discovery]", "Run a relay and directory entry point" }
+  { "relay", 0, cmd_relay, "relay [--port N] [--certificate F --key F] [--no-discovery]", "Run a relay and directory entry point" }
 };
 
 static int usage(FILE *out) {

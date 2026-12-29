@@ -13,7 +13,9 @@
  * Replies: 'O' joined or registered, 'N' nobody has it
  *
  * A page cannot open such a connection, so one that begins with a web request
- * becomes a WebSocket that carries the same bytes.
+ * becomes a WebSocket that carries the same bytes. One that begins with a TLS
+ * greeting is opened first, when the relay has a certificate, and then treated
+ * like any other.
  *
  * A relay is also a directory node, and lists itself for every meeting id that
  * is registered here, so a link needs to name no relay at all.
@@ -28,6 +30,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "engine.h"
+#include "tls.h"
 #include "websocket.h"
 
 #define RELAY_MAGIC "PRL2"
@@ -42,7 +45,6 @@
 #define RELAY_SPLICE_BYTES 65536u
 #define RELAY_OFFER_MS (10u * 60u * 1000u)
 #define RELAY_LOOK_MS 1000u
-#define RELAY_WEB_START "GET "
 #define RELAY_WEB_BUFFER (256 * 1024)
 
 typedef struct {
@@ -78,6 +80,7 @@ struct pudn_relay {
   relay_ticket *tickets;
   pthread_t accept_thread;
   sdk_directory *directory;
+  sdk_tls_identity *identity;       /* NULL without a certificate; set once */
   uint64_t looked;                  /* Only the directory's thread uses it */
 };
 
@@ -86,10 +89,11 @@ typedef struct {
   uint32_t slot;
 } relay_job;
 
-/* The relay's own end of a page's connection */
+/* The relay's own end of a connection that came wrapped in something */
 typedef struct {
   pudn_relay *relay;
   int fd;
+  void (*serve)(pudn_relay *r, int fd);
 } relay_inner;
 
 static int32_t hash_label(const char *label, const char *value, uint8_t out[32]) {
@@ -338,49 +342,99 @@ static void one_less(pudn_relay *r) {
 static void *relay_inner_main(void *arg) {
   relay_inner inner = *(relay_inner *)arg;
   free(arg);
-  serve(inner.relay, inner.fd);
+  inner.serve(inner.relay, inner.fd);
   close(inner.fd);
   one_less(inner.relay);
   return NULL;
 }
 
-/* Serve one end of a socket pair while this thread carries the page's messages to the other */
-static void serve_web(pudn_relay *r, int fd) {
+/* Have serve answer one end of a socket pair, and return the other end, or -1 */
+static int open_inner(pudn_relay *r, void (*serve_it)(pudn_relay *r, int fd)) {
   int pair[2];
   pthread_t thread;
   relay_inner *inner = (relay_inner *)malloc(sizeof(*inner));
   if (inner == NULL || socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
     free(inner);
-    return;
+    return -1;
   }
-  inner->relay = r;
-  inner->fd = pair[1];
+  *inner = (relay_inner){ r, pair[1], serve_it };
   /* Room for a full window of requests while blocks fill the other direction */
   for (size_t i = 0u; i < 2u; ++i) {
     int room = RELAY_WEB_BUFFER;
     (void)setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &room, sizeof(room));
     (void)setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &room, sizeof(room));
   }
+  pudn_net_no_sigpipe(pair[0]);
+  set_wait(pair[0], RELAY_PAIR_IDLE_MS / 1000);
   pthread_mutex_lock(&r->lock);
   r->live++;
   pthread_mutex_unlock(&r->lock);
-  if (pthread_create(&thread, NULL, relay_inner_main, inner) == 0) {
-    pthread_detach(thread);
-    pudn_net_no_sigpipe(pair[0]);
-    set_wait(fd, RELAY_PAIR_IDLE_MS / 1000);
-    set_wait(pair[0], RELAY_PAIR_IDLE_MS / 1000);
-    sdk_websocket_carry(fd, pair[0]);
-  } else {
+  if (pthread_create(&thread, NULL, relay_inner_main, inner) != 0) {
     free(inner);
+    close(pair[0]);
     close(pair[1]);
     one_less(r);
+    return -1;
   }
-  close(pair[0]);
+  pthread_detach(thread);
+  return pair[0];
 }
 
-static int starts_like_web(int fd) {
-  char start[sizeof(RELAY_WEB_START) - 1u];
-  return recv(fd, start, sizeof(start), MSG_PEEK | MSG_WAITALL) == (ssize_t)sizeof(start) && memcmp(start, RELAY_WEB_START, sizeof(start)) == 0;
+static void serve_page(pudn_relay *r, int fd) {
+  pudn_net_set_deadline(RELAY_JOIN_SEC * 1000u, NULL, NULL);
+  int32_t rc = sdk_websocket_accept(fd);
+  pudn_net_set_deadline(0u, NULL, NULL);
+  int plain = rc == PUDN_SDK_OK ? open_inner(r, serve) : -1;
+  if (plain >= 0) {
+    set_wait(fd, RELAY_PAIR_IDLE_MS / 1000);
+    sdk_websocket_carry(fd, plain);
+    close(plain);
+  }
+}
+
+static void serve_open(pudn_relay *r, int fd);
+
+static int open_behind_tls(void *user) {
+  return open_inner((pudn_relay *)user, serve_open);
+}
+
+static void serve_secret(pudn_relay *r, int fd) {
+  pthread_mutex_lock(&r->lock);
+  sdk_tls_identity *identity = r->identity;
+  pthread_mutex_unlock(&r->lock);
+  if (identity != NULL) {
+    sdk_tls_serve(identity, fd, open_behind_tls, r);
+  }
+}
+
+/* How a connection begins tells what it is wrapped in */
+typedef struct {
+  const char *start;
+  size_t len;
+  void (*serve)(pudn_relay *r, int fd);
+} relay_wrapping;
+
+static const relay_wrapping WRAPPINGS[] = { { "GET ", 4u, serve_page }, { "\x16\x03", 2u, serve_secret } };
+
+static void unwrap(pudn_relay *r, int fd, size_t kinds) {
+  char start[4];
+  void (*serve_it)(pudn_relay *r, int fd) = serve;
+  pudn_net_no_sigpipe(fd);
+  set_wait(fd, RELAY_JOIN_SEC);
+  if (recv(fd, start, sizeof(start), MSG_PEEK | MSG_WAITALL) != (ssize_t)sizeof(start)) {
+    return;
+  }
+  for (size_t i = 0u; i < kinds; ++i) {
+    if (memcmp(start, WRAPPINGS[i].start, WRAPPINGS[i].len) == 0) {
+      serve_it = WRAPPINGS[i].serve;
+    }
+  }
+  serve_it(r, fd);
+}
+
+/* Inside TLS there may be a page, but never TLS again */
+static void serve_open(pudn_relay *r, int fd) {
+  unwrap(r, fd, 1u);
 }
 
 static void *relay_conn_main(void *arg) {
@@ -388,18 +442,7 @@ static void *relay_conn_main(void *arg) {
   free(arg);
   pudn_relay *r = job.relay;
   int fd = r->fds[job.slot];
-  pudn_net_no_sigpipe(fd);
-  set_wait(fd, RELAY_JOIN_SEC);
-  if (!starts_like_web(fd)) {
-    serve(r, fd);
-  } else {
-    pudn_net_set_deadline(RELAY_JOIN_SEC * 1000u, NULL, NULL);
-    int32_t rc = sdk_websocket_accept(fd);
-    pudn_net_set_deadline(0u, NULL, NULL);
-    if (rc == PUDN_SDK_OK) {
-      serve_web(r, fd);
-    }
-  }
+  unwrap(r, fd, sizeof(WRAPPINGS) / sizeof(WRAPPINGS[0]));
   pthread_mutex_lock(&r->lock);
   close(fd);
   r->fds[job.slot] = -1;
@@ -547,6 +590,25 @@ int32_t pudn_relay_open(uint16_t port, pudn_reach reach, const char *directory, 
   return PUDN_SDK_OK;
 }
 
+/* A second certificate would pull the first from under open connections */
+int32_t pudn_relay_secure(pudn_relay *r, const char *certificate, const char *key) {
+  sdk_tls_identity *identity = NULL;
+  if (r == NULL || certificate == NULL || key == NULL) {
+    return PUDN_SDK_ERR_ARG;
+  }
+  int32_t rc = sdk_tls_identity_open(certificate, key, &identity);
+  pthread_mutex_lock(&r->lock);
+  if (rc == PUDN_SDK_OK && r->identity != NULL) {
+    rc = PUDN_SDK_ERR_BUSY;
+  } else if (rc == PUDN_SDK_OK) {
+    r->identity = identity;
+    identity = NULL;
+  }
+  pthread_mutex_unlock(&r->lock);
+  sdk_tls_identity_close(identity);
+  return rc;
+}
+
 uint16_t pudn_relay_port(const pudn_relay *r) {
   return r->port;
 }
@@ -571,6 +633,7 @@ void pudn_relay_close(pudn_relay *r) {
     pthread_cond_wait(&r->changed, &r->lock);
   }
   pthread_mutex_unlock(&r->lock);
+  sdk_tls_identity_close(r->identity);
   close(r->fd);
   pthread_cond_destroy(&r->changed);
   pthread_mutex_destroy(&r->lock);

@@ -40,6 +40,20 @@ export fn open(wanted: Int, reach: Reach.Reach, directory: &Array[Str]) -> Resul
   Ok(Relay{handle: handle})
 }
 
+/**
+ * Adds TLS to the relay's port, which a page served over https needs. Works on Linux.
+ *
+ * @param certificate PEM file with the certificate and its chain; a renewed one is taken up by itself
+ * @param key PEM file with its private key
+ */
+
+@since("0.1.0")
+export fn secure(relay: &Relay, certificate: Str, key: Str) -> Result[(), SdkError] {
+  if certificate.contains("\0") || key.contains("\0") { return Err(Problem.problem(Problem.InvalidInput, "a file name holds a character that is not allowed")) }
+
+  Engine.settle(unsafe(foreign) { Engine.secureRelay(relay.handle, certificate, key) })
+}
+
 /** Port the relay listens on. */
 @since("0.1.0")
 export fn port(relay: &Relay) -> Int {

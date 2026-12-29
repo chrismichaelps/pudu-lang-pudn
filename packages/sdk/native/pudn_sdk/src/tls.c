@@ -7,11 +7,16 @@
  */
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #include "pudn_net.h"
 #include "pudn_player.h"
 #include "pudn_sdk.h"
@@ -293,3 +298,220 @@ void sdk_tls_close(sdk_tls *t) {
     free(t);
   }
 }
+
+#ifdef __APPLE__
+
+int32_t sdk_tls_identity_open(const char *certificate, const char *key, sdk_tls_identity **out) {
+  (void)certificate;
+  (void)key;
+  *out = NULL;
+  return PUDN_SDK_ERR_ARG;
+}
+
+void sdk_tls_identity_close(sdk_tls_identity *identity) {
+  (void)identity;
+}
+
+void sdk_tls_serve(sdk_tls_identity *identity, int fd, int (*open_plain)(void *user), void *user) {
+  (void)identity;
+  (void)fd;
+  (void)open_plain;
+  (void)user;
+}
+
+#else
+
+#define PEM_FILE 1
+#define SET_MODE 33
+#define MODE_PARTIAL_WRITE 1
+#define RENEWAL_LOOK_SEC 5
+#define SERVE_SHAKE_MS 5000
+#define SERVE_IDLE_MS 60000
+#define SERVE_BUFFER_BYTES 65536u
+
+static struct {
+  const void *(*method)(void);
+  int (*use_certificate)(void *ctx, const char *file);
+  int (*use_key)(void *ctx, const char *file, int type);
+  int (*check_key)(const void *ctx);
+  int (*accept)(void *ssl);
+  void (*release)(void *ctx);
+} g_server;
+static pthread_once_t g_server_once = PTHREAD_ONCE_INIT;
+static int g_server_loaded;
+
+struct sdk_tls_identity {
+  pthread_mutex_t lock;
+  char *certificate;
+  char *key;
+  void *ctx;
+  struct timespec changed;          /* When the certificate in use was written */
+  time_t looked;
+};
+
+static void load_server(void) {
+  static const char *const FILES[] = { "libssl.so.3", "libssl.so.1.1", "libssl.so" };
+  const symbol symbols[] = {
+    { "TLS_server_method", (size_t)((char *)&g_server.method - (char *)&g_server) },
+    { "SSL_CTX_use_certificate_chain_file", (size_t)((char *)&g_server.use_certificate - (char *)&g_server) },
+    { "SSL_CTX_use_PrivateKey_file", (size_t)((char *)&g_server.use_key - (char *)&g_server) },
+    { "SSL_CTX_check_private_key", (size_t)((char *)&g_server.check_key - (char *)&g_server) },
+    { "SSL_accept", (size_t)((char *)&g_server.accept - (char *)&g_server) },
+    { "SSL_CTX_free", (size_t)((char *)&g_server.release - (char *)&g_server) }
+  };
+  (void)pthread_once(&g_once, load_once);
+  g_server_loaded = g_api.create != NULL && load(FILES, 3u, symbols, sizeof(symbols) / sizeof(symbols[0]), &g_server);
+}
+
+static void *read_identity(const sdk_tls_identity *identity) {
+  void *ctx = g_api.ctx_new(g_server.method());
+  if (ctx != NULL && g_api.ctx_ctrl(ctx, SET_OLDEST, VERSION_1_2, NULL) == 1 && g_server.use_certificate(ctx, identity->certificate) == 1 &&
+      g_server.use_key(ctx, identity->key, PEM_FILE) == 1 && g_server.check_key(ctx) == 1) {
+    (void)g_api.ctx_ctrl(ctx, SET_MODE, MODE_PARTIAL_WRITE, NULL);
+    return ctx;
+  }
+  g_api.clear();
+  if (ctx != NULL) {
+    g_server.release(ctx);
+  }
+  return NULL;
+}
+
+/* A renewal that cannot be read yet, or is half written, leaves the old one in use */
+static void renew(sdk_tls_identity *identity) {
+  struct stat st;
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  if (identity->ctx != NULL && now.tv_sec - identity->looked < RENEWAL_LOOK_SEC) {
+    return;
+  }
+  identity->looked = now.tv_sec;
+  if (stat(identity->certificate, &st) != 0 ||
+      (identity->ctx != NULL && st.st_mtim.tv_sec == identity->changed.tv_sec && st.st_mtim.tv_nsec == identity->changed.tv_nsec)) {
+    return;
+  }
+  void *fresh = read_identity(identity);
+  if (fresh != NULL) {
+    if (identity->ctx != NULL) {
+      g_server.release(identity->ctx);
+    }
+    identity->ctx = fresh;
+    identity->changed = st.st_mtim;
+  }
+}
+
+void sdk_tls_identity_close(sdk_tls_identity *identity) {
+  if (identity != NULL) {
+    if (identity->ctx != NULL) {
+      g_server.release(identity->ctx);
+    }
+    pthread_mutex_destroy(&identity->lock);
+    free(identity->certificate);
+    free(identity->key);
+    free(identity);
+  }
+}
+
+/* certificate is a PEM file with the whole chain, key its private key */
+int32_t sdk_tls_identity_open(const char *certificate, const char *key, sdk_tls_identity **out) {
+  *out = NULL;
+  (void)pthread_once(&g_server_once, load_server);
+  sdk_tls_identity *identity = (sdk_tls_identity *)calloc(1u, sizeof(*identity));
+  if (!g_server_loaded || identity == NULL) {
+    free(identity);
+    return identity == NULL ? PUDN_SDK_ERR_OOM : PUDN_SDK_ERR_NOT_FOUND;
+  }
+  pthread_mutex_init(&identity->lock, NULL);
+  identity->certificate = strdup(certificate);
+  identity->key = strdup(key);
+  if (identity->certificate != NULL && identity->key != NULL) {
+    renew(identity);
+  }
+  if (identity->ctx == NULL) {
+    sdk_tls_identity_close(identity);
+    return PUDN_SDK_ERR_IO;
+  }
+  *out = identity;
+  return PUDN_SDK_OK;
+}
+
+static ssize_t accept_client(sdk_tls *t) {
+  g_api.clear();
+  ssize_t rc = outcome(t, g_server.accept(t->ssl));
+  return rc == 0 ? TLS_FAILED : rc;
+}
+
+typedef struct {
+  uint8_t data[SERVE_BUFFER_BYTES];
+  size_t at, end;
+} held;
+
+/* Each direction has its own buffer, so one that is stuck never stops the other */
+static void carry(sdk_tls *t, int plain) {
+  held *in = (held *)calloc(2u, sizeof(held));
+  held *out = in != NULL ? in + 1 : NULL;
+  int open = in != NULL;
+  while (open) {
+    int moved = 0;
+    if (in->at == in->end) {
+      ssize_t n = read_some(t, in->data, sizeof(in->data));
+      open = n > 0 || n == TLS_AGAIN;
+      in->at = 0u;
+      in->end = n > 0 ? (size_t)n : 0u;
+    }
+    if (open && in->at < in->end) {
+      ssize_t n = send(plain, in->data + in->at, in->end - in->at, MSG_DONTWAIT | MSG_NOSIGNAL);
+      open = n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
+      in->at += n > 0 ? (size_t)n : 0u;
+      moved |= n > 0;
+    }
+    if (open && out->at == out->end) {
+      ssize_t n = recv(plain, out->data, sizeof(out->data), MSG_DONTWAIT);
+      open = n > 0 || (n < 0 && (errno == EAGAIN || errno == EINTR));
+      out->at = 0u;
+      out->end = n > 0 ? (size_t)n : 0u;
+    }
+    if (open && out->at < out->end) {
+      ssize_t n = write_some(t, out->data + out->at, out->end - out->at);
+      open = n != TLS_FAILED;
+      out->at += n > 0 ? (size_t)n : 0u;
+      moved |= n > 0;
+    }
+    if (open && !moved) {
+      int waiting = out->at < out->end;
+      int full = in->at < in->end;
+      struct pollfd fds[2] = { { t->fd, (short)((full ? 0 : POLLIN) | (waiting ? POLLOUT : 0)), 0 },
+                               { plain, (short)((waiting ? 0 : POLLIN) | (full ? POLLOUT : 0)), 0 } };
+      open = poll(fds, 2u, SERVE_IDLE_MS) > 0;
+    }
+  }
+  free(in);
+}
+
+void sdk_tls_serve(sdk_tls_identity *identity, int fd, int (*open_plain)(void *user), void *user) {
+  sdk_tls t = { fd, NULL };
+  sigset_t pipe;
+  sigemptyset(&pipe);
+  sigaddset(&pipe, SIGPIPE);
+  (void)pthread_sigmask(SIG_BLOCK, &pipe, NULL);
+  pthread_mutex_lock(&identity->lock);
+  renew(identity);
+  t.ssl = g_api.create(identity->ctx);
+  pthread_mutex_unlock(&identity->lock);
+  int flags = fcntl(fd, F_GETFL, 0);
+  ssize_t rc = t.ssl != NULL && flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 && g_api.set_fd(t.ssl, fd) == 1 ? TLS_AGAIN : TLS_FAILED;
+  pudn_net_set_deadline(SERVE_SHAKE_MS, NULL, NULL);
+  while (rc == TLS_AGAIN && !pudn_net_is_expired()) {
+    struct pollfd ready = { fd, POLLIN, 0 };
+    rc = poll(&ready, 1u, SERVE_SHAKE_MS) > 0 ? accept_client(&t) : TLS_FAILED;
+  }
+  pudn_net_set_deadline(0u, NULL, NULL);
+  int plain = rc > 0 ? open_plain(user) : -1;
+  if (plain >= 0) {
+    carry(&t, plain);
+    close(plain);
+  }
+  end(&t);
+}
+
+#endif

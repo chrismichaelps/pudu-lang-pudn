@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 3
+#define PUDN_SDK_ABI_VERSION 4
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 512u
@@ -162,9 +162,16 @@ typedef enum {
  * same port; it only sees encrypted frames. Unless
  * quiet it is also an entry point of the directory, on the same port over UDP.
  * directory lists other entry points, as in pudn_session_options.
+ *
+ * pudn_relay_secure() adds TLS to the port, which pages served over https need;
+ * what does not begin with a TLS greeting is still answered. The files are PEM,
+ * the certificate with its chain, and a renewed certificate is taken up within
+ * seconds. It returns PUDN_SDK_ERR_IO for files that cannot be used, and an
+ * error on systems other than Linux.
  */
 typedef struct pudn_relay pudn_relay;
 int32_t pudn_relay_open(uint16_t port, pudn_reach reach, const char *directory, pudn_relay **out);
+int32_t pudn_relay_secure(pudn_relay *relay, const char *certificate, const char *key);
 uint16_t pudn_relay_port(const pudn_relay *relay);
 void pudn_relay_close(pudn_relay *relay);
 
