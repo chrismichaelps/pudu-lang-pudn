@@ -93,10 +93,15 @@ export class Swarm extends Emitter {
       source = await createSource(kind, { address, link: this.#link, runtime: this.#runtime, nearby: this.#nearby, signal: this.#closing.signal });
       this.#closing.signal.addEventListener('abort', () => source.close(), { once: true });
       if (this.#closing.signal.aborted) return;
-      await this.#describe(source);
-      for (const other of await source.others()) this.#learn('peer', other);
+      /* Everything is asked at once, so a distant source costs one round trip and not three */
+      const described = this.#describe(source);
+      const mapped = source.mapsFiles ? described.then(() => source.map(this.descriptor)) : source.map();
+      const greeting = [described, source.others(), mapped];
+      for (const answer of greeting) answer.catch(() => {});
+      const [, others, has] = await Promise.all(greeting);
+      for (const other of others) this.#learn('peer', other);
       this.emit('connect', { kind, address });
-      await this.#pull(source);
+      await this.#pull(source, has);
     } finally {
       this.#active.delete(place);
       source?.close();
@@ -116,16 +121,16 @@ export class Swarm extends Emitter {
   }
 
   /** Keep as many questions open as the window allows, until the source fails. */
-  async #pull(source) {
+  async #pull(source, has) {
     const { blocks } = this.descriptor;
     const window = new Window(blocks[0].length);
     const open = new Set();
-    let has = await source.map(this.descriptor);
     let failure = null;
     while (!this.#closing.signal.aborted && !failure) {
       const index = open.size < window.size ? this.#schedule.next(source, has) : -1;
       if (index >= 0) {
-        const job = this.#fetch(source, blocks[index]).then((bytes) => window.answered(bytes, open.size >= window.size), (error) => {
+        const asked = performance.now();
+        const job = this.#fetch(source, blocks[index]).then((bytes) => window.answered(bytes, performance.now() - asked), (error) => {
           failure ??= error;
         }).finally(() => {
           this.#schedule.release(index, source);

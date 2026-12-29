@@ -44,6 +44,9 @@ export class WebSource {
   }
 
   /** The web server is assumed to have everything the descriptor lists. */
+  /** What is there is looked up file by file, so the descriptor comes first. */
+  get mapsFiles() { return true; }
+
   async map({ files }) {
     this.#files = files;
     if (files.length > 1 && !this.#address.endsWith('/')) throw new PudnError('this web address holds one file only');
