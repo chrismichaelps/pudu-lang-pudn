@@ -45,6 +45,11 @@ uint64_t sdk_pace_book(uint64_t *free_at, uint64_t rate, uint64_t now, size_t by
   return at;
 }
 
+/* Nothing is left of what was booked, so forgetting it gives nobody more than keeping it */
+int sdk_pace_is_settled(uint64_t free_at, uint64_t now) {
+  return free_at + PACE_ARREARS_US <= now;
+}
+
 int32_t sdk_random(uint8_t *out, size_t len) {
   int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
   int ok = fd >= 0 && read(fd, out, len) == (ssize_t)len;

@@ -165,6 +165,7 @@ struct pudn_session {
 /* storage.c */
 uint64_t sdk_now_ms(void);
 uint64_t sdk_pace_book(uint64_t *free_at, uint64_t rate, uint64_t now, size_t bytes);
+int sdk_pace_is_settled(uint64_t free_at, uint64_t now);
 int32_t sdk_random(uint8_t *out, size_t len);
 int32_t sdk_random_hex(char *out, size_t digits);
 char *sdk_join(const char *a, const char *b);

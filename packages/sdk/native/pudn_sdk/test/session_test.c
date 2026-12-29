@@ -1293,6 +1293,11 @@ static void test_pace(void) {
     sent += 65536u;
   }
   CHECK(sent < 400000u);
+  /* Who calls again at once is still known, and gains nothing by it */
+  CHECK(!sdk_pace_is_settled(free_at, now) && !sdk_pace_is_settled(now, now) && sdk_pace_is_settled(free_at, now + 400000u));
+  uint64_t fresh = 0u;
+  (void)sdk_pace_book(&fresh, 1000000u, now, 1000u);
+  CHECK(fresh < now && !sdk_pace_is_settled(fresh, now));
   CHECK(sdk_pace_book(&free_at, 0u, now, 65536u) == now);
 }
 

@@ -405,12 +405,12 @@ static relay_host *host_of(pudn_relay *r, const char *address) {
   return h;
 }
 
-/* A host that still owes time is kept, or it could shed the debt by calling again */
+/* A host is kept until its bookings are settled, or it could shed them by calling again */
 static void drop_hosts(pudn_relay *r, int all) {
   uint64_t now = sdk_now_ms() * 1000u;
   for (relay_host **p = &r->hosts; *p != NULL;) {
     relay_host *h = *p;
-    if (h->refs == 0u && (all || h->free_at <= now)) {
+    if (h->refs == 0u && (all || sdk_pace_is_settled(h->free_at, now))) {
       *p = h->next;
       free(h);
     } else {
