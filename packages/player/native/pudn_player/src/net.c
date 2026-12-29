@@ -220,12 +220,12 @@ static int read_ip(const char *host, uint8_t ip[16]) {
   return inet_pton(AF_INET, text, ip + 12) == 1 || inet_pton(AF_INET6, text, ip) == 1;
 }
 
-/* Visit interface addresses; with host NULL the first LAN IPv4 address wins */
-static int32_t find_interface(const char *host, char out[PUDN_NET_HOST_BYTES]) {
+/* Visit interface addresses; with want NULL the first LAN IPv4 address wins */
+static int32_t find_interface(const uint8_t *want, char out[PUDN_NET_HOST_BYTES]) {
   struct ifaddrs *list = NULL;
   int32_t found = 0;
-  uint8_t want[16], have[16];
-  if ((host != NULL && !read_ip(host, want)) || getifaddrs(&list) != 0) {
+  uint8_t have[16];
+  if (getifaddrs(&list) != 0) {
     return 0;
   }
   for (const struct ifaddrs *a = list; a != NULL && !found; a = a->ifa_next) {
@@ -236,8 +236,8 @@ static int32_t find_interface(const char *host, char out[PUDN_NET_HOST_BYTES]) {
         getnameinfo(a->ifa_addr, len, text, sizeof(text), NULL, 0, NI_NUMERICHOST) != 0) {
       continue;
     }
-    if (host != NULL) {
-      found = read_ip(text, have) && memcmp(want, have, sizeof(want)) == 0;
+    if (want != NULL) {
+      found = read_ip(text, have) && memcmp(want, have, sizeof(have)) == 0;
     } else if (family == AF_INET && (a->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) == 0u) {
       memcpy(out, text, sizeof(text));
       found = 1;
@@ -249,7 +249,8 @@ static int32_t find_interface(const char *host, char out[PUDN_NET_HOST_BYTES]) {
 
 /* Whether host is a numeric address of this machine, in any spelling */
 int32_t pudn_net_is_local(const char *host) {
-  return host != NULL && find_interface(host, NULL);
+  uint8_t ip[16];
+  return read_ip(host, ip) && find_interface(ip, NULL);
 }
 
 int32_t pudn_net_lan_address(char out[PUDN_NET_HOST_BYTES]) {
@@ -274,10 +275,23 @@ static int is_v4(const uint8_t ip[16]) {
   return memcmp(ip, MAPPED, sizeof(MAPPED)) == 0;
 }
 
+/* Turn a NAT64 or 6to4 address into the IPv4 address it leads to; 0 when it is neither */
+static int unwrap_v4(uint8_t ip[16]) {
+  static const struct { uint8_t start[12]; size_t bytes; } CARRIERS[] = { { { 0, 0x64, 0xFF, 0x9B }, 12u }, { { 0x20, 0x02 }, 2u } };
+  for (size_t i = 0u; i < sizeof(CARRIERS) / sizeof(CARRIERS[0]); ++i) {
+    if (memcmp(ip, CARRIERS[i].start, CARRIERS[i].bytes) == 0) {
+      memmove(ip + 12, ip + CARRIERS[i].bytes, 4u);
+      memset(ip, 0, 10u);
+      memset(ip + 10, 0xFF, 2u);
+      return 1;
+    }
+  }
+  return 0;
+}
+
 pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]) {
   static const uint8_t ONE[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
   static const uint8_t TEREDO[4] = { 0x20, 0x01, 0, 0 };
-  static const struct { uint8_t start[12]; size_t bytes; } V4_CARRIERS[] = { { { 0, 0x64, 0xFF, 0x9B }, 12u }, { { 0x20, 0x02 }, 2u } };
   if (is_v4(ip)) {
     uint32_t v4 = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
     for (size_t i = 0u; i < sizeof(V4_RANGES) / sizeof(V4_RANGES[0]); ++i) {
@@ -290,13 +304,11 @@ pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]) {
   if (memcmp(ip, ONE, 16u) == 0) {
     return PUDN_SCOPE_MACHINE;
   }
-  /* NAT64 and 6to4 addresses lead to the IPv4 address inside them */
-  for (size_t i = 0u; i < sizeof(V4_CARRIERS) / sizeof(V4_CARRIERS[0]); ++i) {
-    if (memcmp(ip, V4_CARRIERS[i].start, V4_CARRIERS[i].bytes) == 0) {
-      uint8_t inside[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
-      memcpy(inside + 12, ip + V4_CARRIERS[i].bytes, 4u);
-      return pudn_net_scope_of(inside);
-    }
+  /* One that leads to a private address is no place at all: it neither earns trust nor is dialled */
+  uint8_t inside[16];
+  memcpy(inside, ip, sizeof(inside));
+  if (unwrap_v4(inside)) {
+    return pudn_net_scope_of(inside) == PUDN_SCOPE_PUBLIC ? PUDN_SCOPE_PUBLIC : PUDN_SCOPE_NONE;
   }
   if ((ip[0] & 0xFEu) == 0xFCu || (ip[0] == 0xFEu && (ip[1] & 0xC0u) == 0x80u)) {
     return PUDN_SCOPE_PRIVATE;
@@ -325,7 +337,11 @@ int32_t pudn_net_may_share(const char *with, const char *what) {
 
 /* Whether to connect where a peer sends us; only this machine may name its own addresses */
 int32_t pudn_net_may_dial(const char *told_by, const char *what) {
-  return pudn_net_may_share(told_by, what) && (pudn_net_is_local(told_by) || !pudn_net_is_local(what));
+  uint8_t ip[16];
+  if (!pudn_net_may_share(told_by, what) || !read_ip(what, ip)) {
+    return 0;
+  }
+  return pudn_net_is_local(told_by) || (!find_interface(ip, NULL) && !(unwrap_v4(ip) && find_interface(ip, NULL)));
 }
 
 /* Numeric address of either end of a connected socket */

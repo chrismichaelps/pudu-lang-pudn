@@ -306,6 +306,8 @@ static void test_address_sharing(void) {
   for (size_t i = 0u; i < sizeof(HIDING) / sizeof(HIDING[0]); ++i) {
     assert(!pudn_net_may_dial("203.0.113.9", HIDING[i]));
   }
+  assert(!pudn_net_may_dial("2002:7f00:1::1", "127.0.0.1") && !pudn_net_may_dial("64:ff9b::a00:1", "10.0.0.1"));
+  assert(!pudn_net_may_dial("2002:a00:1::1", "1.1.1.1"));
   assert(pudn_net_may_dial("203.0.113.9", "64:ff9b::808:808") && pudn_net_may_dial("203.0.113.9", "2606:4700::1"));
   assert(pudn_net_may_dial("127.0.0.1", "127.0.0.1") && !pudn_net_may_dial("203.0.113.9", "192.168.1.1"));
   assert(pudn_net_may_dial("203.0.113.9", "198.51.100.7") && pudn_net_is_local("::ffff:127.0.0.1"));
