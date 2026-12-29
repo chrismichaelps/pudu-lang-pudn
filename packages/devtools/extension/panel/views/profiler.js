@@ -238,7 +238,7 @@ export class Profiler {
     const figures = [
       ['Answers', count(answered.length)], ['Received', bytes(received)], ['Of use', received > 0 ? `${Math.floor(kept / received * 100)}%` : '\u2013'],
       ['Half within', delay(middle(times, 0.5))], ['95% within', delay(middle(times, 0.95))], ['Checking', answered.length ? delay(checking) : '\u2013'],
-      ['Reader waited', waits.length ? delay(waits.reduce((sum, each) => sum + Math.min(to, each.to) - Math.max(from, each.from), 0)) : '\u2013']
+      ['Reads waited', waits.length ? delay(waits.reduce((sum, each) => sum + Math.min(to, each.to) - Math.max(from, each.from), 0)) : '\u2013']
     ];
     if (!this.#figures.firstChild) this.#figures.append(...figures.map(([title]) => el('div', {}, el('dt', { text: title }), el('dd'))));
     figures.forEach(([, value], at) => write(this.#figures.children[at].lastChild, value));

@@ -92,6 +92,25 @@ export async function makeWorld(size = 6_000_000) {
       }
     }, 20);
   </script>`;
+  /* A site whose worker tells what it did with each block: three before anyone asked, and one a moment later */
+  pages['/told.html'] = `<!DOCTYPE html><title>A site</title><script>
+    caches.open('pudn-pages-2').then(() => navigator.serviceWorker.register('/told.js', { scope: '/told' }));
+  </script>`;
+  pages['/told.js'] = `
+    const now = () => performance.timeOrigin + performance.now();
+    const blocks = [0, 1, 2, 3].map((index) => ({ index, offset: index * 1000, length: 1000, digestHex: 'd' + index }));
+    self.addEventListener('install', () => self.skipWaiting());
+    self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+    const asked = new Set();
+    self.addEventListener('message', ({ data, source, ports: [port] }) => {
+      if (!data.watch) return;
+      if (asked.has(source.id)) return port.postMessage([]);
+      asked.add(source.id);
+      const path = '/told.html';
+      const at = now();
+      port.postMessage([{ path, at: at - 400, object: { blocks, totalSize: 4000, merkleRoot: 'r' } }, ...[0, 1, 2].map((index) => ({ path, at: at - 300 + index * 100, index, kept: index === 0 }))]);
+      setTimeout(() => port.postMessage([{ path, at: now(), index: 3, kept: false }]), 2500);
+    });`;
   /* An app's page, which holds the panel in a frame and does for it what only an app may do */
   pages['/app.html'] = `<!DOCTYPE html><title>App</title><script>
     const told = (since) => JSON.stringify({ version: 1, epoch: 'e', fresh: since === 0, now: 9, last: 9, more: false, before: {}, events: since > 0 ? [] : [1, 2].flatMap((work) => [

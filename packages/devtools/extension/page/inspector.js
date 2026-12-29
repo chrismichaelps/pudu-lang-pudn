@@ -20,6 +20,7 @@
   let traffic = [];
   let last = 0;
   let begun = 0;
+  let hasProgram = false; /* Whether the package itself runs here */
   let gone = 0; /* The number of the newest report that was let go */
 
   /* An object may have a million blocks, nearly all of one length, so equal neighbours are told once. */
@@ -97,8 +98,9 @@
     if (finished.size > 0) lasting = lasting.filter(({ work }) => !finished.has(work));
   }
 
-  function note(work, event, detail) {
-    const entry = { number: ++last, at: performance.now(), work, event, detail };
+  /* What a worker did is told later than it happened, with its time. */
+  function note(work, event, detail, at = Infinity) {
+    const entry = { number: ++last, at: Math.max(0.1, Math.min(performance.now(), at)), work, event, detail };
     if (LASTING.has(event)) lasting.push(entry);
     else if (traffic.push(entry) > MAX_TRAFFIC) letGo();
   }
@@ -118,19 +120,22 @@
   const inspector = {
     version: VERSION,
 
-    /** The package calls this for each piece of work, and reports through what it returns. */
-    begin(kind, facts) {
+    /** The package calls this for each piece of work, and reports through what it returns. A time is given only for the past. */
+    begin(kind, facts, began) {
       makeRoom();
       const id = ++begun;
       const work = { closed: false, before: { origins: new Uint32Array(0), sources: {}, callers: {}, states: {}, gone: { count: 0, blocks: 0, bytes: 0 }, info: null } };
       works.set(id, work);
-      note(id, 'begin', { kind, ...facts });
-      if (id === 1) document.dispatchEvent(new CustomEvent('pudn-activity'));
-      return (event, detail) => {
+      note(id, 'begin', { kind, ...facts }, began);
+      if (kind !== 'site' && !hasProgram) {
+        hasProgram = true;
+        document.dispatchEvent(new CustomEvent('pudn-activity'));
+      }
+      return (event, detail, at) => {
         if (work.closed || !works.has(id)) return;
         if (event === 'close') work.closed = true;
         if (event === 'ready') work.before.origins = new Uint32Array(detail.blocks.length);
-        note(id, event, event === 'ready' ? packed(detail) : detail);
+        note(id, event, event === 'ready' ? packed(detail) : detail, at);
       };
     },
 

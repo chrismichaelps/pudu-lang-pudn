@@ -20,6 +20,9 @@ export class Journal {
     this.#first += old;
   }
 
+  get oldest() { return this.#entries[0]; }
+  get newest() { return this.#entries.at(-1); }
+
   /** The entry at a place, or undefined when it is gone or has not come. */
   at(place) { return this.#entries[place - this.#first]; }
 

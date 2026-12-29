@@ -24,7 +24,8 @@ class Panel {
   #ledger = new Ledger();
   #feed = null;
   #isLive = true;
-  #isMissing = true;
+  #isMissing = false;
+  #hasAnswer = false;
   #selected = null;
   #kind = viewKinds[0];
   #views = new Map();
@@ -89,9 +90,11 @@ class Panel {
     feed.follow((batch, isNew) => {
       if (isNew) this.#ledger = new Ledger();
       this.#isMissing = false;
+      this.#hasAnswer = true;
       this.#ledger.add(batch);
     }, () => {
       this.#isMissing = true;
+      this.#hasAnswer = true;
       this.#ledger = new Ledger();
     });
     this.#draw();
@@ -163,7 +166,7 @@ class Panel {
     this.#now = this.#clock();
     const works = [...this.#ledger.works.values()];
     element('content').hidden = works.length === 0;
-    element('nothing').hidden = works.length > 0;
+    element('nothing').hidden = works.length > 0 || !this.#hasAnswer;
     element('save').disabled = element('save-redacted').disabled = works.length === 0;
     element('find').hidden = works.length <= MANY;
     if (works.length === 0) {

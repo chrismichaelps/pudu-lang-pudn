@@ -153,6 +153,22 @@ test('a site that keeps its pages as objects', { skip }, async () => {
   assert.match(await choose(panel, 'peers'), /this browser\s+Kept copy/);
 });
 
+test('a site whose worker tells of each block, played again for who came late', { skip }, async () => {
+  const page = await browser.open(`${world.site}/told.html`);
+  await until(() => page.run('Boolean(navigator.serviceWorker.controller)'));
+  const { tools, panel } = await browser.openPanel(page);
+  await until(async () => /\/told\.html\s+4\.0 kB\s+75%/.test(await textOf(panel)));
+  await until(async () => /\/told\.html\s+4\.0 kB\s+100%/.test(await textOf(panel)), 6000);
+  await until(async () => /Replay of what happened in [^]*slower/.test(await textOf(panel)), 6000);
+  await picture(tools, 'replay');
+  await until(async () => /All of this happened in/.test(await textOf(panel)), 9000);
+  await panel.run("[...document.querySelectorAll('.replay button')][0].click()");
+  await until(async () => /Replay of what happened/.test(await textOf(panel)));
+  const peers = await choose(panel, 'peers');
+  assert.match(peers, /this browser[^\n]*1\.0 kB/);
+  assert.match(peers, /127\.0\.0\.1[^\n]*3\.0 kB/);
+});
+
 test('the toolbar and its window say whether a page uses PUDN', { skip }, async () => {
   const worker = await browser.attach((await browser.targets()).find(({ type, url }) => type === 'service_worker' && url.includes(browser.extensionId)).targetId);
   const titleFor = async (path, wanted) => {

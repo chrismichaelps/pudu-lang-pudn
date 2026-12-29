@@ -6,6 +6,7 @@ import { el } from '../parts/dom.js';
 import { legend } from '../parts/legend.js';
 import { mayMove } from '../parts/motion.js';
 import { Picture, ease, shorten } from '../parts/picture.js';
+import { Replay } from './replay.js';
 import { Speed } from './speed.js';
 
 const FLIGHT_MS = 900;
@@ -29,6 +30,19 @@ function nodesOf(parties, name) {
   return others.length > 0 ? [...nodes, { parties: others, name: `${others.length} more` }] : nodes;
 }
 
+/** What had come and gone by a moment of the past: bytes for each party, and how much of the object was here. */
+function sumsAt({ flows, hereBytes, size }, { time }) {
+  const sums = new Map();
+  let [kept, later] = [0, 0];
+  for (const { at, source, caller, bytes: length, result } of flows.between(-Infinity, Infinity, Infinity)) {
+    if (result === 'kept') [kept, later] = at <= time ? [kept + length, later] : [kept, later + length];
+    const key = result === 'sent' ? `out ${caller}` : `in ${source}`;
+    if (at <= time) sums.set(key, (sums.get(key) ?? 0) + length);
+  }
+  const before = Math.max(0, hereBytes - kept - later);
+  return { of: ({ parties, isSource }) => parties.reduce((sum, { number }) => sum + (sums.get(`${isSource ? 'in' : 'out'} ${number}`) ?? 0), 0), progress: size > 0 ? Math.min(1, (before + kept) / size) : 1 };
+}
+
 const isUp = (party) => party.state === 'connected' || party.left === false;
 const hostOf = (address) => (URL.canParse(address) && new URL(address).host) || address;
 
@@ -41,11 +55,12 @@ export class Flow {
   #now = 0;
   #places = [];
   #speed = new Speed();
+  #replay = new Replay();
   #picture = new Picture('Blocks moving between this end and its peers. The Peers tab holds the same as a table.', (x, y) => this.#describe(x, y));
 
   constructor() {
     this.element = el('div', { className: 'flow' },
-      legend(['mark-here', 'Kept'], ['mark-spare', 'Came second'], ['mark-forged', 'False, refused'], ['mark-wait', 'Sent']), this.#picture.element,
+      legend(['mark-here', 'Kept'], ['mark-spare', 'Came second'], ['mark-forged', 'False, refused'], ['mark-wait', 'Sent']), this.#picture.element, this.#replay.element,
       el('h2', { text: 'Speed' }), this.#speed.element);
   }
 
@@ -72,6 +87,8 @@ export class Flow {
   }
 
   #draw(work, now) {
+    const past = this.#replay.moment(work, now, FLIGHT_MS);
+    const sums = past && sumsAt(work, past);
     const sources = nodesOf([...work.sources.values()], nameSource);
     const takers = nodesOf([...work.callers.values()].filter(({ left }) => !left), ({ number }) => `Peer ${number}`);
     const height = Math.max(LEAST_HEIGHT, Math.max(sources.length, takers.length) * ROW + 40);
@@ -89,9 +106,9 @@ export class Flow {
       for (const { number } of place.parties) routes.set(`${place.isSource ? 'in' : 'out'} ${number}`, route);
       this.#drawRoute(context, ink, place, route, now);
     }
-    if (mayMove()) this.#drawBlocks(context, ink, work, routes, now);
-    for (const place of this.#places) this.#drawNode(context, ink, place, now);
-    this.#drawHub(context, ink, hub, work, now);
+    if (mayMove()) this.#drawBlocks(context, ink, work, routes, past ?? { time: now, pace: 1 });
+    for (const place of this.#places) this.#drawNode(context, ink, place, now, sums);
+    this.#drawHub(context, ink, hub, work, now, sums);
   }
 
   #route({ x, y, isSource }, hub) {
@@ -117,15 +134,16 @@ export class Flow {
   }
 
   /* A block flies for a moment that ends when it was checked, or begins when it was sent. */
-  #drawBlocks(context, ink, work, routes, now) {
-    for (const { at, source, caller, bytes: size, result } of work.flows.between(now - FLIGHT_MS, now, MOST_IN_FLIGHT)) {
+  #drawBlocks(context, ink, work, routes, { time, pace }) {
+    const flight = FLIGHT_MS * pace;
+    for (const { at, source, caller, bytes: size, result } of work.flows.between(time - flight, time, MOST_IN_FLIGHT)) {
       const route = routes.get(result === 'sent' ? `out ${caller}` : `in ${source}`);
       const look = LOOKS[result];
       if (!route || !look) continue;
-      const part = (now - at) / FLIGHT_MS;
+      const part = (time - at) / flight;
       const along = ease(part) * look.reach;
       const t = result === 'sent' ? 1 - along : along;
-      const radius = Math.min(5, 1.5 + Math.log2(1 + size / 16384) * 0.7);
+      const radius = Math.min(5.5, 3 + Math.log2(1 + size / 16384) * 0.7);
       context.fillStyle = ink[look.ink];
       for (let tail = 3; tail >= 0; tail--) {
         const back = Math.min(1, Math.max(0, t + (result === 'sent' ? 1 : -1) * tail * 0.022));
@@ -145,7 +163,8 @@ export class Flow {
     return [mix('x'), mix('y')];
   }
 
-  #drawNode(context, ink, { parties, name, x, y, isSource }, now) {
+  #drawNode(context, ink, place, now, sums) {
+    const { parties, name, x, y, isSource } = place;
     const rate = parties.reduce((sum, { meter }) => sum + meter.rate(now), 0);
     const isRefused = parties.every(({ state }) => state === 'refused');
     const color = rate > 0 ? ink[isSource ? 'down' : 'up'] : parties.some(isUp) ? ink.good : ink['line-strong'];
@@ -172,10 +191,11 @@ export class Flow {
     context.fillStyle = ink.text;
     context.fillText(shorten(name, Math.max(8, Math.floor((Math.min(190, this.#picture.width * 0.3) - 18) / 6.2))), at, y - 6);
     context.fillStyle = ink.soft;
-    context.fillText(isRefused ? 'refused' : rate > 0 ? speed(rate) : parties.some(isUp) ? 'quiet' : 'not connected', at, y + 8);
+    context.fillText(isRefused ? 'refused' : sums ? bytes(sums.of(place)) : rate > 0 ? speed(rate) : parties.some(isUp) ? 'quiet' : 'not connected', at, y + 8);
   }
 
-  #drawHub(context, ink, { x, y }, work, now) {
+  #drawHub(context, ink, { x, y }, work, now, sums) {
+    const progress = sums?.progress ?? work.progress;
     const radius = HUB - 8;
     context.fillStyle = ink.bg;
     context.beginPath();
@@ -189,8 +209,8 @@ export class Flow {
     context.strokeStyle = ink.down;
     context.lineCap = 'round';
     context.beginPath();
-    context.arc(x, y, radius, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, work.progress));
-    if (work.progress > 0) context.stroke();
+    context.arc(x, y, radius, -Math.PI / 2, -Math.PI / 2 + 2 * Math.PI * Math.min(1, progress));
+    if (progress > 0) context.stroke();
     context.save();
     context.translate(x - 15, y - 17);
     context.scale(0.072, 0.072);
@@ -205,11 +225,11 @@ export class Flow {
     context.textAlign = 'center';
     context.fillStyle = ink.heading;
     context.font = '600 13px system-ui, sans-serif';
-    context.fillText(work.isReady ? percent(work.progress) : 'Finding it', x, y + HUB + 14);
+    context.fillText(work.isReady ? percent(progress) : 'Finding it', x, y + HUB + 14);
     context.font = '11px system-ui, sans-serif';
     context.fillStyle = ink.soft;
     const [down, up] = [work.down.rate(now), work.up.rate(now)];
     const text = [down > 0 && `in ${speed(down)}`, up > 0 && `out ${speed(up)}`].filter(Boolean).join(', ');
-    context.fillText(text || (work.isWhole ? 'everything is here' : ''), x, y + HUB + 31);
+    context.fillText(sums ? 'as it was' : text || (work.isWhole ? 'everything is here' : ''), x, y + HUB + 31);
   }
 }
