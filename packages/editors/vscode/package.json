@@ -1,0 +1,25 @@
+{
+  "name": "pudn-files",
+  "displayName": "PUDN files",
+  "description": "Shows .pudn files with the PUDN eye and colours what they describe.",
+  "version": "0.1.0",
+  "publisher": "pudn",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "https://github.com/chrismichaelps/pudu-lang-pudn.git" },
+  "icon": "icons/pudn.png",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "pudn",
+        "aliases": ["PUDN"],
+        "extensions": [".pudn"],
+        "mimetypes": ["application/vnd.pudn+json"],
+        "configuration": "./language-configuration.json",
+        "icon": { "light": "./icons/pudn-file.svg", "dark": "./icons/pudn-file.svg" }
+      }
+    ],
+    "grammars": [{ "language": "pudn", "scopeName": "source.pudn", "path": "./syntaxes/pudn.tmLanguage.json" }]
+  }
+}

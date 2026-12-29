@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.pudn+json">
+    <comment>PUDN file</comment>
+    <sub-class-of type="application/json"/>
+    <icon name="application-vnd.pudn+json"/>
+    <glob pattern="*.pudn" weight="60"/>
+  </mime-type>
+</mime-info>

@@ -26,16 +26,33 @@ pudu desktop bundle
 mkdir -p "${APP}/Contents/Frameworks"
 install -m 0755 "${ENGINE_DIR}/libpudn_sdk.dylib" "${APP}/Contents/Frameworks/"
 
+# Without this library the system could not hand the app a file to open
+"${CC:-clang}" -std=c11 -O2 -Wall -Wextra -Werror -dynamiclib -mmacosx-version-min=12.0 \
+  -install_name @rpath/libpudn_open.dylib -framework ApplicationServices \
+  "${APP_DIR}/native/pudn_open/open_files.c" -o "${APP}/Contents/Frameworks/libpudn_open.dylib"
+
 chmod 0755 "${APP}/Contents/MacOS/pudn"
+
+# What a .pudn file looks like in folders, at each size the system draws
+ICONS="$(mktemp -d)/document.iconset"
+mkdir "${ICONS}"
+for size in 16 32 128 256 512; do
+  sips -s format png -z "${size}" "${size}" "${APP_DIR}/assets/document.png" --out "${ICONS}/icon_${size}x${size}.png" >/dev/null
+  sips -s format png -z "$((size * 2))" "$((size * 2))" "${APP_DIR}/assets/document.png" --out "${ICONS}/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "${ICONS}" -o "${APP}/Contents/Resources/document.icns"
 
 # The page plays media from this machine's own address
 PLIST="${APP}/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "${PLIST}"
 /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string PUDN finds people on your network who have the same files." "${PLIST}"
 
+# The type of .pudn files, which this app defines and opens
+/usr/libexec/PlistBuddy -c "Merge ${APP_DIR}/macos/file-type.plist" "${PLIST}"
+
 SIGN=(codesign --force --sign "${IDENTITY}")
 if [[ "${IDENTITY}" != "-" ]]; then SIGN+=(--options runtime --timestamp); fi
-"${SIGN[@]}" "${APP}/Contents/Frameworks/libpudn_sdk.dylib"
+"${SIGN[@]}" "${APP}/Contents/Frameworks/libpudn_sdk.dylib" "${APP}/Contents/Frameworks/libpudn_open.dylib"
 "${SIGN[@]}" "${APP}"
 codesign --verify --deep --strict "${APP}"
 

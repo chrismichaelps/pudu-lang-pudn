@@ -9,6 +9,7 @@ import Site.Brand.Mark as Mark
 const OUT: Str = "template/public/"
 const ICONS: Str = "icons/"
 const APP: Str = "../packages/desktop/assets/"
+const EDITOR: Str = "../packages/editors/vscode/icons/"
 
 /// Writes every brand file, stopping at the first that cannot be written.
 fn main() -> Int {
@@ -24,7 +25,9 @@ fn main() -> Int {
     (OUT + "app-icon.svg", Mark.app()),
     (ICONS + "field.ppm", Field.pixmap()),
     (ICONS + "icon.svg", Mark.icon()),
-    (APP + "icon.svg", Mark.app())
+    (APP + "icon.svg", Mark.app()),
+    (APP + "document.svg", Mark.document()),
+    (EDITOR + "pudn-file.svg", Mark.small())
   ]
 
   for (name, drawing) in files {

@@ -15,6 +15,7 @@ import Std.Env as Env
 import PudnDesktop.Commands as Commands
 import PudnDesktop.Desk as Desk
 import PudnDesktop.Intake as Intake
+import PudnDesktop.Native.Opened as Opened
 import PudnDesktop.Places as Places
 import PudnDesktop.Wire as Wire
 
@@ -54,6 +55,7 @@ export fn run(places: &Places.Places) -> Result[(), Str] {
   }
 
   let _ = Desk.addAll(&desk, &given)
+  let _ = Opened.collectInto(Places.inbox(places))
   let outcome = shown(&desk)
 
   Desk.close(&desk)

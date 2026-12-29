@@ -137,10 +137,14 @@ fn posterFile(places: &Places, objectId: Str) -> Option[Str] {
   }
 }
 
+/** Folder where things to open are left for the running app. */
+@since("0.1.0")
+export fn inbox(places: &Places) -> Str { Path.join(places.home, INBOX_FOLDER) }
+
 /** Leaves `text` for the copy of the app that is already running. */
 @since("0.1.0")
 export fn handOver(places: &Places, text: Str) -> Bool {
-  let folder = Path.join(places.home, INBOX_FOLDER)
+  let folder = inbox(places)
   let Ok(_) = Io.makeDirectory(folder) else { return false }
   let Ok(name) = Fs.temporaryFileIn(folder, "open") else { return false }
 
@@ -153,7 +157,7 @@ export fn handOver(places: &Places, text: Str) -> Bool {
 /** Takes everything another copy of the app has left here. */
 @since("0.1.0")
 export fn takeHandedOver(places: &Places) -> Array[Str] {
-  let folder = Path.join(places.home, INBOX_FOLDER)
+  let folder = inbox(places)
 
   if !directoryExists(folder) { return [] }
 

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Native.Opened — files the system asks the running app to open, where that takes a library */
+@since("0.1.0")
+module PudnDesktop.Native.Opened
+
+import Std.Env as Env
+import Std.Path as Path
+
+/** Where the packaged app carries the library. Other systems pass the file as an argument, and carry none. */
+const LIBRARY: Array[Str] = ["..", "Frameworks", "libpudn_open.dylib"]
+
+const LOAD_LAZILY: Int32 = 1i32
+const NOT_LOADED: UInt64 = 0u64
+
+foreign "c" {
+  fn loadLibrary symbol "dlopen" (name: Str, mode: Int32) -> UInt64
+}
+
+foreign "pudn_open" {
+  fn openInto symbol "pudn_open_into" (folder: Str) -> Int32
+}
+
+/** Has the path of each opened file left in `folder`; false when the app carries no library for it. */
+@since("0.1.0")
+export fn collectInto(folder: Str) -> Bool {
+  let Ok(program) = Env.executable() else { return false }
+  let file = Path.joinAll(&[Path.directoryOf(program)].concat(LIBRARY))
+
+  if !fileExists(file) { return false }
+
+  if unsafe(foreign) { loadLibrary(file, LOAD_LAZILY) } == NOT_LOADED { return false }
+
+  unsafe(foreign) { openInto(folder) } == 1i32
+}

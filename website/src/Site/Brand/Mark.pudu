@@ -94,3 +94,15 @@ export fn app() -> Str {
 
   opening(1024, 1024, "PUDN") + ground + placed("translate(295 268) scale(1.02)", drawing(Palette.WHITE)) + "</svg>\n"
 }
+
+/// The icon of a `.pudn` file: the mark in red on a sheet with its corner turned.
+export fn document() -> Str {
+  let shade = "<defs><linearGradient id=\"sheet\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#FFFFFF\"/><stop offset=\"1\" stop-color=\"#F3F1F0\"/></linearGradient></defs>"
+  let sheet = "<path fill=\"url(#sheet)\" stroke=\"#CFCAC8\" stroke-width=\"8\" stroke-linejoin=\"round\" d=\"M216 60H620L848 288V916Q848 964 800 964H224Q176 964 176 916V100Q176 60 216 60Z\"/>"
+  let corner = "<path fill=\"#E3DFDD\" stroke=\"#CFCAC8\" stroke-width=\"8\" stroke-linejoin=\"round\" d=\"M620 60V248Q620 288 660 288H848Z\"/>"
+
+  opening(1024, 1024, "PUDN file") + shade + sheet + corner + placed("translate(292 402) scale(1)", drawing(Palette.RED)) + "</svg>\n"
+}
+
+/// The same file where only a few pixels are given, as in the list of an editor: the mark, and nothing around it.
+export fn small() -> Str { opening(512, 512, "PUDN file") + placed("translate(36 16)", drawing(Palette.RED)) + "</svg>\n" }

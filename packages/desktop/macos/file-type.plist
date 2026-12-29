@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Merged into the app's Info.plist: what a .pudn file is, how it looks, and that this app opens it. -->
+<plist version="1.0">
+<dict>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>dev.pudn.descriptor</string>
+			<key>UTTypeDescription</key>
+			<string>PUDN file</string>
+			<key>UTTypeIconFile</key>
+			<string>document.icns</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.json</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>pudn</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.pudn+json</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PUDN file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>CFBundleTypeIconFile</key>
+			<string>document.icns</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>dev.pudn.descriptor</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
