@@ -104,8 +104,3 @@ test('links round-trip and reject ambiguity', () => {
     assert.throws(() => format.parseLink(bad), format.PudnFormatError);
   }
 });
-
-test('the web app ships this exact module', () => {
-  const copy = readFileSync(join(here, '../../../web/public/pudn-format.js'), 'utf8');
-  assert.ok(copy === readFileSync(join(here, '../src/format.js'), 'utf8'), 'run packages/web/sync-format.sh');
-});
