@@ -1,0 +1,40 @@
+- name: Basics
+  items:
+    - name: Get started
+      href: get-started.md
+    - name: Links
+      href: links.md
+    - name: Share a file
+      href: share.md
+    - name: Watch while it downloads
+      href: watch.md
+- name: Write programs
+  items:
+    - name: Pudu sessions
+      href: pudu.md
+    - name: Read while downloading
+      href: read-while-downloading.md
+    - name: JavaScript
+      href: javascript.md
+    - name: Command line
+      href: command-line.md
+    - name: C library
+      href: c.md
+- name: Connect further
+  items:
+    - name: Find peers
+      href: find-peers.md
+    - name: Run a relay
+      href: run-a-relay.md
+    - name: Control transfers
+      href: control-transfers.md
+- name: Behind PUDN
+  items:
+    - name: How it works
+      href: how-it-works.md
+    - name: Pages as objects
+      href: page-objects.md
+    - name: Security
+      href: security.md
+    - name: Limitations
+      href: limitations.md

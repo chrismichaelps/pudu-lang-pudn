@@ -1,0 +1,10 @@
+- name: Learn
+  href: learn/
+- name: API reference
+  href: reference.md
+- name: Blog
+  href: blog/
+- name: Community
+  href: community/
+- name: Foundation
+  href: foundation/

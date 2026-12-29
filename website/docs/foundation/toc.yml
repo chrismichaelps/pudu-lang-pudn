@@ -1,0 +1,6 @@
+- name: About PUDN
+  href: index.md
+- name: Project status
+  href: status.md
+- name: Brand
+  href: brand.md
