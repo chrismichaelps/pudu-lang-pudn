@@ -1374,6 +1374,7 @@ static int run_sync(node_server_state *srv, const node_options *o) {
     return 1;
   }
 
+  /* The peers named so far know others */
   uint32_t before_pex = peer_count;
   discover_via_pex(peers, &peer_count, srv->self_port);
   if (peer_count > before_pex) {
@@ -1391,6 +1392,7 @@ static int run_sync(node_server_state *srv, const node_options *o) {
     return 1;
   }
 
+  /* Each block is asked of one peer after another until one sends it whole */
   for (uint32_t i = 0; i < target && !g_stop; ++i) {
     if (has_verified_block_on_disk(srv->blocks_dir, desc->digests[i])) {
       ++resumed;
@@ -1427,6 +1429,7 @@ static int run_sync(node_server_state *srv, const node_options *o) {
   printf("\n");
   fflush(stdout);
 
+  /* A run that was told to stop early has nothing complete to write */
   if (target == block_count && o->out_path != NULL) {
     if (write_output(srv->blocks_dir, desc, o->out_path) != PUDN_PLAYER_OK) {
       fprintf(stderr, "[NODE:%u] Failed writing %s\n", (unsigned)srv->self_port, o->out_path);

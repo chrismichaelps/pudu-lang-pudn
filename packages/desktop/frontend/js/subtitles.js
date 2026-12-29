@@ -4,7 +4,7 @@
 /* Reads subtitle files. Text only: anything that looks like a tag is dropped, except simple styling. */
 
 const TIMING = /^\s*(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})\s+-->\s+(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/;
-const KEPT_TAGS = /<(?!\/?[biu]>)[^>]*>/gi;
+const STYLES = new Set(['b', 'i', 'u', '/b', '/i', '/u']);
 const MAX_CUES = 20000;
 
 const LANGUAGES = {
@@ -14,10 +14,15 @@ const LANGUAGES = {
   rus: 'Russian', ar: 'Arabic', ara: 'Arabic', hi: 'Hindi', hin: 'Hindi', nl: 'Dutch', nld: 'Dutch', pl: 'Polish', pol: 'Polish',
 };
 
-/* Taking a tag out can join what was around it into another, so it goes on until none is left */
+/* Every "<" is read once: it opens a style, opens a tag to drop, or becomes a plain sign that opens nothing */
 function untagged(text) {
-  const less = text.replace(KEPT_TAGS, '');
-  return less === text ? text : untagged(less);
+  const [first, ...rest] = text.split('<');
+  return rest.reduce((kept, piece) => {
+    const end = piece.indexOf('>');
+    if (end < 0) return `${kept}&lt;${piece}`;
+    const tag = piece.slice(0, end).toLowerCase();
+    return `${kept}${STYLES.has(tag) ? `<${tag}>` : ''}${piece.slice(end + 1)}`;
+  }, first);
 }
 
 const seconds = (hours, minutes, whole, part) =>

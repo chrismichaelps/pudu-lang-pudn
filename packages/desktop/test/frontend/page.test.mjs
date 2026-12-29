@@ -46,6 +46,9 @@ test('subtitles are read from both formats, without foreign tags', () => {
   assert.deepEqual(subtitles.parseCues('1\r\n00:00:01,500 --> 00:00:02,000\r\n<i>Hi</i> <script>x</script>\r\n'), [{ start: 1.5, end: 2, text: '<i>Hi</i> x' }]);
   assert.deepEqual(subtitles.parseCues('WEBVTT\n\n01:00.000 --> 01:02.000\nHola'), [{ start: 60, end: 62, text: 'Hola' }]);
   assert.deepEqual(subtitles.parseCues('nothing here'), []);
+  const words = (text) => subtitles.parseCues(`00:01.000 --> 00:02.000\n${text}`)[0].text;
+  assert.equal(words('<scr<script>ipt>x'), '&lt;script>x');
+  assert.equal(words('1 < 2 <B>yes</B>'), '1 &lt; 2 <b>yes</b>');
 });
 
 test('a video gets its own subtitles, not its neighbour\'s', () => {
