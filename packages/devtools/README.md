@@ -18,7 +18,7 @@ The Live view opens first. It draws the blocks as they move from the sources int
 
 The other views are Overview, which summarises the selected object; Peers, which lists the sources with their states and the requests each has open; Blocks, which draws one cell for each block, or several blocks in one cell for a large object; Files, which lists the files with their progress; and Profiler, which shows when each block was asked for and answered by each source. The wheel looks closer, dragging moves the picture, Pause stops it, Clear starts from the current moment, and Show all fits the whole time into the picture.
 
-When the system asks for reduced motion, the pictures are renewed four times a second and nothing moves between them. The list of objects can be sorted. When there are more than eight objects, it can be searched by name or by root. Only the rows in view exist in the page, so a long list stays responsive.
+When the system asks for reduced motion, the pictures are renewed four times a second and nothing moves between them. The Live view also plays a quiet object again once by itself, slowed down or sped up so that it can be followed, and writes the pace under it. The button Play again plays it once more. A reader who has asked for less motion sees no replay. The list of objects can be sorted. When there are more than eight objects, it can be searched by name or by root. Only the rows in view exist in the page, so a long list stays responsive.
 
 ## Watch live
 
@@ -36,7 +36,7 @@ The file `extension/policy.json` is the schema of the managed policy. Its key `r
 
 ## What is recognised
 
-The extension recognises two kinds of page. A page that uses the JavaScript package reports its downloads, shares and session objects. A site that publishes its pages as objects, and keeps their blocks in a service worker, is read through the blocks it has kept. The extension looks at the names of the caches and at the links of the page, and it reads nothing else of a page that uses no PUDN.
+The extension recognises two kinds of page. A page that uses the JavaScript package reports its downloads, shares and session objects. A site that publishes its pages as objects, and keeps their blocks in a service worker, is read through the blocks it has kept. The extension looks at the names of the caches and at the links of the page, and it reads nothing else of a page that uses no PUDN. A site whose service worker reports what it did is followed block by block, including what happened before the panel opened. The page sends the worker a message with `watch` set to true and an empty `soon` list, through a message port, and the worker answers with the descriptions of its objects and the arrival of each block with its time. A site that does not report is followed by the blocks it has kept.
 
 ## Privacy
 

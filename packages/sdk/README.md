@@ -213,7 +213,7 @@ On macOS, `run.sh` first tries the default compiler. If that compiler cannot sta
 
 ## Web addresses
 
-A link may carry up to 4 `web` parameters. The Pudu call `Session.addSource(session, id, address)`, the `Client.addSource` call, the C function `pudn_session_add_source` (interface version 3), and the command `pudn share PATH --web URL` add one. The address must be http or https, at most 255 bytes, without a user name or fragment. The server must answer byte ranges, except when a whole file is requested. Every block and the descriptor are checked against the link. The engine refuses servers on this machine or a private network unless the session is local only.
+A link may carry up to 4 `web` parameters. The Pudu call `Session.addSource(session, id, address)`, the `Client.addSource` call, the C function `pudn_session_add_source` (interface version 3), and the command `pudn share PATH --web URL` add one. The address must be http or https, at most 255 bytes, without a user name or fragment. The server must answer byte ranges, except when a whole file is requested. Every block and the descriptor are checked against the link. The engine refuses servers on this machine or a private network unless the session is local only. A server that sends nothing for 4 seconds is asked again on a new line, up to three times, with the wait doubled each time. A reader that jumps elsewhere leaves the request it is running when the block it wants lies outside the run, or more than 256 KiB ahead of it. A faster source also asks for blocks that a slower source has held for 2 seconds, when they lie just ahead of a reader.
 
 ## JavaScript peers
 
