@@ -322,6 +322,12 @@ static int32_t stop_at_once(void *user) {
   return 1;
 }
 
+/* Takes its time even for one byte, as a limit shared with other peers does */
+static void slow_pacer(void *user, int32_t sending, size_t bytes) {
+  *(size_t *)user += sending ? 0u : bytes;
+  usleep(20000);
+}
+
 static void test_slow_sender(void) {
   int fds[2], asked = 0;
   char buf[4096];
@@ -335,6 +341,14 @@ static void test_slow_sender(void) {
   assert(pudn_net_recv_all(fds[0], buf, sizeof(buf)) == PUDN_PLAYER_ERR_NET);
   clock_gettime(CLOCK_MONOTONIC, &to);
   assert(to.tv_sec - from.tv_sec < 5);
+  size_t charged = 0u;
+  pudn_net_set_pacer(slow_pacer, &charged);
+  pudn_net_set_deadline(200u, NULL, NULL);
+  clock_gettime(CLOCK_MONOTONIC, &from);
+  assert(pudn_net_recv_all(fds[0], buf, sizeof(buf)) == PUDN_PLAYER_ERR_NET);
+  clock_gettime(CLOCK_MONOTONIC, &to);
+  assert(to.tv_sec - from.tv_sec < 5 && charged < sizeof(buf));
+  pudn_net_set_pacer(NULL, NULL);
   pudn_net_set_deadline(60000u, stop_at_once, &asked);
   assert(pudn_net_recv_all(fds[0], buf, sizeof(buf)) == PUDN_PLAYER_ERR_NET && asked == 1);
   pudn_net_set_deadline(0u, NULL, NULL);
@@ -342,7 +356,7 @@ static void test_slow_sender(void) {
   close(fds[0]);
   pthread_join(thread, NULL);
   close(fds[1]);
-  printf("  [OK] P8-NET-02: sending one byte at a time does not outlast a deadline\n");
+  printf("  [OK] P8-NET-02: sending one byte at a time does not outlast a deadline, with or without a speed limit\n");
 }
 
 int main(void) {

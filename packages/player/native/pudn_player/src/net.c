@@ -391,23 +391,34 @@ void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user) {
   t_pacer_user = user;
 }
 
-static size_t paced(int32_t sending, size_t len) {
+static size_t chunk_of(size_t len) {
+  return t_pacer != NULL && len > NET_PACED_CHUNK_BYTES ? NET_PACED_CHUNK_BYTES : len;
+}
+
+/*
+ * Our own speed limit is not the peer's fault, so waiting for it moves the
+ * deadline, but only by the share of the chunk that arrived. Otherwise each
+ * single byte of a slow peer would buy it a whole turn.
+ */
+static void pace_received(size_t got, size_t asked) {
   if (t_pacer == NULL) {
-    return len;
+    return;
   }
-  size_t take = len < NET_PACED_CHUNK_BYTES ? len : NET_PACED_CHUNK_BYTES;
-  uint64_t from = t_until_ms != 0u ? now_ms() : 0u;
-  t_pacer(t_pacer_user, sending, take);
+  uint64_t from = now_ms();
+  t_pacer(t_pacer_user, 0, got);
   if (t_until_ms != 0u) {
-    t_until_ms += now_ms() - from; /* Our own speed limit is not the peer's fault */
+    t_until_ms += (now_ms() - from) * got / asked;
   }
-  return take;
 }
 
 int32_t pudn_net_send_all(int32_t fd, const void *buf, size_t len) {
   const uint8_t *p = (const uint8_t *)buf;
   while (len > 0u) {
-    ssize_t n = send(fd, p, paced(1, len), MSG_NOSIGNAL);
+    size_t take = chunk_of(len);
+    if (t_pacer != NULL) {
+      t_pacer(t_pacer_user, 1, take);
+    }
+    ssize_t n = send(fd, p, take, MSG_NOSIGNAL);
     if (n < 0 && errno == EINTR) {
       continue;
     }
@@ -426,13 +437,15 @@ int32_t pudn_net_recv_all(int32_t fd, void *buf, size_t len) {
     if (pudn_net_is_expired()) {
       return PUDN_PLAYER_ERR_NET;
     }
-    ssize_t n = recv(fd, p, paced(0, len), 0);
+    size_t take = chunk_of(len);
+    ssize_t n = recv(fd, p, take, 0);
     if (n < 0 && errno == EINTR) {
       continue;
     }
     if (n <= 0) {
       return PUDN_PLAYER_ERR_NET;
     }
+    pace_received((size_t)n, take);
     p += n;
     len -= (size_t)n;
   }
