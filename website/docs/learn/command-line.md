@@ -23,9 +23,9 @@ The `pudn` command is built from `packages/sdk/native/pudn_sdk` by the build scr
 | `limit [--down BYTES] [--up BYTES]` | Cap the speed per second; no value means none |
 | `create <file-or-folder> [-o out.pudn] [--sign]` | Write a descriptor without sharing |
 | `verify <file.pudn> <file-or-folder>` | Check files against a descriptor |
-| `daemon [--relay H:P] [--directory H:P,...] [--no-discovery]` | Run the session in the foreground |
+| `daemon [--relay H:P,...] [--directory H:P,...] [--no-discovery]` | Run the session in the foreground |
 | `stop` | Stop the background daemon |
-| `relay [--port N] [--directory H:P,...] [--no-discovery]` | Run a relay and directory entry point |
+| `relay [--port N] [--certificate F --key F] [--rate BYTES] [--rate-per-host BYTES] [--connections-per-host N] [--drain SECONDS] [--status-port N] [--directory H:P,...] [--no-discovery]` | Run a relay and directory entry point |
 
 The command also accepts `help`, `--help`, and `--version`. The `get` command, when given `--files`, waits until the object is known and then selects the named files before it continues. Its `--detach` option prints the id and returns without waiting for the download to finish. The `get`, `remove`, and `limit` commands are explained further in [Control transfers](control-transfers.md), and the `relay` command in [Run a relay](run-a-relay.md).
 
@@ -42,11 +42,17 @@ The command also accepts `help`, `--help`, and `--version`. The `get` command, w
 | `-o FILE`, `--output FILE` | The descriptor file written by `create` |
 | `--down BYTES`, `--up BYTES` | Speed caps in `limit` |
 | `--web URL` | A web address that keeps the same files, written into the link, in `share` |
-| `--relay H:P` | A relay to be reachable through |
+| `--relay H:P,...` | Up to four relays to be reachable through |
 | `--advertise H:P` | The address to put in links |
 | `--directory H:P,...` | Directory entry points |
 | `--no-discovery` | Announce nothing on the local network |
 | `--port N` | The listening port in `relay` |
+| `--certificate F`, `--key F` | PEM certificate and key for TLS on the relay's port, on Linux |
+| `--rate BYTES` | Bytes per second for all relay clients together; no value means no limit, and a value below 16384 is raised to 16384 |
+| `--rate-per-host BYTES` | Bytes per second for each address that downloads through the relay; IPv6 is counted per /64 |
+| `--connections-per-host N` | Connections allowed from one address, 32 by default |
+| `--drain SECONDS` | On the first stop signal, wait up to this long for open transfers |
+| `--status-port N` | A JSON status on 127.0.0.1 only |
 
 Several environment variables supply the same settings. The table below gives each one with its meaning. A command-line option takes precedence over the variable that carries the same setting.
 
@@ -57,7 +63,7 @@ Several environment variables supply the same settings. The table below gives ea
 | `PUDN_LOCAL_ONLY=1` | Accept peers from this machine only |
 | `PUDN_NO_DISCOVERY=1` | Announce nothing |
 | `PUDN_ADVERTISE` | `host:port` to put in links |
-| `PUDN_RELAY` | `host:port` of a relay to use |
+| `PUDN_RELAY` | Up to four `host:port` values of relays to use, separated by commas |
 | `PUDN_DIRECTORY` | Comma-separated `host:port` entry points |
 
 The default ports are 47700 for peers, 47780 for the gateway on loopback only, and 47790 for a relay. The state folder holds the session's token, its objects, and its descriptors, and it is the folder that the background session reopens when the next command runs. Examples of the three most common commands follow.

@@ -3,7 +3,7 @@
 Share files and folders, download `pudn://` links, and play media while it downloads. The Pudu package `PudnSdk` runs the native engine inside your Pudu program, so you write only Pudu. There is no separate `pudn` process and no HTTP between your program and the engine.
 
 - [`src/`](src/PudnSdk.pudu): the Pudu package. `PudnSdk` opens sessions; `PudnSdk.Session` has every call; `PudnSdk.Relay` runs a meeting point; `PudnSdk.Client` attaches to a running `pudn` session (see below).
-- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 4, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
+- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 5, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
 - [`js/`](js/README.md): `@chrismichaelps/pudn`, a JavaScript package with no dependencies.
 
 ## Pudu
@@ -53,11 +53,11 @@ The full example is in [`examples/ShareAndPlay.pudu`](examples/ShareAndPlay.pudu
 
 ### Calls
 
-- `PudnSdk.open(home)` opens a session that keeps its state and downloads under the absolute folder `home`. `PudnSdk.Session.open(options)` takes full options: folders, ports (0 picks a free one), reach, advertise address, relay, and directory entry points.
+- `PudnSdk.open(home)` opens a session that keeps its state and downloads under the absolute folder `home`. `PudnSdk.Session.open(options)` takes full options: folders, ports (0 picks a free one), reach, advertise address, relay (one to four, separated by commas), and directory entry points.
 - `PudnSdk.share(session, path, millis)` shares a file or folder and waits up to `millis` for it to finish. The result's `link` works while the session is open.
 - `PudnSdk.fetch(session, link, millis)` downloads a `pudn://` link and waits for it to finish.
 - `PudnSdk.Session` has every call: `open`, `close`, `share`, `addLink`, `addDescriptor`, `list`, `get`, `files`, `descriptor`, `read`, `pause`, `resume`, `select`, `addPeer`, `addSource`, `remove`, `setLimits`, `awaitReady`, `awaitDone`, `peerPort`, `gatewayPort`, and `network`.
-- `PudnSdk.Relay.open(port, reach, &directory)`, `port`, and `close`. `PudnSdk.Reach` (`Announced`, `Quiet`, `ThisMachine`) sets how far a session or relay reaches. The function `secure` in `src/PudnSdk/Relay.pudu` gives a relay its certificate and key, as PEM files, on Linux. The command `relay` takes the same files as `--certificate` and `--key`.
+- `PudnSdk.Relay.open(port, reach, &directory)`, `port`, and `close`. `PudnSdk.Reach` (`Announced`, `Quiet`, `ThisMachine`) sets how far a session or relay reaches. The function `secure` in `src/PudnSdk/Relay.pudu` gives a relay its certificate and key, as PEM files, on Linux. The command `relay` takes the same files as `--certificate` and `--key`. `Relay.limit(relay, total, each, connections)` sets the rate and connection limits, `Relay.status(relay)` returns `Model.RelayStatus`, and `Relay.drain(relay, millis)` stops a relay gracefully, letting open transfers finish within the time given.
 - Errors are `SdkError = { reason: Problem.Reason, message }` in `PudnSdk.Problem`. Share and fetch options and their defaults are in `PudnSdk.Model`.
 
 Rules:
@@ -161,9 +161,9 @@ export PATH="$PWD/packages/sdk/native/pudn_sdk:$PATH"
 | `limit [--down BYTES] [--up BYTES]` | Cap speed per second; no value means no cap |
 | `create <file-or-folder> [-o out.pudn] [--sign]` | Write a descriptor without sharing |
 | `verify <file.pudn> <file-or-folder>` | Check files against a descriptor |
-| `daemon [--relay H:P] [--advertise H:P] [--directory H:P,...] [--no-discovery]` | Run the session in the foreground |
+| `daemon [--relay H:P,...] [--advertise H:P] [--directory H:P,...] [--no-discovery]` | Run the session in the foreground |
 | `stop` | Stop the background session |
-| `relay [--port N] [--certificate F --key F] [--directory H:P,...] [--no-discovery]` | Run a meeting point for peers behind NAT, and a directory entry point |
+| `relay [--port N] [--certificate F --key F] [--rate BYTES] [--rate-per-host BYTES] [--connections-per-host N] [--drain SECONDS] [--status-port N] [--directory H:P,...] [--no-discovery]` | Run a meeting point for peers behind NAT, and a directory entry point |
 
 A background session starts when a command needs one. Its state is kept in `$PUDN_HOME` (default `~/.pudn`).
 
@@ -173,7 +173,7 @@ pudn get "pudn://v1/..." --to ~/Videos       # download, then keep seeding
 pudn play "pudn://v1/..."                    # watch while it downloads
 ```
 
-Environment variables: `PUDN_HOME`, `PUDN_DOWNLOADS` (default download folder), `PUDN_LOCAL_ONLY=1`, `PUDN_NO_DISCOVERY=1`, `PUDN_ADVERTISE` (`host:port` to put in links), `PUDN_RELAY` (`host:port` of a relay to use), and `PUDN_DIRECTORY` (comma-separated `host:port` entry points).
+Environment variables: `PUDN_HOME`, `PUDN_DOWNLOADS` (default download folder), `PUDN_LOCAL_ONLY=1`, `PUDN_NO_DISCOVERY=1`, `PUDN_ADVERTISE` (`host:port` to put in links), `PUDN_RELAY` (up to four `host:port` values of relays, separated by commas), and `PUDN_DIRECTORY` (comma-separated `host:port` entry points).
 
 Default ports: peers 47700, gateway 47780 (loopback), relay 47790.
 
@@ -230,7 +230,7 @@ The folder `packages/conformance` holds `vectors.json`, the script `vectors.py` 
 bash native/pudn_sdk/bench/distance.sh --lines 0,300:0.5 --rounds 5
 ```
 
-The table gives the median seconds of three runs on one computer on 2026-12-29, over a simulated line of 100 Mbit/s. Small is 40 kB and large is 16 MiB. Plain HTTP is faster at the start, because a session needs more round trips.
+The first table gives the median seconds of three runs on one computer on 2026-12-29, over a simulated line of 100 Mbit/s. Small is 40 kB and large is 16 MiB. Plain HTTP is faster at the start, because a session needs more round trips.
 
 | Round trip | Loss | Small HTTP | Small direct | Small relay | Large HTTP | Large ranges | Large direct | Large relay |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -239,3 +239,18 @@ The table gives the median seconds of three runs on one computer on 2026-12-29, 
 | 150 ms | 0% | 0.46 | 0.79 | 0.93 | 2.61 | 2.69 | 3.20 | 3.47 |
 | 300 ms | 0% | 0.91 | 1.52 | 1.84 | 4.44 | 5.07 | 5.08 | 5.70 |
 | 1000 ms | 0% | 3.03 | 5.05 | 6.04 | 13.50 | 14.32 | 15.57 | 18.29 |
+
+The second benchmark, `native/pudn_sdk/bench/sources.py`, measures how a download improves with more sources. It runs from the package folder with `BENCH=sources bash native/pudn_sdk/bench/distance.sh`, needs Docker, and takes about two and a half minutes. The table gives the median seconds of three runs for a 16 MiB file. Every source is limited to 10 Mbit/s of upload, the round trip is 40 ms, and the network is simulated on one computer.
+
+| Setup | Seconds |
+| --- | --- |
+| HTTP from one server | 14.22 |
+| PUDN from 1 source | 14.67 |
+| PUDN from 2 sources | 7.69 |
+| PUDN from 4 sources | 4.25 |
+| PUDN from 8 sources | 2.58 |
+| PUDN from 16 sources | 1.62 |
+| PUDN from 4 sources, one of them at a tenth of the speed | 6.12 |
+| PUDN from 1 source at a tenth of the speed and 1 whole source | 14.23 |
+
+For one source PUDN is slightly slower than HTTP. With eight people downloading at once from one origin, HTTP took 127.5 seconds, with the origin sending 8.19 copies of the file. PUDN took 24.5 seconds, with the origin sending 1.76 copies.

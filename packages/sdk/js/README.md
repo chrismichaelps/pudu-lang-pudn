@@ -96,6 +96,7 @@ formatLink({ merkleRoot, meta, name, peers: ['[::1]:7001'], relays: ['relay.exam
 
 - Links carry peers and relays only as hints. Every block is hash-checked, so a wrong peer cannot feed bad data.
 - A link can list up to 8 peers and 4 relays. Malformed entries are ignored.
+- A relay given as a host name on port 443 is reached through TLS 1.2 or newer carrying a WebSocket, as browser pages reach it. Other addresses are reached over plain connections.
 - `connect()` reaches only a session on this machine.
 - A descriptor holds at most 512 files and 65536 blocks.
 - There is no global peer lookup, router port mapping, or hole punching. See [`../README.md`](../README.md#limits).
