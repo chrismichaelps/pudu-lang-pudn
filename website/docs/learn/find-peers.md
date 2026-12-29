@@ -8,7 +8,7 @@ level: "advanced"
 
 A peer is another session that holds some or all of an object, and a session can find peers in four ways. Each of these routes can be disabled, and the network state of a session reports which of them are in use. The routes are discussed in the order in which a session normally tries them.
 
-The first route is the local network. A session announces itself with LAN multicast, and the announcement carries a tag, the SHA-256 hash of the object id under a fixed label, that only someone holding the link can recognize. The announcement never carries the file name or the object id. The route is turned off with the `--no-discovery` option or with `PUDN_NO_DISCOVERY=1`.
+The first route is the local network. A session announces itself with LAN multicast. The announcement has the form `PUDN2`, followed by the tag, the peer port, and the HTTP port. The tag is the SHA-256 hash of `PUDN-LAN-V1|` followed by the object identifier. It hides the identifier from anyone without the link, but the tag does not change between announcements, so an observer can see that the same object is announced again. The announcement never carries the file name. The route is turned off with the `--no-discovery` option or with `PUDN_NO_DISCOVERY=1`.
 
 The second route is the address carried in the link. A link may contain `peer=host:port` values, and a client tries those addresses when it fetches the object. The `--advertise` option, or the `PUDN_ADVERTISE` variable, sets the address that a session writes into the links it creates. That setting is needed when the address that others can reach differs from the address that this computer sees.
 
