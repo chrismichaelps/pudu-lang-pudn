@@ -113,7 +113,7 @@ static int32_t read_relay(pudn_parsed_uri *out, const char *value) {
 int32_t pudn_web_text_is_valid(const char *text) {
   size_t scheme = strncmp(text, "https://", 8u) == 0 ? 8u : strncmp(text, "http://", 7u) == 0 ? 7u : 0u;
   for (const unsigned char *p = (const unsigned char *)text; *p != '\0'; ++p) {
-    if (*p <= ' ' || *p >= 0x7Fu || strchr("\"<>\\^`{|}", *p) != NULL) {
+    if (*p <= ' ' || *p >= 0x7Fu || strchr("\"<>\\^\x60{|}", *p) != NULL) {
       return 0;
     }
   }
