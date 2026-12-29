@@ -35,6 +35,11 @@
 .app-text p { margin: 14px 0; color: var(--text-soft); font-size: 18px; line-height: 28px; }
 .app-text .button { margin-top: 10px; }
 .app img { width: 100%; height: auto; border-radius: 12px; }
+.app.is-turned img { border: 1px solid var(--line); }
+@media (min-width: 1001px) {
+  .app.is-turned { grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); }
+  .app.is-turned .app-text { order: 1; }
+}
 
 /* ---- Where the project stands ---- */
 .standing .wrap { padding-top: clamp(48px, 5.6vw, 76px); padding-bottom: clamp(52px, 6vw, 82px); }

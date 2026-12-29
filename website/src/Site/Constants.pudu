@@ -30,5 +30,8 @@ export const FILM_PATH: Str = "/public/film.mp4"
 export const FILM_STILL_PATH: Str = "/public/film.webp"
 export const APP_PATH: Str = "/public/app.webp"
 
+/// The picture of the developer tools on the home page.
+export const DEVTOOLS_PATH: Str = "/public/devtools.webp"
+
 /// Where the API explorer answers.
 export const EXPLORER_PATH: Str = "/explore"

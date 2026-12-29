@@ -1,4 +1,4 @@
-/** @Site.View.Home — the home page: what PUDN does, how a file travels, the app, and where the project stands
+/** @Site.View.Home — the home page: what PUDN does, how a file travels, the app, the developer tools, and where the project stands
  *
  * It is written for someone who wants to send a film, so it names no function and no module. Those
  * are one menu away.
@@ -55,6 +55,21 @@ fn app(version: Str) -> Html {
     ])
 }
 
+/// The developer tools, for those who build with PUDN.
+fn devtools(version: Str) -> Html {
+  Parts.box("section", "shelf", [
+      Parts.box("div", "wrap app is-turned", [
+          Parts.box("div", "app-text", [
+              Parts.words("h2", "", "See every piece arrive"),
+              Parts.words("p", "", "If you build with PUDN, add its tab to the developer tools of your browser and watch it work. It shows, as it happens, who sends each piece, how fast it comes, and who takes it from you."),
+              Parts.words("p", "", "It works on any page that uses PUDN, and on this one too. Nothing it sees leaves your browser."),
+              Parts.button("/learn/devtools", Parts.Outline, "Look inside a page")
+            ]),
+          H.element("img", &[("src", Assets.versioned(Constants.DEVTOOLS_PATH, version)), ("alt", "The PUDN tab in the developer tools of a browser: pieces of a film arrive from four servers and leave for two other people, above a chart of the speed"), ("width", "1600"), ("height", "1200"), ("loading", "lazy")], &[])
+        ])
+    ])
+}
+
 /// Where the project stands, in plain words, and how to take part.
 fn standing() -> Html {
   Parts.box("section", "banner standing", [
@@ -67,4 +82,4 @@ fn standing() -> Html {
 }
 
 /// The home page.
-export fn page(version: Str) -> Html { H.fragment(&[hero(), Parts.box("section", "wrap steps", STEPS.map(|held: Step| step(&held))), app(version), standing()]) }
+export fn page(version: Str) -> Html { H.fragment(&[hero(), Parts.box("section", "wrap steps", STEPS.map(|held: Step| step(&held))), app(version), devtools(version), standing()]) }
