@@ -1,6 +1,8 @@
+![PUDN: share a file with a link, play it while it arrives](website/template/public/banner.png)
+
 # pudu-lang-pudn
 
-Reference workspace for the Pudu Data Network (PUDN) protocol, native C11 streaming player engine, local SDK, and browser instant-sharing application.
+This repository holds the Pudu Data Network (PUDN) protocol, the native C11 player engine, the SDK, the desktop application, and the website.
 
 The repository is structured as a Pudu workspace (`pudu.toml`) containing four packages:
 
@@ -9,7 +11,7 @@ The repository is structured as a Pudu workspace (`pudu.toml`) containing four p
 - [`packages/sdk`](packages/sdk/README.md) (`@chrismichaelps/pudu-lang-pudn/sdk`, root `PudnSdk`) — the primary SDK is the Pudu package ([`packages/sdk/src/`](packages/sdk/src/PudnSdk.pudu)), which runs the native engine inside the Pudu program with no separate process. The C library `libpudn_sdk` and the `pudn` command ([`packages/sdk/native/pudn_sdk/`](packages/sdk/native/pudn_sdk/)) and the JavaScript package `@chrismichaelps/pudn` ([`packages/sdk/js/`](packages/sdk/js/README.md)) are secondary.
 - [`packages/desktop`](packages/desktop/README.md) (`@chrismichaelps/pudu-lang-pudn/desktop`, root `PudnDesktop`) — the PUDN desktop app, written in Pudu on `Std.Desktop` over the SDK: a library of shared and downloading items, a player that plays while downloading, and settings. See [`packages/desktop/README.md`](packages/desktop/README.md).
 
-The workspace is under active development; interfaces are not yet frozen. Architectural records and module specifications are maintained in [`wiki/`](wiki/00-INDEX.md).
+The workspace is under active development; interfaces are not yet frozen. Architectural records and module specifications are maintained in [`wiki/`](wiki/00-INDEX.md). The source of the website is in [`website/`](website/).
 
 ## Quick start
 
