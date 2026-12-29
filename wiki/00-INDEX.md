@@ -6,13 +6,13 @@ aliases: [Index, Front Door]
 
 # PUDN (Pudu Data Network): Index
 
-The front door to the PUDN architectural vault. Code is a faithful projection of this vault across the 5-package Pudu workspace (`packages/core`, `packages/player`, `packages/sdk`, `packages/web`, `packages/desktop`), mirrored under `wiki/src/`.
+The front door to the PUDN architectural vault. Code is a faithful projection of this vault across the 4-package Pudu workspace (`packages/core`, `packages/player`, `packages/sdk`, `packages/desktop`), mirrored under `wiki/src/`.
 
 ## Maps of Content
 
 | Map | Contents |
 | --- | --- |
-| [[src/_MOC]] | Workspace source mirrors (`Pudn`, `PudnPlayer`, `PudnWeb`, `PudnDesktop`). |
+| [[src/_MOC]] | Workspace source mirrors (`Pudn`, `PudnPlayer`, `PudnDesktop`). |
 | [[architecture/_MOC]] | Canonical vocabulary, dependency layers, and quality dashboard. |
 | [[domain/_MOC]] | Domain glossary: canonical PUDN concepts (`Object`, `Manifest`, `PudnFile`, `Block`, `Peer`, `Exchange`, `Feed`, `Stream`, `Tenant`). |
 | [[seams/_MOC]] | Seam registry with capacity, lifecycle, and drift tracking. |

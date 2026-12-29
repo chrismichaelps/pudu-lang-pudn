@@ -1,12 +1,12 @@
 ---
 type: grammar
 language: Pudu
-version: "0.1.5"
+version: "0.1.6"
 tags: [grammar]
 aliases: [Pudu Grammar, Pudu Laws]
 ---
 
-# Grammar: Pudu 0.1.5
+# Grammar: Pudu 0.1.6
 
 Sovereign syntax and architectural laws for `@chrismichaelps/pudu-lang-pudn-core`. Every Pudu module is anchored to this page before a single line of code is written.
 

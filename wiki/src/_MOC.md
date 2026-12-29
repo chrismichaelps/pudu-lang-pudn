@@ -6,7 +6,7 @@ aliases: [Source MOC]
 
 # Source Tree Mirror (`wiki/src/`)
 
-Mirror of the 5-package Pudu workspace (`packages/core`, `packages/player`, `packages/sdk`, `packages/web`, `packages/desktop`).
+Mirror of the 4-package Pudu workspace (`packages/core`, `packages/player`, `packages/sdk`, `packages/desktop`).
 
 ## Workspace Packages
 
@@ -16,7 +16,6 @@ Mirror of the 5-package Pudu workspace (`packages/core`, `packages/player`, `pac
 - [[src/PudnSdk]] (`packages/sdk/src/PudnSdk.pudu`) — Pudu SDK that runs the `libpudn_sdk` ABI 1 engine in-process (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `PudnSdk.Problem`, `PudnSdk.Model`, `PudnSdk.Native.Engine`, and `PudnSdk.Client` for a running `pudn` session); also the `pudn` command and JavaScript `@chrismichaelps/pudn`
   - [[src/Pudn/Object/Link/ShareLink]] — `pudn://v1/` share links (content-pinned `root` and `meta`, peer and relay hints)
   - [[src/Pudn/Object/PudnFile/Portable]] — portable multi-file `.pudn` descriptor
-- [[src/PudnWeb]] (`packages/web/src/PudnWeb.pudu`) — Browser instant-sharing app, Service Worker Range playback, and WebRTC `p2p.js`
 - [[src/PudnDesktop]] (`packages/desktop/src/PudnDesktop.pudu`) — Cross-platform native `libpudn_webview` FFI desktop shell
 
 ## Core Units

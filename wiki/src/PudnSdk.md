@@ -18,6 +18,7 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 - Pudu package: `PudnSdk.open(home)`, `share(session, path, millis)`, and `fetch(session, link, millis)`. `PudnSdk.Session` has every call; `PudnSdk.Relay` has `open(port, reach, directory)`, `port`, and `close`. `PudnSdk.Reach` holds `Announced`, `Quiet`, and `ThisMachine`. `Session.network()` reports directory nodes, router port state, and address. Errors are `SdkError = { reason, message }` in `PudnSdk.Problem`.
 - `PudnSdk.Client` attaches to a running `pudn` session over the gateway (the secondary choice, for sharing one session among programs). `DEFAULT_COMMAND` lives there. The JavaScript client (`connect()`) calls the same gateway routes.
 - A session needs its own state folder (`InUse` otherwise). Each session is closed once; the program stops if it is used after close.
+- Every handshake and awaited answer has a total time limit (`pudn_net_set_deadline`, 20 s plus the block size at 4 KiB/s; time spent on our own speed limit does not count). Once every block is asked for, a second peer is asked for blocks more than 5 s late. Covered by the session test "a peer that barely sends".
 
 ## Limits
 
@@ -33,6 +34,5 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 ## Referenced by
 
 - [[src/_MOC]]
-- [[src/PudnWeb]]
 - [[src/Pudn/Object/Link/ShareLink]]
 - [[src/Pudn/Object/PudnFile/Portable]]

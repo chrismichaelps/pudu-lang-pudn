@@ -28,7 +28,6 @@ Every unit in `@root/units.toml` occupies a single numeric rank. A unit at rank 
 | `Pudn` | `packages/core` | `libpudn_accel` (ABI 6, `.dylib`/`.so`) | None |
 | `PudnPlayer` | `packages/player` | `libpudn_player` (ABI 6), `pudn_player`, `pudn_node` | None |
 | `PudnSdk` | `packages/sdk` | `libpudn_sdk` (ABI 1, `.dylib`/`.so`), `pudn` command, `@chrismichaelps/pudn` (JavaScript) | `Pudn`, `PudnPlayer` |
-| `PudnWeb` | `packages/web` | Browser Service Worker + WebRTC `p2p.js` | None |
 | `PudnDesktop` | `packages/desktop` | `libpudn_webview` (ABI 1, cross-platform FFI) | None |
 
 ## SDK Module Order
