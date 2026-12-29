@@ -158,6 +158,12 @@ export fn addPeer(client: &Client, id: Str, address: Str) -> Result[(), SdkError
   act(client, Http.Post, objectPath(id) + "/peers", Json.encode(&Json.object(&[("peer", Json.Text(address))])))
 }
 
+/** Names a web address that keeps the same files, here and in the share link; one that ends in a slash is the folder of the object's paths, any other its only file. */
+@since("0.1.0")
+export fn addSource(client: &Client, id: Str, address: Str) -> Result[(), SdkError] {
+  act(client, Http.Post, objectPath(id) + "/sources", Json.encode(&Json.object(&[("web", Json.Text(address))])))
+}
+
 /** Forgets one object; `deleteData` also deletes a finished download, never a shared original. */
 @since("0.1.0")
 export fn remove(client: &Client, id: Str, deleteData: Bool) -> Result[(), SdkError] {

@@ -3,8 +3,8 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Private types of the session engine. Layers, lowest first: storage, router,
- * directory, object, relay, peer (wire), finder, transfer, persist, gateway,
- * session. Each file calls only down.
+ * tls, web, directory, object, websocket, relay, peer (wire), finder, transfer,
+ * persist, gateway, session. Each file calls only down.
  * Lock order: session lock, then object lock. Neither is held during I/O on a
  * socket.
  */
@@ -19,6 +19,7 @@
 #include "pudn_net.h"
 #include "pudn_sdk.h"
 #include "router.h"
+#include "web.h"
 
 #define SDK_MAX_PEERS 64u           /* Known peers per object */
 #define SDK_MAX_WORKERS 8u          /* Connections per download */
@@ -31,10 +32,11 @@
 #define SDK_CAPS (PUDN_CAP_AEAD | PUDN_CAP_LZ77 | PUDN_CAP_PEX | PUDN_CAP_MAP)
 #define SDK_RELAY_RECORD_BYTES 49u  /* Kind, 32-byte meeting id, 16-byte ticket */
 
-typedef enum { PEER_DIRECT = 0, PEER_RELAY = 1 } peer_kind;
+/* Where blocks can come from */
+typedef enum { PEER_DIRECT = 0, PEER_RELAY = 1, PEER_WEB = 2 } peer_kind;
 
 typedef struct {
-  char address[PUDN_NET_ENDPOINT_BYTES];
+  char address[PUDN_URI_SOURCE_BYTES];
   peer_kind kind;
   int active;
   int banned;                       /* Sent bytes that failed verification */
@@ -186,6 +188,7 @@ int32_t sdk_reader_read(void *user, uint64_t offset, size_t len, uint8_t *out);
 void sdk_reader_free(sdk_reader *reader);
 void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind);
 void sdk_object_info(sdk_object *o, pudn_object_info *out);
+void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link);
 int32_t sdk_object_link(sdk_object *o, pudn_buf *out);
 
 /* peer.c */

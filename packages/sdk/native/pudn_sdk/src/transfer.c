@@ -4,7 +4,7 @@
  *
  * Moves an object toward completion. One runner thread per busy object walks it
  * through hashing, or through resolving, downloading, and verifying; a worker
- * thread per connected peer fetches blocks.
+ * thread per source fetches blocks.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -15,7 +15,11 @@
 #include <unistd.h>
 #include "engine.h"
 
-#define WORKER_WINDOW 4u            /* Requests in flight per peer */
+#define WINDOW_FIRST 4u             /* Requests in flight per peer, and how far that may grow */
+#define WINDOW_MOST 64u
+#define WINDOW_MOST_BYTES (32u * 1024u * 1024u)
+#define WEB_RUN_BYTES (4u * 1024u * 1024u) /* Neighbouring blocks asked for at once */
+#define WEB_CHUNK_BYTES 65536u
 #define WORKER_IDLE_MS 10000u       /* Leave a peer that has nothing for us */
 #define WORKER_MAP_MS 1000u
 #define WORKER_MIN_FRAME_BYTES 16384u
@@ -30,6 +34,57 @@ typedef struct {
   sdk_object *object;
   uint32_t slot;
 } worker_job;
+
+/*
+ * How many requests one peer may have open. A long line needs many to stay
+ * full, so the window doubles while that makes blocks arrive faster.
+ */
+typedef struct {
+  uint32_t size;
+  uint32_t most;
+  uint32_t answers;
+  uint64_t bytes;
+  uint64_t since;
+  uint64_t best;                    /* Bytes per second */
+  int growing;
+} pull_window;
+
+/* What a worker needs to fetch from one source */
+typedef struct {
+  sdk_object *object;
+  const sdk_peer *peer;
+  uint8_t *data;
+  size_t cap;
+  uint8_t *map;
+  uint32_t seed;
+} pull_job;
+
+static void window_open(pull_window *w, size_t block_bytes) {
+  size_t fit = WINDOW_MOST_BYTES / (block_bytes > 0u ? block_bytes : 1u);
+  memset(w, 0, sizeof(*w));
+  w->size = WINDOW_FIRST;
+  w->most = fit > WINDOW_MOST ? WINDOW_MOST : fit > WINDOW_FIRST ? (uint32_t)fit : WINDOW_FIRST;
+  w->since = sdk_now_ms();
+  w->growing = 1;
+}
+
+/* Note one answer; full says whether as many requests were open as allowed */
+static void window_answered(pull_window *w, size_t bytes, int full) {
+  w->bytes += bytes;
+  if (++w->answers < 2u * w->size) {
+    return;
+  }
+  uint64_t now = sdk_now_ms();
+  uint64_t speed = w->bytes * 1000u / (now > w->since ? now - w->since : 1u);
+  if (full && w->growing) {
+    w->growing = speed > w->best + w->best / 10u && w->size < w->most;
+    w->size = !w->growing ? w->size : w->size * 2u < w->most ? w->size * 2u : w->most;
+  }
+  w->best = speed > w->best ? speed : w->best;
+  w->bytes = 0u;
+  w->answers = 0u;
+  w->since = now;
+}
 
 static void nap(sdk_object *o, int ms) {
   struct timespec until;
@@ -156,14 +211,16 @@ static int32_t accept_block(sdk_object *o, uint32_t block, const uint8_t *data, 
 
 /* Keep a window of requests open until the peer has nothing left to give */
 static int32_t pull_blocks(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, uint8_t *data, size_t cap, uint32_t seed) {
-  uint32_t window[WORKER_WINDOW];
+  uint32_t window[WINDOW_MOST];
+  pull_window limit;
   uint32_t open = 0u;
   uint64_t useful_at = sdk_now_ms();
   uint64_t mapped_at = useful_at;
   int32_t rc = PUDN_SDK_OK;
+  window_open(&limit, o->desc->max_block_bytes);
   while (rc == PUDN_SDK_OK && !sdk_object_stopped(o)) {
     pudn_net_set_deadline(pudn_net_wait_ms(cap), is_over, o);
-    while (rc == PUDN_SDK_OK && open < WORKER_WINDOW && pick_block(o, map, &seed, window, open, &window[open])) {
+    while (rc == PUDN_SDK_OK && open < limit.size && pick_block(o, map, &seed, window, open, &window[open])) {
       ++open;
       if (pudn_secure_send_frame(conn, PUDN_WIRE_GETB, (const uint8_t *)o->desc->digests[window[open - 1u]], 64u) != PUDN_PLAYER_OK) {
         rc = PUDN_SDK_ERR_NET;
@@ -196,6 +253,7 @@ static int32_t pull_blocks(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, 
     } else {
       rc = accept_block(o, block, data, got);
       useful_at = sdk_now_ms();
+      window_answered(&limit, got, open == limit.size);
     }
     unpick(o, block);
     memmove(window, window + 1, --open * sizeof(window[0]));
@@ -218,6 +276,140 @@ static void finish_peer(sdk_object *o, uint32_t slot, int32_t rc, uint64_t delay
   pthread_mutex_unlock(&o->lock);
 }
 
+static int32_t describe_wire(sdk_object *o, const sdk_peer *peer, char **json, size_t *len) {
+  pudn_secure_conn conn;
+  int32_t rc = sdk_peer_dial(o, peer, &conn);
+  if (rc == PUDN_SDK_OK) {
+    rc = sdk_peer_descriptor(o, &conn, json, len);
+    close(conn.fd);
+  }
+  return rc;
+}
+
+static int32_t pull_wire(const pull_job *job) {
+  sdk_object *o = job->object;
+  pudn_secure_conn conn;
+  int32_t rc = sdk_peer_dial(o, job->peer, &conn);
+  if (rc != PUDN_SDK_OK) {
+    return rc;
+  }
+  pudn_net_set_pacer(sdk_peer_pace, o->session);
+  pudn_net_set_deadline(pudn_net_wait_ms(o->desc->block_count), is_over, o);
+  rc = sdk_peer_map(o, &conn, job->map, o->desc->block_count);
+  if (rc == PUDN_SDK_OK && job->peer->kind == PEER_DIRECT) {
+    rc = sdk_peer_exchange(o, &conn);
+  }
+  if (rc == PUDN_SDK_OK) {
+    rc = pull_blocks(o, &conn, job->map, job->data, job->cap, job->seed);
+  }
+  pudn_net_set_deadline(0u, NULL, NULL);
+  pudn_net_set_pacer(NULL, NULL);
+  (void)pudn_secure_send_frame(&conn, PUDN_WIRE_BYE, NULL, 0u);
+  close(conn.fd);
+  return rc;
+}
+
+static int32_t is_stopped(void *object) {
+  return sdk_object_stopped((sdk_object *)object);
+}
+
+static int32_t describe_web(sdk_object *o, const sdk_peer *peer, char **json, size_t *len) {
+  pudn_buf text = { NULL, 0u, 0u, 0 };
+  sdk_web *web = NULL;
+  int32_t rc = sdk_web_open(peer->address, o->session->local_only, &web);
+  if (rc == PUDN_SDK_OK) {
+    pudn_net_set_deadline(PUDN_DESC_WAIT_SEC * 1000u, is_stopped, o);
+    rc = sdk_web_descriptor(web, &text);
+    pudn_net_set_deadline(0u, NULL, NULL);
+  }
+  sdk_web_close(web);
+  /* A page that is not the descriptor is common on web servers and no lie, so it only fails */
+  if (rc == PUDN_SDK_OK && pudn_verify_descriptor(text.data, text.len, o->link.root_hex, o->link.meta_hex) != PUDN_PLAYER_OK) {
+    rc = PUDN_SDK_ERR_NOT_FOUND;
+  }
+  if (rc != PUDN_SDK_OK) {
+    pudn_buf_free(&text);
+    return rc;
+  }
+  *json = text.data;
+  *len = text.len;
+  return PUDN_SDK_OK;
+}
+
+/* Claim the free blocks right after first, up to a run's size, and return the end */
+static uint32_t claim_run(sdk_object *o, uint32_t first) {
+  const pudn_descriptor *d = o->desc;
+  uint64_t now = sdk_now_ms();
+  uint32_t end = first + 1u;
+  pthread_mutex_lock(&o->lock);
+  while (end < d->block_count && !o->have[end] && o->want[end] && o->in_flight[end] == 0u && d->offsets[end + 1u] - d->offsets[first] <= WEB_RUN_BYTES) {
+    o->in_flight[end] = 1u;
+    o->asked_at[end++] = now;
+  }
+  pthread_mutex_unlock(&o->lock);
+  return end;
+}
+
+static int32_t read_web_block(sdk_object *o, sdk_web *web, uint32_t block, uint8_t *data) {
+  size_t size = (size_t)(o->desc->offsets[block + 1u] - o->desc->offsets[block]);
+  int32_t rc = PUDN_SDK_OK;
+  pudn_net_set_deadline(pudn_net_wait_ms(size), is_over, o);
+  for (size_t at = 0u; rc == PUDN_SDK_OK && at < size;) {
+    size_t got = 0u;
+    size_t left = size - at;
+    rc = sdk_web_read(web, data + at, left < WEB_CHUNK_BYTES ? left : WEB_CHUNK_BYTES, &got);
+    sdk_peer_pace(o->session, 0, got);
+    at += got;
+  }
+  return rc == PUDN_SDK_OK ? accept_block(o, block, data, size) : rc;
+}
+
+/* A web server answers one request at a time, so ask for neighbouring blocks together */
+static int32_t pull_web(const pull_job *job) {
+  sdk_object *o = job->object;
+  sdk_web *web = NULL;
+  uint32_t seed = job->seed;
+  uint64_t useful_at = sdk_now_ms();
+  int32_t rc = sdk_web_open(job->peer->address, o->session->local_only, &web);
+  memset(job->map, 1, o->desc->block_count);
+  while (rc == PUDN_SDK_OK && !is_over(o) && sdk_now_ms() - useful_at < WORKER_IDLE_MS) {
+    uint32_t block = 0u;
+    if (!pick_block(o, job->map, &seed, NULL, 0u, &block)) {
+      nap(o, STEP_MS);
+      continue;
+    }
+    uint32_t end = claim_run(o, block);
+    rc = sdk_web_seek(web, o->desc, o->desc->offsets[block], o->desc->offsets[end]);
+    for (; block < end; ++block) {
+      rc = rc == PUDN_SDK_OK ? read_web_block(o, web, block, job->data) : rc;
+      unpick(o, block);
+    }
+    useful_at = sdk_now_ms();
+  }
+  pudn_net_set_deadline(0u, NULL, NULL);
+  sdk_web_close(web);
+  return rc;
+}
+
+/* How each kind of source gives the descriptor and the blocks */
+typedef struct {
+  peer_kind kind;
+  int32_t (*describe)(sdk_object *o, const sdk_peer *peer, char **json, size_t *len);
+  int32_t (*pull)(const pull_job *job);
+} source_kind;
+
+static const source_kind SOURCE_KINDS[] = {
+  { PEER_DIRECT, describe_wire, pull_wire }, { PEER_RELAY, describe_wire, pull_wire }, { PEER_WEB, describe_web, pull_web }
+};
+
+static const source_kind *source_of(peer_kind kind) {
+  size_t i = 0u;
+  while (SOURCE_KINDS[i].kind != kind) {
+    ++i;
+  }
+  return &SOURCE_KINDS[i];
+}
+
 static void *worker_main(void *arg) {
   worker_job job = *(worker_job *)arg;
   free(arg);
@@ -229,23 +421,8 @@ static void *worker_main(void *arg) {
   size_t cap = o->desc->max_block_bytes > WORKER_MIN_FRAME_BYTES ? o->desc->max_block_bytes : WORKER_MIN_FRAME_BYTES;
   uint8_t *data = (uint8_t *)malloc(cap);
   uint8_t *map = (uint8_t *)calloc(o->desc->block_count, 1u);
-  pudn_secure_conn conn;
-  int32_t rc = data != NULL && map != NULL ? sdk_peer_dial(o, &peer, &conn) : PUDN_SDK_ERR_OOM;
-  if (rc == PUDN_SDK_OK) {
-    pudn_net_set_pacer(sdk_peer_pace, s);
-    pudn_net_set_deadline(pudn_net_wait_ms(o->desc->block_count), is_over, o);
-    rc = sdk_peer_map(o, &conn, map, o->desc->block_count);
-    if (rc == PUDN_SDK_OK && peer.kind == PEER_DIRECT) {
-      rc = sdk_peer_exchange(o, &conn);
-    }
-    if (rc == PUDN_SDK_OK) {
-      rc = pull_blocks(o, &conn, map, data, cap, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u));
-    }
-    pudn_net_set_deadline(0u, NULL, NULL);
-    pudn_net_set_pacer(NULL, NULL);
-    (void)pudn_secure_send_frame(&conn, PUDN_WIRE_BYE, NULL, 0u);
-    close(conn.fd);
-  }
+  const pull_job pull = { o, &peer, data, cap, map, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u) };
+  int32_t rc = data != NULL && map != NULL ? source_of(peer.kind)->pull(&pull) : PUDN_SDK_ERR_OOM;
   free(data);
   free(map);
   finish_peer(o, job.slot, rc, RETRY_BASE_MS);
@@ -380,14 +557,9 @@ static void resolve_object(sdk_object *o) {
     pthread_mutex_lock(&o->lock);
     sdk_peer peer = o->peers[slot];
     pthread_mutex_unlock(&o->lock);
-    pudn_secure_conn conn;
     char *json = NULL;
     size_t len = 0u;
-    int32_t rc = sdk_peer_dial(o, &peer, &conn);
-    if (rc == PUDN_SDK_OK) {
-      rc = sdk_peer_descriptor(o, &conn, &json, &len);
-      close(conn.fd);
-    }
+    int32_t rc = source_of(peer.kind)->describe(o, &peer, &json, &len);
     finish_peer(o, slot, rc, 0u);
     if (rc != PUDN_SDK_OK) {
       continue;

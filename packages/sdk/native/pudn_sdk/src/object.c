@@ -389,17 +389,53 @@ void sdk_reader_free(sdk_reader *r) {
   r->valid = 0;
 }
 
+typedef struct {
+  peer_kind kind;
+  int (*read)(const sdk_object *o, const char *address, char out[PUDN_URI_SOURCE_BYTES]);
+} address_kind;
+
+static int read_endpoint(const sdk_object *o, const char *address, char out[PUDN_URI_SOURCE_BYTES]) {
+  pudn_endpoint ep;
+  (void)o;
+  if (pudn_endpoint_parse(address, &ep) != PUDN_PLAYER_OK) {
+    return 0;
+  }
+  pudn_endpoint_format(&ep, out);
+  return 1;
+}
+
+static int read_direct(const sdk_object *o, const char *address, char out[PUDN_URI_SOURCE_BYTES]) {
+  pudn_endpoint ep;
+  return read_endpoint(o, address, out) && pudn_endpoint_parse(out, &ep) == PUDN_PLAYER_OK &&
+         (ep.port != o->session->peer_port || !pudn_net_is_local(ep.host));
+}
+
+static int read_web(const sdk_object *o, const char *address, char out[PUDN_URI_SOURCE_BYTES]) {
+  (void)o;
+  if (!pudn_web_address_is_valid(address)) {
+    return 0;
+  }
+  memcpy(out, address, strlen(address) + 1u);
+  return 1;
+}
+
+static const address_kind ADDRESS_KINDS[] = { { PEER_DIRECT, read_direct }, { PEER_RELAY, read_endpoint }, { PEER_WEB, read_web } };
+
+static int read_address(const sdk_object *o, const char *address, peer_kind kind, char out[PUDN_URI_SOURCE_BYTES]) {
+  for (size_t i = 0u; i < sizeof(ADDRESS_KINDS) / sizeof(ADDRESS_KINDS[0]); ++i) {
+    if (ADDRESS_KINDS[i].kind == kind) {
+      return ADDRESS_KINDS[i].read(o, address, out);
+    }
+  }
+  return 0;
+}
+
 /* Remember a peer unless it is this session or already known */
 void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
-  pudn_endpoint ep;
-  char text[PUDN_NET_ENDPOINT_BYTES];
-  if (pudn_endpoint_parse(address, &ep) != PUDN_PLAYER_OK) {
+  char text[PUDN_URI_SOURCE_BYTES] = "";
+  if (!read_address(o, address, kind, text)) {
     return;
   }
-  if (kind == PEER_DIRECT && ep.port == o->session->peer_port && pudn_net_is_local(ep.host)) {
-    return;
-  }
-  pudn_endpoint_format(&ep, text);
   pthread_mutex_lock(&o->lock);
   uint32_t i = 0u;
   while (i < o->peer_count && (o->peers[i].kind != kind || strcmp(o->peers[i].address, text) != 0)) {
@@ -421,6 +457,19 @@ void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
     pthread_cond_broadcast(&o->changed);
   }
   pthread_mutex_unlock(&o->lock);
+}
+
+/* Remember every place a link names */
+void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link) {
+  for (uint32_t i = 0u; i < link->peer_count; ++i) {
+    sdk_object_add_peer(o, link->peers[i], PEER_DIRECT);
+  }
+  for (uint32_t i = 0u; i < link->relay_count; ++i) {
+    sdk_object_add_peer(o, link->relays[i], PEER_RELAY);
+  }
+  for (uint32_t i = 0u; i < link->source_count; ++i) {
+    sdk_object_add_peer(o, link->sources[i], PEER_WEB);
+  }
 }
 
 void sdk_object_info(sdk_object *o, pudn_object_info *out) {
@@ -459,7 +508,7 @@ static void add_link_peer(pudn_parsed_uri *link, const char *address) {
   }
 }
 
-/* The link to hand out: this session's own address and relay, nobody else's */
+/* The link to hand out: this session's own address and relay, nobody else's, and every web address */
 int32_t sdk_object_link(sdk_object *o, pudn_buf *out) {
   const pudn_session *s = o->session;
   pudn_parsed_uri link;

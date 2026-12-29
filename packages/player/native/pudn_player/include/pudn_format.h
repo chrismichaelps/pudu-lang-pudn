@@ -104,6 +104,8 @@ uint32_t pudn_auto_block_size(uint64_t total_bytes);
 
 /* Share links */
 int32_t pudn_link_format(const pudn_parsed_uri *link, pudn_buf *out);
+int32_t pudn_web_text_is_valid(const char *text);
+int32_t pudn_web_address_is_valid(const char *text);
 int32_t pudn_verify_descriptor(const char *json, size_t json_len, const char *root_hex, const char *meta_hex);
 int32_t pudn_percent_decode(const char *src, size_t len, char *dst, size_t cap);
 void pudn_percent_encode(pudn_buf *buf, const char *text, int32_t keep_slash);

@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 2
+#define PUDN_SDK_ABI_VERSION 3
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 512u
@@ -122,6 +122,12 @@ void pudn_session_set_limits(pudn_session *session, uint64_t download, uint64_t 
 /* Download only these file indexes; count 0 selects everything */
 int32_t pudn_session_select(pudn_session *session, const char *id, const uint32_t *files, uint32_t count);
 int32_t pudn_session_add_peer(pudn_session *session, const char *id, const char *endpoint);
+/*
+ * Name a web address that keeps the same files, here and in the share link. One
+ * that ends in a slash is the folder of the object's paths, any other its only
+ * file; the descriptor lies beside it with .pudn added to the name.
+ */
+int32_t pudn_session_add_source(pudn_session *session, const char *id, const char *address);
 
 int32_t pudn_session_list(pudn_session *session, pudn_object_info *out, uint32_t cap, uint32_t *count);
 int32_t pudn_session_info(pudn_session *session, const char *id, pudn_object_info *out);
@@ -152,7 +158,8 @@ typedef enum {
 } pudn_reach;
 
 /*
- * Relay: lets two peers behind NAT meet; it only sees encrypted frames. Unless
+ * Relay: lets two peers behind NAT meet, and pages through a WebSocket on the
+ * same port; it only sees encrypted frames. Unless
  * quiet it is also an entry point of the directory, on the same port over UDP.
  * directory lists other entry points, as in pudn_session_options.
  */

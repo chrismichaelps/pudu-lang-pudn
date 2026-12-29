@@ -109,12 +109,37 @@ static int32_t read_relay(pudn_parsed_uri *out, const char *value) {
   return PUDN_PLAYER_OK;
 }
 
+/* Plain visible ASCII that needs no quoting anywhere, starting with a web scheme */
+int32_t pudn_web_text_is_valid(const char *text) {
+  size_t scheme = strncmp(text, "https://", 8u) == 0 ? 8u : strncmp(text, "http://", 7u) == 0 ? 7u : 0u;
+  for (const unsigned char *p = (const unsigned char *)text; *p != '\0'; ++p) {
+    if (*p <= ' ' || *p >= 0x7Fu || strchr("\"<>\\^`{|}", *p) != NULL) {
+      return 0;
+    }
+  }
+  size_t authority = scheme > 0u ? strcspn(text + scheme, "/?#") : 0u;
+  return authority > 0u && memchr(text + scheme, '@', authority) == NULL;
+}
+
+/* Where a link may say that a web server keeps the files */
+int32_t pudn_web_address_is_valid(const char *text) {
+  return strlen(text) < PUDN_URI_SOURCE_BYTES && strchr(text, '#') == NULL && pudn_web_text_is_valid(text);
+}
+
+static int32_t read_source(pudn_parsed_uri *out, const char *value) {
+  if (out->source_count < PUDN_URI_MAX_SOURCES && pudn_web_address_is_valid(value)) {
+    memcpy(out->sources[out->source_count++], value, strlen(value) + 1u);
+  }
+  return PUDN_PLAYER_OK;
+}
+
 static const link_param LINK_PARAMS[] = {
   { "root", read_root },
   { "meta", read_meta },
   { "name", read_name },
   { "peer", read_peer },
-  { "relay", read_relay }
+  { "relay", read_relay },
+  { "web", read_source }
 };
 
 /*
@@ -126,7 +151,7 @@ static const link_param LINK_PARAMS[] = {
  *
  * DESCRIPTION
  *      Requires a root digest that agrees with the object ID, and accepts an
- *      optional meta digest, a display name, and bounded peer and relay
+ *      optional meta digest, a display name, and bounded peer, relay, and web
  *      hints. Malformed hints and unknown parameters are ignored.
  *
  * RETURN VALUE
@@ -205,6 +230,10 @@ int32_t pudn_link_format(const pudn_parsed_uri *link, pudn_buf *out) {
   }
   for (uint32_t i = 0u; i < link->relay_count; ++i) {
     pudn_buf_printf(out, "&relay=%s", link->relays[i]);
+  }
+  for (uint32_t i = 0u; i < link->source_count; ++i) {
+    pudn_buf_text(out, "&web=");
+    pudn_percent_encode(out, link->sources[i], 0);
   }
   return out->failed ? PUDN_PLAYER_ERR_OOM : PUDN_PLAYER_OK;
 }

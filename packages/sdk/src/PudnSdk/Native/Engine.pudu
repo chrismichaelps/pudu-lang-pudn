@@ -15,7 +15,7 @@ import PudnSdk.Problem {SdkError}
 
 /** Version of the engine interface these declarations were written for. */
 @since("0.1.0")
-export const ENGINE_ABI: Int = 2
+export const ENGINE_ABI: Int = 3
 
 /** Most bytes one read may ask for. */
 @since("0.1.0")
@@ -61,6 +61,7 @@ export foreign "pudn_sdk" {
   fn resumeObject symbol "pudn_session_resume" (session: SessionHandle, id: Str) -> Int32
   fn removeObject symbol "pudn_session_remove" (session: SessionHandle, id: Str, deleteData: Int32) -> Int32
   fn addPeer symbol "pudn_session_add_peer" (session: SessionHandle, id: Str, address: Str) -> Int32
+  fn addSource symbol "pudn_session_add_source" (session: SessionHandle, id: Str, address: Str) -> Int32
   fn selectFiles symbol "pudn_session_select" (session: SessionHandle, id: Str, files: &Array[UInt32], count: UInt32 elements of files) -> Int32
   fn setLimits symbol "pudn_session_set_limits" (session: SessionHandle, download: UInt64, upload: UInt64) -> ()
   fn readObject symbol "pudn_session_read" (session: SessionHandle, id: Str, offset: UInt64, length: UInt64 bytes of target, target: &mut Array[UInt8]) -> Int32

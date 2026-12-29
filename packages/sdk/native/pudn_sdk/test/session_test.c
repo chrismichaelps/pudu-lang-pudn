@@ -6,6 +6,7 @@
  * would notice: right bytes, right places, and nothing leaked or lost.
  */
 #include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
@@ -18,6 +19,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "engine.h"
+#include "web.h"
 
 #define WAIT_MS 60000u
 #define BIG_BYTES 6000000u
@@ -989,6 +991,404 @@ static pudn_session *start_flat(const char *name) {
 }
 
 /* The forms that take only scalars, text, and handles */
+/* How a test web server behaves, chosen by name in the address */
+typedef struct {
+  const char *name;
+  const char *before;               /* Sent ahead of the real answer */
+  int ranges, chunked, close, lie, cut;
+  int honest;                       /* A download from it alone must finish */
+} web_manner;
+
+static const web_manner MANNERS[] = {
+  { "plain", "", 1, 0, 0, 0, 0, 1 },
+  { "closing", "", 1, 0, 1, 0, 0, 1 },
+  { "chunked", "", 1, 1, 0, 0, 0, 1 },
+  { "interim", "HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n", 1, 0, 0, 0, 0, 1 },
+  { "lying", "", 1, 0, 0, 1, 0, 0 },
+  { "cutting", "", 1, 0, 1, 0, 1, 0 },
+  { "endless", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n", 1, 0, 0, 0, 0, 0 },
+  { "whole", "", 0, 0, 0, 0, 0, 0 }
+};
+
+typedef struct {
+  int fd;
+  uint16_t port;
+  pthread_t thread;
+  _Atomic int asked;
+} web_server;
+
+static void web_send_file(int fd, const web_manner *m, const char *path, int ranged, unsigned long long from, unsigned long long to) {
+  char head[4096], size[32];
+  char *full = sdk_join(g_root, path); /* Not at(): only the main thread counts checks */
+  FILE *fp = full != NULL ? fopen(full, "rb") : NULL;
+  free(full);
+  if (fp == NULL) {
+    static const char GONE[] = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+    (void)pudn_net_send_all(fd, GONE, sizeof(GONE) - 1u);
+    return;
+  }
+  (void)fseek(fp, 0, SEEK_END);
+  unsigned long long total = (unsigned long long)ftell(fp);
+  ranged = ranged && m->ranges;
+  from = ranged ? from : 0u;
+  to = ranged && to < total ? to : total;
+  (void)fseek(fp, (long)from, SEEK_SET);
+  unsigned long long left = to - from;
+  snprintf(size, sizeof(size), "Content-Length: %llu", left);
+  int len = snprintf(head, sizeof(head), "%sHTTP/1.1 %s\r\nPolicy: %03000d\r\n%s\r\n%s\r\n", m->before, ranged ? "206 Partial Content" : "200 OK", 0,
+                     m->chunked ? "Transfer-Encoding: chunked" : size, m->close ? "Connection: close\r\n" : "");
+  int32_t rc = pudn_net_send_all(fd, head, (size_t)len);
+  char data[8192];
+  size_t n = 0u;
+  while (rc == PUDN_PLAYER_OK && left > 0u && (n = fread(data, 1u, left < sizeof(data) ? (size_t)left : sizeof(data), fp)) > 0u) {
+    if (m->lie && left > 4096u) {
+      memset(data, 0, n);
+    }
+    if (m->cut && to - from - left > 20000u) {
+      break;
+    }
+    len = snprintf(size, sizeof(size), "%zx\r\n", n);
+    rc = m->chunked ? pudn_net_send_all(fd, size, (size_t)len) : rc;
+    rc = rc == PUDN_PLAYER_OK ? pudn_net_send_all(fd, data, n) : rc;
+    rc = rc == PUDN_PLAYER_OK && m->chunked ? pudn_net_send_all(fd, "\r\n", 2u) : rc;
+    left -= n;
+  }
+  if (rc == PUDN_PLAYER_OK && m->chunked) {
+    (void)pudn_net_send_all(fd, "0\r\nTrailer: x\r\n\r\n", 17u);
+  }
+  fclose(fp);
+}
+
+static void *web_serve(void *arg) {
+  int fd = *(int *)arg;
+  free(arg);
+  for (;;) {
+    char head[4096], path[1024], name[32];
+    size_t len = 0u;
+    while (len < 4u || memcmp(head + len - 4u, "\r\n\r\n", 4u) != 0) {
+      if (len + 1u >= sizeof(head) || recv(fd, head + len, 1u, 0) != 1) {
+        close(fd);
+        return NULL;
+      }
+      ++len;
+    }
+    head[len] = '\0';
+    unsigned long long from = 0u, to = 0u;
+    const char *range = strstr(head, "Range: bytes=");
+    int ranged = range != NULL && sscanf(range, "Range: bytes=%llu-%llu", &from, &to) == 2;
+    const web_manner *m = NULL;
+    int moved = sscanf(head, "GET /moved/%1023s", path) == 1;
+    if (moved) {
+      len = (size_t)snprintf(head, sizeof(head), "HTTP/1.1 302 Found\r\nLocation: /plain/%s\r\nContent-Length: 0\r\n\r\n", path);
+      (void)pudn_net_send_all(fd, head, len);
+    } else if (sscanf(head, "GET /%31[a-z]/%1023s", name, path) == 2) {
+      for (size_t i = 0u; i < sizeof(MANNERS) / sizeof(MANNERS[0]); ++i) {
+        m = strcmp(MANNERS[i].name, name) == 0 ? &MANNERS[i] : m;
+      }
+    }
+    if (m != NULL) {
+      web_send_file(fd, m, path, ranged, from, to + 1u);
+    }
+    if (!moved && (m == NULL || m->close)) {
+      close(fd);
+      return NULL;
+    }
+  }
+}
+
+static void *web_main(void *arg) {
+  web_server *w = (web_server *)arg;
+  for (;;) {
+    int fd = accept(w->fd, NULL, NULL);
+    if (fd < 0) {
+      return NULL;
+    }
+    atomic_fetch_add(&w->asked, 1);
+    pudn_net_no_sigpipe(fd);
+    pthread_t thread;
+    int *own = (int *)malloc(sizeof(int));
+    if (own == NULL) {
+      close(fd);
+      continue;
+    }
+    *own = fd;
+    if (pthread_create(&thread, NULL, web_serve, own) == 0) {
+      pthread_detach(thread);
+    } else {
+      free(own);
+      close(fd);
+    }
+  }
+}
+
+static void web_start(web_server *w) {
+  w->fd = pudn_peer_listen(0u, &w->port);
+  atomic_init(&w->asked, 0);
+  CHECK(w->fd >= 0 && pthread_create(&w->thread, NULL, web_main, w) == 0);
+}
+
+static void web_stop(web_server *w) {
+  (void)shutdown(w->fd, SHUT_RDWR);
+  close(w->fd);
+  pthread_join(w->thread, NULL);
+}
+
+static void test_web_source(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[128], name[64];
+  web_server w;
+  web_start(&w);
+  pudn_session *a = start("wa", 0u, NULL);
+  char *link = share(a, "folder", seed_id);
+  char *json = NULL;
+  CHECK(pudn_session_descriptor(a, seed_id, &json) == PUDN_SDK_OK);
+  char *path = at("folder.pudn");
+  FILE *fp = fopen(path, "wb");
+  CHECK(fp != NULL && fputs(json, fp) >= 0 && fclose(fp) == 0);
+  free(path);
+  free(json);
+  char *peer = strstr(link, "&peer=");
+  CHECK(peer != NULL);
+  char *honest = sdk_strdup(peer + strlen("&peer="));
+  honest[strcspn(honest, "&")] = '\0';
+  *peer = '\0';
+  for (size_t i = 0u; i <= sizeof(MANNERS) / sizeof(MANNERS[0]); ++i) {
+    const web_manner *m = i < sizeof(MANNERS) / sizeof(MANNERS[0]) ? &MANNERS[i] : NULL;
+    snprintf(name, sizeof(name), "w%zu", i);
+    snprintf(address, sizeof(address), "http://127.0.0.1:%u/%s/folder/", (unsigned)w.port, m != NULL ? m->name : "moved");
+    pudn_session *b = start(name, 0u, NULL);
+    int before = atomic_load(&w.asked);
+    CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+    CHECK(pudn_session_add_source(b, id, address) == PUDN_SDK_OK);
+    if (m != NULL && !m->honest) {
+      for (int wait = 0; wait < 200 && atomic_load(&w.asked) == before; ++wait) {
+        usleep(20000);
+      }
+      CHECK(atomic_load(&w.asked) > before);
+      CHECK(info_of(b, id).state != PUDN_STATE_SEEDING);
+      CHECK(pudn_session_add_peer(b, id, honest) == PUDN_SDK_OK);
+    }
+    (void)wait_state(b, id, PUDN_STATE_SEEDING);
+    expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
+    expect_same(b, id, "folder/small.mp4", "small.mp4");
+    pudn_session_close(b);
+  }
+  /* A stranger's link must not reach servers on this machine */
+  sdk_web *web = NULL;
+  pudn_buf text = { NULL, 0u, 0u, 0 };
+  CHECK(sdk_web_open(address, 0, &web) == PUDN_SDK_OK && sdk_web_descriptor(web, &text) == PUDN_SDK_ERR_NET && text.len == 0u);
+  sdk_web_close(web);
+  static const char *const BAD[] = { "", "ftp://x/", "http://", "http://u@x/", "http://x/a b", "http://x/#f" };
+  for (size_t i = 0u; i < sizeof(BAD) / sizeof(BAD[0]); ++i) {
+    CHECK(pudn_session_add_source(a, seed_id, BAD[i]) == PUDN_SDK_ERR_ARG);
+  }
+  free(honest);
+  free(link);
+  pudn_session_close(a);
+  web_stop(&w);
+}
+
+/* A page's side of the relay, by hand */
+static int page_open(uint16_t port, const char *headers, char *reply, size_t cap) {
+  char head[512];
+  size_t len = 0u;
+  int fd = pudn_net_connect(PUDN_PLAYER_LOOPBACK_HOST, port, 2000);
+  CHECK(fd >= 0);
+  struct timeval wait = { 5, 0 };
+  (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, sizeof(wait));
+  pudn_net_no_sigpipe(fd);
+  int size = snprintf(head, sizeof(head), "GET / HTTP/1.1\r\nHost: x\r\n%s\r\n", headers);
+  CHECK(pudn_net_send_all(fd, head, (size_t)size) == PUDN_PLAYER_OK);
+  while (len + 1u < cap && (len < 4u || memcmp(reply + len - 4u, "\r\n\r\n", 4u) != 0) && recv(fd, reply + len, 1u, 0) == 1) {
+    ++len;
+  }
+  reply[len] = '\0';
+  return fd;
+}
+
+#define PAGE_HEADERS "upgrade: WebSocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+
+static void page_send(int fd, uint8_t first, const uint8_t *data, uint8_t len) {
+  uint8_t frame[131] = { first, (uint8_t)(0x80u | len), 1u, 2u, 3u, 4u };
+  for (uint8_t i = 0u; i < len; ++i) {
+    frame[6u + i] = (uint8_t)(data[i] ^ (1u + (i & 3u)));
+  }
+  (void)pudn_net_send_all(fd, frame, 6u + (size_t)len);
+}
+
+static int is_closed(int fd) {
+  uint8_t byte;
+  ssize_t n = 1;
+  while (n > 0) {
+    n = recv(fd, &byte, 1u, 0);
+  }
+  return n == 0 || errno == ECONNRESET;
+}
+
+static void test_page_relay(void) {
+  char reply[1024];
+  uint8_t got[256];
+  pudn_relay *relay = NULL;
+  CHECK(pudn_relay_open(0u, PUDN_REACH_THIS_MACHINE, NULL, &relay) == PUDN_SDK_OK);
+  uint16_t port = pudn_relay_port(relay);
+  /* The key and answer printed in RFC 6455 */
+  int fd = page_open(port, PAGE_HEADERS, reply, sizeof(reply));
+  CHECK(strncmp(reply, "HTTP/1.1 101 ", 13u) == 0 && strstr(reply, "Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n") != NULL);
+  page_send(fd, 0x89u, (const uint8_t *)"abc", 3u);
+  CHECK(pudn_net_recv_all(fd, got, 5u) == PUDN_PLAYER_OK && memcmp(got, "\x8A\x03" "abc", 5u) == 0);
+  /* One request, a byte to a frame, with a ping between: nobody has the object */
+  uint8_t join[37] = { 'P', 'R', 'L', '2', 'G' };
+  for (size_t i = 0u; i < sizeof(join); ++i) {
+    page_send(fd, i == 0u ? 0x02u : i + 1u < sizeof(join) ? 0x00u : 0x80u, join + i, 1u);
+    page_send(fd, 0x89u, NULL, 0u);
+  }
+  int refused = 0;
+  while (!refused && pudn_net_recv_all(fd, got, 2u) == PUDN_PLAYER_OK) {
+    size_t len = got[1];
+    int binary = got[0] == 0x82u;
+    CHECK(len < sizeof(got) && (len == 0u || pudn_net_recv_all(fd, got, len) == PUDN_PLAYER_OK));
+    refused = binary && len == 1u && got[0] == 'N';
+  }
+  CHECK(refused);
+  CHECK(is_closed(fd));
+  close(fd);
+  /* Not a WebSocket, or a broken one */
+  static const char *const BAD_HEADERS[] = {
+    "", "Upgrade: websocket\r\n", "Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: short\r\n",
+    "Upgrade: websocket\r\nSec-WebSocket-Version: 12\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+  };
+  for (size_t i = 0u; i < sizeof(BAD_HEADERS) / sizeof(BAD_HEADERS[0]); ++i) {
+    fd = page_open(port, BAD_HEADERS[i], reply, sizeof(reply));
+    CHECK(strncmp(reply, "HTTP/1.1 426 ", 13u) == 0 && is_closed(fd));
+    close(fd);
+  }
+  static const uint8_t BAD_FRAMES[][14] = {
+    { 0x82, 0x01, 'x' },                                        /* Not masked */
+    { 0x81, 0x80 }, { 0xC2, 0x80 }, { 0x83, 0x80 },             /* Text, an extension, an unknown kind */
+    { 0x09, 0x80 }, { 0x89, 0xFE, 0x00, 0x7E },                 /* A ping in pieces, and one too long */
+    { 0x82, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF }, { 0x88, 0x80 }
+  };
+  for (size_t i = 0u; i < sizeof(BAD_FRAMES) / sizeof(BAD_FRAMES[0]); ++i) {
+    fd = page_open(port, PAGE_HEADERS, reply, sizeof(reply));
+    CHECK(pudn_net_send_all(fd, BAD_FRAMES[i], sizeof(BAD_FRAMES[i])) == PUDN_PLAYER_OK && is_closed(fd));
+    close(fd);
+  }
+  unsigned seed = 99u;
+  for (int round = 0; round < 200; ++round) {
+    fd = page_open(port, PAGE_HEADERS, reply, sizeof(reply));
+    for (size_t i = 0u; i < sizeof(got); ++i) {
+      seed = seed * 1664525u + 1013904223u;
+      got[i] = (uint8_t)(seed >> 24);
+    }
+    got[0] = round % 2 == 0 ? 0x82u : got[0];
+    got[1] |= 0x80u;
+    (void)pudn_net_send_all(fd, got, sizeof(got));
+    close(fd);
+  }
+  /* It still answers, and closing it ends a page that says nothing */
+  fd = page_open(port, PAGE_HEADERS, reply, sizeof(reply));
+  CHECK(strncmp(reply, "HTTP/1.1 101 ", 13u) == 0);
+  pudn_relay_close(relay);
+  CHECK(is_closed(fd));
+  close(fd);
+}
+
+#define FAR_DELAY_MS 60u
+#define FAR_BYTES 65536u
+#define FAR_REQUEST_BYTES 90u       /* One request for a block, as it goes over the wire */
+
+/* A long line: what the downloader sends arrives late, and what waits in it is counted */
+typedef struct {
+  int fd;
+  uint16_t to;
+  _Atomic size_t most;
+} far_line;
+
+static void far_carry(far_line *f, int near, int far) {
+  static uint8_t held[FAR_BYTES], data[FAR_BYTES];
+  static struct { uint64_t due; size_t len; } parts[FAR_BYTES / 32u];
+  size_t bytes = 0u, count = 0u;
+  int open = 1;
+  while (open) {
+    struct pollfd fds[2] = { { near, POLLIN, 0 }, { far, POLLIN, 0 } };
+    (void)poll(fds, 2u, 2);
+    if (fds[0].revents != 0 && bytes < sizeof(held) && count < sizeof(parts) / sizeof(parts[0])) {
+      ssize_t n = recv(near, held + bytes, sizeof(held) - bytes, 0);
+      open = n > 0;
+      if (n > 0) {
+        parts[count].due = sdk_now_ms() + FAR_DELAY_MS;
+        parts[count++].len = (size_t)n;
+        bytes += (size_t)n;
+        if (bytes > atomic_load(&f->most)) {
+          atomic_store(&f->most, bytes);
+        }
+      }
+    }
+    if (open && fds[1].revents != 0) {
+      ssize_t n = recv(far, data, sizeof(data), 0);
+      open = n > 0 && pudn_net_send_all(near, data, (size_t)n) == PUDN_PLAYER_OK;
+    }
+    if (open && count > 0u && parts[0].due <= sdk_now_ms()) {
+      size_t len = parts[0].len;
+      open = pudn_net_send_all(far, held, len) == PUDN_PLAYER_OK;
+      bytes -= len;
+      memmove(held, held + len, bytes);
+      memmove(parts, parts + 1, --count * sizeof(parts[0]));
+    }
+  }
+}
+
+static void *far_main(void *arg) {
+  far_line *f = (far_line *)arg;
+  for (;;) {
+    int near = accept(f->fd, NULL, NULL);
+    if (near < 0) {
+      return NULL;
+    }
+    int far = pudn_net_connect(PUDN_PLAYER_LOOPBACK_HOST, f->to, 2000);
+    if (far >= 0) {
+      far_carry(f, near, far);
+      close(far);
+    }
+    close(near);
+  }
+}
+
+static void test_window(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
+  uint16_t port = 0u;
+  pthread_t thread;
+  pudn_endpoint seeder;
+  far_line f;
+  pudn_session *a = start("fa", 0u, NULL);
+  char *link = share(a, "folder", seed_id);
+  char *peer = strstr(link, "&peer=");
+  CHECK(peer != NULL);
+  *peer = '\0';
+  peer += strlen("&peer=");
+  peer[strcspn(peer, "&")] = '\0';
+  CHECK(pudn_endpoint_parse(peer, &seeder) == PUDN_PLAYER_OK);
+  f.to = seeder.port;
+  f.fd = pudn_peer_listen(0u, &port);
+  atomic_init(&f.most, 0u);
+  CHECK(f.fd >= 0 && pthread_create(&thread, NULL, far_main, &f) == 0);
+  pudn_session *b = start("fb", 0u, NULL);
+  snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK && pudn_session_add_peer(b, id, address) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
+  size_t most = atomic_load(&f.most) / FAR_REQUEST_BYTES;
+  if (most < 8u || most > 64u) {
+    fprintf(stderr, "at most %zu requests were on the way\n", most);
+  }
+  CHECK(most >= 8u && most <= 64u);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  (void)shutdown(f.fd, SHUT_RDWR);
+  close(f.fd);
+  pthread_join(thread, NULL);
+}
+
 static void test_flat_calls(void) {
   pudn_session *a = start_flat("flat-a");
   pudn_session *b = start_flat("flat-b");
@@ -1036,6 +1436,9 @@ int main(int argc, char **argv) {
     { "file selection and partial seeding", test_selection_and_swarm },
     { "gateway access and early seek", test_gateway },
     { "relay-only download", test_relay },
+    { "web servers, good and bad", test_web_source },
+    { "a page at a relay, good and bad", test_page_relay },
+    { "a long line gets a wider window", test_window },
     { "finding peers from a bare link", test_directory },
     { "forty directory nodes, then half", test_directory_crowd },
     { "forged and broken directory packets", test_directory_hostile },

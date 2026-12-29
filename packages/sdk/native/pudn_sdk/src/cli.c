@@ -43,6 +43,7 @@ typedef struct {
   const char *down;
   const char *up;
   const char *files;
+  const char *web;
   int json;
   int sign;
   int paused;
@@ -67,6 +68,7 @@ static const cli_flag FLAGS[] = {
   { "--block-size", offsetof(cli_args, block_size), 1 }, { "--port", offsetof(cli_args, port), 1 },
   { "--gateway-port", offsetof(cli_args, gateway_port), 1 }, { "--down", offsetof(cli_args, down), 1 },
   { "--up", offsetof(cli_args, up), 1 }, { "--files", offsetof(cli_args, files), 1 },
+  { "--web", offsetof(cli_args, web), 1 },
   { "--json", offsetof(cli_args, json), 0 }, { "--sign", offsetof(cli_args, sign), 0 },
   { "--paused", offsetof(cli_args, paused), 0 }, { "--detach", offsetof(cli_args, detach), 0 },
   { "--delete", offsetof(cli_args, delete_data), 0 }, { "--print", offsetof(cli_args, print_only), 0 },
@@ -392,10 +394,26 @@ static int add_source(const cli_args *a, int sharing, char **id) {
   return rc == 0 && *id == NULL ? 1 : rc;
 }
 
+/* Name a web address that keeps the same files, so the link carries it */
+static int post_source(const char *id, const char *address) {
+  char path[80];
+  char *text = NULL;
+  pudn_buf body = { NULL, 0u, 0u, 0 };
+  snprintf(path, sizeof(path), "/objects/%s/sources", id);
+  pudn_buf_text(&body, "{\"web\":");
+  pudn_buf_json(&body, address);
+  pudn_buf_text(&body, "}");
+  int rc = body.failed ? 1 : request("POST", path, body.data, &text);
+  pudn_buf_free(&body);
+  free(text);
+  return rc;
+}
+
 static int cmd_share(const cli_args *a) {
   char *id = NULL;
   char *text = NULL;
   int rc = add_source(a, 1, &id);
+  rc = rc == 0 && a->web != NULL ? post_source(id, a->web) : rc;
   rc = rc == 0 ? follow(id, UNTIL_COMPLETE, &text) : rc;
   rc = rc == 0 ? print_member(a, text, "link") : rc;
   free(text);
@@ -698,7 +716,7 @@ typedef struct {
 } cli_command;
 
 static const cli_command COMMANDS[] = {
-  { "share", 1, cmd_share, "share <file-or-folder> [--name N] [--sign]", "Share it and print its link" },
+  { "share", 1, cmd_share, "share <file-or-folder> [--name N] [--sign] [--web URL]", "Share it and print its link" },
   { "get", 1, cmd_get, "get <link|file.pudn> [--to DIR] [--files 0,2] [--detach]", "Download, then keep seeding" },
   { "play", 1, cmd_play, "play <link|file.pudn|id> [--print]", "Watch while it downloads" },
   { "list", 0, cmd_list, "list [--json]", "Show every object" },

@@ -12,6 +12,9 @@
  * Control: '+' id or '-' id or 'P' zeros upstream; 'D' id ticket downstream
  * Replies: 'O' joined or registered, 'N' nobody has it
  *
+ * A page cannot open such a connection, so one that begins with a web request
+ * becomes a WebSocket that carries the same bytes.
+ *
  * A relay is also a directory node, and lists itself for every meeting id that
  * is registered here, so a link needs to name no relay at all.
  */
@@ -25,6 +28,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include "engine.h"
+#include "websocket.h"
 
 #define RELAY_MAGIC "PRL2"
 #define RELAY_JOIN_BYTES 37u
@@ -38,6 +42,8 @@
 #define RELAY_SPLICE_BYTES 65536u
 #define RELAY_OFFER_MS (10u * 60u * 1000u)
 #define RELAY_LOOK_MS 1000u
+#define RELAY_WEB_START "GET "
+#define RELAY_WEB_BUFFER (256 * 1024)
 
 typedef struct {
   int used;
@@ -79,6 +85,12 @@ typedef struct {
   pudn_relay *relay;
   uint32_t slot;
 } relay_job;
+
+/* The relay's own end of a page's connection */
+typedef struct {
+  pudn_relay *relay;
+  int fd;
+} relay_inner;
 
 static int32_t hash_label(const char *label, const char *value, uint8_t out[32]) {
   char text[96];
@@ -172,7 +184,8 @@ static int control_has(const relay_control *c, const uint8_t id[32]) {
   return -1;
 }
 
-static void serve_control(pudn_relay *r, int fd) {
+static void serve_control(pudn_relay *r, int fd, const uint8_t unused[32]) {
+  (void)unused;
   uint8_t record[33];
   relay_control *c = (relay_control *)calloc(1u, sizeof(*c));
   if (c == NULL) {
@@ -286,21 +299,97 @@ static void serve_answer(pudn_relay *r, int fd, const uint8_t secret[16]) {
   pthread_mutex_unlock(&r->lock);
 }
 
+typedef struct {
+  char role;
+  void (*serve)(pudn_relay *r, int fd, const uint8_t id[32]);
+} relay_role;
+
+static const relay_role ROLES[] = { { 'C', serve_control }, { 'G', serve_get }, { 'A', serve_answer } };
+
+static void serve(pudn_relay *r, int fd) {
+  uint8_t hello[RELAY_JOIN_BYTES];
+  pudn_net_no_sigpipe(fd);
+  set_wait(fd, RELAY_JOIN_SEC);
+  if (pudn_net_recv_all(fd, hello, sizeof(hello)) != PUDN_PLAYER_OK || memcmp(hello, RELAY_MAGIC, 4u) != 0) {
+    return;
+  }
+  for (size_t i = 0u; i < sizeof(ROLES) / sizeof(ROLES[0]); ++i) {
+    if (hello[4] == (uint8_t)ROLES[i].role) {
+      ROLES[i].serve(r, fd, hello + 5);
+    }
+  }
+}
+
+static void one_less(pudn_relay *r) {
+  pthread_mutex_lock(&r->lock);
+  r->live--;
+  pthread_cond_broadcast(&r->changed);
+  pthread_mutex_unlock(&r->lock);
+}
+
+static void *relay_inner_main(void *arg) {
+  relay_inner inner = *(relay_inner *)arg;
+  free(arg);
+  serve(inner.relay, inner.fd);
+  close(inner.fd);
+  one_less(inner.relay);
+  return NULL;
+}
+
+/* Serve one end of a socket pair while this thread carries the page's messages to the other */
+static void serve_web(pudn_relay *r, int fd) {
+  int pair[2];
+  pthread_t thread;
+  relay_inner *inner = (relay_inner *)malloc(sizeof(*inner));
+  if (inner == NULL || socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+    free(inner);
+    return;
+  }
+  inner->relay = r;
+  inner->fd = pair[1];
+  /* Room for a full window of requests while blocks fill the other direction */
+  for (size_t i = 0u; i < 2u; ++i) {
+    int room = RELAY_WEB_BUFFER;
+    (void)setsockopt(pair[i], SOL_SOCKET, SO_SNDBUF, &room, sizeof(room));
+    (void)setsockopt(pair[i], SOL_SOCKET, SO_RCVBUF, &room, sizeof(room));
+  }
+  pthread_mutex_lock(&r->lock);
+  r->live++;
+  pthread_mutex_unlock(&r->lock);
+  if (pthread_create(&thread, NULL, relay_inner_main, inner) == 0) {
+    pthread_detach(thread);
+    pudn_net_no_sigpipe(pair[0]);
+    set_wait(fd, RELAY_PAIR_IDLE_MS / 1000);
+    set_wait(pair[0], RELAY_PAIR_IDLE_MS / 1000);
+    sdk_websocket_carry(fd, pair[0]);
+  } else {
+    free(inner);
+    close(pair[1]);
+    one_less(r);
+  }
+  close(pair[0]);
+}
+
+static int starts_like_web(int fd) {
+  char start[sizeof(RELAY_WEB_START) - 1u];
+  return recv(fd, start, sizeof(start), MSG_PEEK | MSG_WAITALL) == (ssize_t)sizeof(start) && memcmp(start, RELAY_WEB_START, sizeof(start)) == 0;
+}
+
 static void *relay_conn_main(void *arg) {
   relay_job job = *(relay_job *)arg;
   free(arg);
   pudn_relay *r = job.relay;
   int fd = r->fds[job.slot];
-  uint8_t hello[RELAY_JOIN_BYTES];
   pudn_net_no_sigpipe(fd);
   set_wait(fd, RELAY_JOIN_SEC);
-  if (pudn_net_recv_all(fd, hello, sizeof(hello)) == PUDN_PLAYER_OK && memcmp(hello, RELAY_MAGIC, 4u) == 0) {
-    if (hello[4] == 'C') {
-      serve_control(r, fd);
-    } else if (hello[4] == 'G') {
-      serve_get(r, fd, hello + 5);
-    } else if (hello[4] == 'A') {
-      serve_answer(r, fd, hello + 5);
+  if (!starts_like_web(fd)) {
+    serve(r, fd);
+  } else {
+    pudn_net_set_deadline(RELAY_JOIN_SEC * 1000u, NULL, NULL);
+    int32_t rc = sdk_websocket_accept(fd);
+    pudn_net_set_deadline(0u, NULL, NULL);
+    if (rc == PUDN_SDK_OK) {
+      serve_web(r, fd);
     }
   }
   pthread_mutex_lock(&r->lock);

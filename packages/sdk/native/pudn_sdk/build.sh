@@ -21,8 +21,10 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   # A program can then carry the library and load it from any folder
   NAME_FLAG="-Wl,-install_name,@rpath/libpudn_sdk.dylib"
   FEATURES=(-D_DARWIN_C_SOURCE)
+  LIBRARIES=(-lm)
 else
   FEATURES=(-D_GNU_SOURCE)
+  LIBRARIES=(-lm -ldl)
 fi
 if [[ -n "${SANITIZE:-}" ]]; then
   FLAGS+=("-fsanitize=${SANITIZE}" -g -O1 -fno-omit-frame-pointer)
@@ -31,7 +33,7 @@ fi
 ENGINE=()
 for name in "${SOURCES[@]}"; do ENGINE+=("${PLAYER_DIR}/src/${name}.c"); done
 while IFS= read -r file; do ENGINE+=("${file}"); done < <(find "${ACCEL_DIR}/src" -name '*.c' | sort)
-for name in storage router directory object relay peer finder transfer persist gateway session flat; do ENGINE+=("${SDK_DIR}/src/${name}.c"); done
+for name in storage router tls web directory object websocket relay peer finder transfer persist gateway session flat; do ENGINE+=("${SDK_DIR}/src/${name}.c"); done
 INCLUDES=(-I"${SDK_DIR}/include" -I"${SDK_DIR}/src" -I"${PLAYER_DIR}/include" -I"${ACCEL_DIR}/include")
 
 mkdir -p "${OUT_DIR}/obj"
@@ -44,11 +46,11 @@ for file in "${ENGINE[@]}"; do
   "${CC_BIN}" "${FLAGS[@]}" ${extra[@]+"${extra[@]}"} "${INCLUDES[@]}" -c "${file}" -o "${object}"
   OBJECTS+=("${object}")
 done
-"${CC_BIN}" "${FLAGS[@]}" -shared "${NAME_FLAG}" "${OBJECTS[@]}" -lm -o "${OUT_DIR}/libpudn_sdk.${EXT}"
+"${CC_BIN}" "${FLAGS[@]}" -shared "${NAME_FLAG}" "${OBJECTS[@]}" "${LIBRARIES[@]}" -o "${OUT_DIR}/libpudn_sdk.${EXT}"
 rm -f "${OUT_DIR}/libpudn_sdk.a"
 ar rcs "${OUT_DIR}/libpudn_sdk.a" "${OBJECTS[@]}"
 if [[ -f "${SDK_DIR}/src/cli.c" ]]; then
-  "${CC_BIN}" "${FLAGS[@]}" "${FEATURES[@]}" "${INCLUDES[@]}" "${SDK_DIR}/src/cli.c" "${OUT_DIR}/libpudn_sdk.a" -lm -o "${OUT_DIR}/pudn"
+  "${CC_BIN}" "${FLAGS[@]}" "${FEATURES[@]}" "${INCLUDES[@]}" "${SDK_DIR}/src/cli.c" "${OUT_DIR}/libpudn_sdk.a" "${LIBRARIES[@]}" -o "${OUT_DIR}/pudn"
 fi
 rm -rf "${OUT_DIR}/obj"
 echo "Built ${OUT_DIR}/libpudn_sdk.${EXT}, libpudn_sdk.a, and pudn"

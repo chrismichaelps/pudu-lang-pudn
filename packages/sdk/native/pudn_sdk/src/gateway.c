@@ -296,13 +296,17 @@ static int32_t post_resume(http_call *c) {
   return reply_code(c, pudn_session_resume(c->session, c->object->id));
 }
 
-static int32_t post_peers(http_call *c) {
+/* Hand one address from the body to the session */
+static int32_t post_address(http_call *c, const char *member, int32_t (*add)(pudn_session *s, const char *id, const char *address)) {
   pudn_json_doc *doc = pudn_json_parse(c->req->body, c->req->body_len);
-  const char *peer = doc != NULL ? pudn_json_str(doc, pudn_json_root(doc), "peer") : NULL;
-  int32_t rc = peer != NULL ? pudn_session_add_peer(c->session, c->object->id, peer) : PUDN_SDK_ERR_ARG;
+  const char *address = doc != NULL ? pudn_json_str(doc, pudn_json_root(doc), member) : NULL;
+  int32_t rc = address != NULL ? add(c->session, c->object->id, address) : PUDN_SDK_ERR_ARG;
   pudn_json_free(doc);
   return reply_code(c, rc);
 }
+
+static int32_t post_peers(http_call *c) { return post_address(c, "peer", pudn_session_add_peer); }
+static int32_t post_sources(http_call *c) { return post_address(c, "web", pudn_session_add_source); }
 
 /* {"files":[0,2]} downloads only those; an empty list means everything */
 static int32_t post_select(http_call *c) {
@@ -368,7 +372,7 @@ static const route SESSION_ROUTES[] = {
 static const route OBJECT_ROUTES[] = {
   { "GET", "", get_object }, { "DELETE", "", delete_object }, { "GET", "/files", get_files },
   { "GET", "/descriptor", get_descriptor }, { "POST", "/pause", post_pause }, { "POST", "/resume", post_resume },
-  { "POST", "/peers", post_peers }, { "POST", "/select", post_select }
+  { "POST", "/peers", post_peers }, { "POST", "/sources", post_sources }, { "POST", "/select", post_select }
 };
 
 static int32_t dispatch(http_call *c, const route *routes, size_t count, const char *path) {

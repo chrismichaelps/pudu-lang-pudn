@@ -87,6 +87,9 @@ fn controlling(seeder: &Session.Session, viewer: &Session.Session, source: Str, 
   let limit = Session.setLimits(viewer, -1, 0)
   let absentFile = Session.select(viewer, added.id, &[7])
   let finished = Session.awaitDone(viewer, added.id, WAIT_MILLIS)?
+  Session.addSource(seeder, shared.id, "https://files.example/show/")?
+  let named = Session.get(seeder, shared.id)?.link
+  let notWeb = Session.addSource(seeder, shared.id, "ftp://files.example/show/")
   Session.remove(viewer, added.id, true)?
 
   Ok([
@@ -95,6 +98,8 @@ fn controlling(seeder: &Session.Session, viewer: &Session.Session, source: Str, 
       ("pause is reported", paused == Model.Paused),
       ("a negative limit is refused", failedAs(&limit, Problem.InvalidInput)),
       ("an unknown file is refused", failedAs(&absentFile, Problem.InvalidInput)),
+      ("a web address travels in the link", named.contains("&web=https%3A%2F%2Ffiles.example%2Fshow%2F")),
+      ("an address that is not on the web is refused", failedAs(&notWeb, Problem.InvalidInput)),
       ("removal deletes the download and spares the original", !Io.exists(finished.path) && Io.exists(source)),
       ("a removed object is not found", failedAs(&Session.get(viewer, added.id), Problem.NotFound))
     ])

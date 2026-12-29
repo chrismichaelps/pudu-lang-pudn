@@ -336,12 +336,7 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
     sdk_object_free(o);
   }
   sdk_finder_meet(s, &link);
-  for (uint32_t i = 0u; i < link.peer_count; ++i) {
-    sdk_object_add_peer(kept, link.peers[i], PEER_DIRECT);
-  }
-  for (uint32_t i = 0u; i < link.relay_count; ++i) {
-    sdk_object_add_peer(kept, link.relays[i], PEER_RELAY);
-  }
+  sdk_object_add_hints(kept, &link);
   if (fresh && s->relay[0] != '\0') {
     sdk_object_add_peer(kept, s->relay, PEER_RELAY);
   }
@@ -549,6 +544,36 @@ int32_t pudn_session_add_peer(pudn_session *s, const char *id, const char *endpo
   if (rc == PUDN_SDK_OK) {
     sdk_object_add_peer(o, endpoint, PEER_DIRECT);
     sdk_directory_contact(s->directory, endpoint, 0);
+  }
+  sdk_object_release(o);
+  return rc;
+}
+
+static int32_t keep_source(sdk_object *o, const char *address) {
+  int32_t rc = PUDN_SDK_OK;
+  pthread_mutex_lock(&o->lock);
+  uint32_t i = 0u;
+  while (i < o->link.source_count && strcmp(o->link.sources[i], address) != 0) {
+    ++i;
+  }
+  if (i == PUDN_URI_MAX_SOURCES) {
+    rc = PUDN_SDK_ERR_LIMIT;
+  } else if (i == o->link.source_count) {
+    memcpy(o->link.sources[o->link.source_count++], address, strlen(address) + 1u);
+  }
+  pthread_mutex_unlock(&o->lock);
+  return rc;
+}
+
+int32_t pudn_session_add_source(pudn_session *s, const char *id, const char *address) {
+  sdk_object *o = sdk_object_find(s, id);
+  if (o == NULL) {
+    return PUDN_SDK_ERR_NOT_FOUND;
+  }
+  int32_t rc = address != NULL && pudn_web_address_is_valid(address) ? keep_source(o, address) : PUDN_SDK_ERR_ARG;
+  if (rc == PUDN_SDK_OK) {
+    sdk_object_add_peer(o, address, PEER_WEB);
+    rc = sdk_persist_save(s);
   }
   sdk_object_release(o);
   return rc;

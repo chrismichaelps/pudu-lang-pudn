@@ -273,6 +273,8 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
 #define PUDN_DESC_WAIT_SEC 120 /* Longest one peer may take to send a descriptor */
 #define PUDN_URI_MAX_PEERS 8u
 #define PUDN_URI_MAX_RELAYS 4u
+#define PUDN_URI_MAX_SOURCES 4u
+#define PUDN_URI_SOURCE_BYTES 256u
 
 typedef struct {
   int fd;
@@ -294,6 +296,8 @@ typedef struct {
   uint32_t peer_count;
   char relays[PUDN_URI_MAX_RELAYS][96]; /* Meeting points for peers behind NAT */
   uint32_t relay_count;
+  char sources[PUDN_URI_MAX_SOURCES][PUDN_URI_SOURCE_BYTES]; /* Web addresses that keep the files */
+  uint32_t source_count;
 } pudn_parsed_uri;
 
 /* Thread-safe SHA-256 and Merkle helpers synchronized with the AEAD staging lock */

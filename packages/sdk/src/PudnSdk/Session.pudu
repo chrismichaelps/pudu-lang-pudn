@@ -235,6 +235,13 @@ export fn addPeer(session: &Session, id: Str, address: Str) -> Result[(), SdkErr
   Engine.settle(unsafe(foreign) { Engine.addPeer(session.handle, id, address) })
 }
 
+/** Names a web address that keeps the same files, here and in the share link; one that ends in a slash is the folder of the object's paths, any other its only file. */
+@since("0.1.0")
+export fn addSource(session: &Session, id: Str, address: Str) -> Result[(), SdkError] {
+  acceptable(&[id, address])?
+  Engine.settle(unsafe(foreign) { Engine.addSource(session.handle, id, address) })
+}
+
 /** Forgets one object; `deleteData` also deletes a finished download, never a shared original. */
 @since("0.1.0")
 export fn remove(session: &Session, id: Str, deleteData: Bool) -> Result[(), SdkError] {
