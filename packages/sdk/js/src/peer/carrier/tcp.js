@@ -11,6 +11,7 @@ class TcpCarrier {
 
   constructor(socket) {
     this.#socket = socket;
+    this.remoteHost = socket.remoteAddress;
     socket.on('error', () => socket.destroy());
   }
 

@@ -4,6 +4,7 @@
 import { PudnError } from '../../content/problem.js';
 import { fromUtf8, utf8 } from '../../format/encoding/text.js';
 import { MAX_DESCRIPTOR_BYTES } from '../../format/limits.js';
+import { endpoint } from '../../format/link/endpoint.js';
 import { concat } from '../crypto/bytes.js';
 import { openChannel } from '../wire/channel.js';
 import { CAPABILITY, MESSAGE } from '../wire/kinds.js';
@@ -16,15 +17,18 @@ export class PeerSource {
   #link;
   #questions = [];
   #failure = null;
+  #trusts;
 
-  constructor(channel, link) {
+  constructor(channel, link, trusts) {
     this.#channel = channel;
     this.#link = link;
+    this.#trusts = trusts;
     void this.#listen();
   }
 
-  static async open(carrier, link, aead) {
-    return new PeerSource(await openChannel(carrier, link.merkleRoot, aead), link);
+  /** `trusts` says for a host whether this peer may send us there. Behind a relay nobody knows where a peer is, so none is. */
+  static async open(carrier, link, aead, trusts = null) {
+    return new PeerSource(await openChannel(carrier, link.merkleRoot, aead), link, trusts);
   }
 
   async #listen() {
@@ -93,11 +97,11 @@ export class PeerSource {
     return (index) => (bits[index >> 3] >> (index & 7) & 1) === 1;
   }
 
-  /** Addresses of other peers this one knows. */
+  /** Addresses of other peers this one knows and may send us to. */
   async others() {
-    if (!this.#channel.has(CAPABILITY.PEX)) return [];
+    if (!this.#trusts || !this.#channel.has(CAPABILITY.PEX)) return [];
     const list = fromUtf8(await this.#once(MESSAGE.PEX, this.#objectKey()));
-    return list === '' ? [] : list.split(',');
+    return list.split(',').map(endpoint).filter((at) => at && this.#trusts(at.slice(0, at.lastIndexOf(':')).replace(/^\[|\]$/g, '')));
   }
 
   /** One block, not checked yet; empty when the peer does not have it. */

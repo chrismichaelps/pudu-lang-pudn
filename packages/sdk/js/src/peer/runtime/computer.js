@@ -7,6 +7,7 @@ import { dialWebSocket } from '../carrier/websocket.js';
 import { concat } from '../crypto/bytes.js';
 import { TAG_BYTES } from '../crypto/aead.js';
 import { fetchPublic } from './fetch.js';
+import { mayDial } from './scope.js';
 
 const CIPHER = 'chacha20-poly1305';
 const LENGTHS = { authTagLength: TAG_BYTES };
@@ -37,6 +38,7 @@ const nativeAead = {
 export const computerRuntime = Object.freeze({
   aead: nativeAead,
   canDial: true,
+  mayDial,
   dialPeer: dialTcp,
   dialRelay: (address, signal) => (/^wss?:\/\//.test(address) ? dialWebSocket(address, signal) : dialTcp(address, signal)),
   fetch: fetchPublic

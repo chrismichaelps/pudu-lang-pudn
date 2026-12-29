@@ -7,8 +7,10 @@ import { PeerSource } from './peer.js';
 import { WebSource } from './web.js';
 
 const SOURCES = {
-  peer: async ({ address, link, runtime, signal }) =>
-    PeerSource.open(await runtime.dialPeer(address, signal), link, runtime.aead),
+  peer: async ({ address, link, runtime, signal }) => {
+    const carrier = await runtime.dialPeer(address, signal);
+    return PeerSource.open(carrier, link, runtime.aead, (host) => runtime.mayDial(carrier.remoteHost, host));
+  },
   relay: async ({ address, link, runtime, signal }) =>
     PeerSource.open(await meet((s) => runtime.dialRelay(address, s), link.merkleRoot, signal), link, runtime.aead),
   web: async ({ address, runtime, nearby }) =>

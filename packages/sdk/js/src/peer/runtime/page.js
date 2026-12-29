@@ -18,6 +18,7 @@ function relayUrl(address) {
 export const pageRuntime = Object.freeze({
   aead: portableAead,
   canDial: false,
+  mayDial: () => false,
   dialPeer() { throw new PudnError('a page cannot open a direct connection'); },
   dialRelay: (address, signal) => dialWebSocket(relayUrl(address), signal),
   /* The browser itself keeps pages away from private networks */

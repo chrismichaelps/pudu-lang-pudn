@@ -4,7 +4,6 @@
 import { Emitter } from '../../content/emitter.js';
 import { PudnError } from '../../content/problem.js';
 import { sha256Hex } from '../../format/encoding/digest.js';
-import { endpoint } from '../../format/link/endpoint.js';
 import { parseDescriptor } from '../../format/descriptor/parse.js';
 import { createSource, sourcesOf } from '../source/index.js';
 import { Schedule } from './schedule.js';
@@ -95,9 +94,7 @@ export class Swarm extends Emitter {
       this.#closing.signal.addEventListener('abort', () => source.close(), { once: true });
       if (this.#closing.signal.aborted) return;
       await this.#describe(source);
-      if (this.#runtime.canDial) {
-        for (const other of await source.others()) if (endpoint(other)) this.#learn('peer', other);
-      }
+      for (const other of await source.others()) this.#learn('peer', other);
       this.emit('connect', { kind, address });
       await this.#pull(source);
     } finally {
