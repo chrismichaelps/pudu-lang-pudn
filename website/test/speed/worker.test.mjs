@@ -87,3 +87,28 @@ test("a new edition is told of, and replaces the pages of the old one", async ()
   await page.run("document.querySelector('.object span a').click()");
   await until("document.title.startsWith('Links')", "the new page opens");
 });
+
+test("the program tells developer tools of each block, also of those before they asked", async () => {
+  const told = async (path, count) => {
+    await page.run(`(() => {
+      const { port1, port2 } = new MessageChannel();
+      window.told ??= [];
+      port1.onmessage = ({ data }) => told.push(...data);
+      navigator.serviceWorker.controller.postMessage({ watch: true, soon: [] }, [port2]);
+    })()`);
+    const own = `told.filter((entry) => entry.path === "${path}")`;
+    await until(`${own}.length >= ${count}`, `${path} is told of`);
+    return page.run(`${own}.map(({ object, at, ...entry }) => ({ ...entry, after: at - performance.timeOrigin, count: object?.blocks.length }))`);
+  };
+  await open("/learn/links");
+  await until(kept("/pages/learn/links.pack"), "the page is kept");
+  await open("/learn/c");
+  await open("/learn/links");
+  const [first, ...blocks] = await told("/learn/links", 3);
+  assert.equal(first.count, blocks.length, "a description comes first, and then every block once");
+  assert.ok(blocks.every(({ kept }) => kept));
+  assert.ok([first, ...blocks].every(({ after }) => after >= 0), "the times are those of the page");
+  await page.run('void fetch("/public/film.mp4", { headers: { Range: "bytes=65536-196607" } }).then((answer) => answer.arrayBuffer())');
+  const film = await told("/public/film.mp4", 3);
+  assert.deepEqual(film.map(({ part, index, kept }) => part ?? [index, kept]), [true, [1, false], [2, false]]);
+});

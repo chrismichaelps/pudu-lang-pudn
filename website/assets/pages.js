@@ -72,6 +72,35 @@ async function described(source) {
 
 const heldBlocks = new Map();
 
+/* What became of the blocks of each open page, for developer tools that ask with `watch`. It is kept
+ * in memory and for a while, since a page is put together before anything in it can ask. */
+const TOLD_PAGES = 12;
+const TOLD_MOST = 4000;
+const journals = new Map();
+
+function journalOf(id) {
+  if (!journals.has(id)) hold(journals, TOLD_PAGES, id, { roots: new Set(), waiting: [], port: undefined });
+  return journals.get(id);
+}
+
+function noted(journal, entry) {
+  const dated = { ...entry, at: performance.timeOrigin + performance.now() };
+  if (journal.port) return journal.port.postMessage([dated]);
+  /* The newest blocks stay, and every description, without which no block can be placed. */
+  if (journal.waiting.push(dated) > TOLD_MOST) journal.waiting = journal.waiting.filter(({ object }, at) => object || at >= TOLD_MOST / 4);
+}
+
+/* Tells of each block of an object, by its place and whether it was on this device. In `part` only some blocks are asked for. */
+function telling(id, path, { blocks, totalSize, merkleRoot, publisherKey }, part = false) {
+  if (!id) return () => {};
+  const journal = journalOf(id);
+  if (!journal.roots.has(path + merkleRoot)) {
+    journal.roots.add(path + merkleRoot);
+    noted(journal, { path, object: { blocks, totalSize, merkleRoot, publisherKey }, part });
+  }
+  return (index, kept) => noted(journalOf(id), { path, index, kept });
+}
+
 /* A published block, and whether it was kept: a new one when it is missing or damaged. */
 async function shared(store, digest) {
   const held = heldBlocks.get(digest);
@@ -166,12 +195,18 @@ function reading(body) {
 /* What the footer of a page tells about it, until the page has asked. */
 const opened = new Map();
 
-/* A page from its pack: the frame from the kept blocks, and the rest as the pack arrives. */
-async function assembled(event, store, path, pack) {
+/* A page from its pack: the frame from the kept blocks, and the rest as the pack arrives, or from
+ * this device when the pack `isHere`. */
+async function assembled(event, store, path, pack, isHere = false) {
   const source = reading(pack.body);
-  const { blocks, blockSize } = await described(await source.line());
+  const object = await described(await source.line());
+  const { blocks, blockSize } = object;
+  const tell = telling(event.resultingClientId, path, object);
   const carried = new Set(JSON.parse(await source.line()));
-  const frame = new Map(blocks.filter(({ index }) => !carried.has(index)).map(({ index, digestHex }) => [index, shared(store, digestHex)]));
+  const frame = new Map(blocks.filter(({ index }) => !carried.has(index)).map(({ index, digestHex }) => [index, shared(store, digestHex).then((held) => {
+    tell(index, held.kept);
+    return held;
+  })]));
   for (const waiting of frame.values()) waiting.catch(() => {});
   const kept = blocks.map(() => false);
   let whole;
@@ -180,14 +215,20 @@ async function assembled(event, store, path, pack) {
     const { length, digestHex } = blocks[at];
     try {
       if (whole) throw new Error("the pack is given up");
-      if (carried.has(at)) return await checked(await source.bytes(length), digestHex);
+      if (carried.has(at)) {
+        const own = await checked(await source.bytes(length), digestHex);
+        tell(at, isHere);
+        return own;
+      }
       const held = await frame.get(at);
       kept[at] = held.kept;
       return held.bytes;
     } catch {
       /* The page itself is another copy of every block. */
       whole ??= fetch(here(path), { cache: "reload" }).then(bytesOf);
-      return checked((await whole).slice(at * blockSize, at * blockSize + length), digestHex);
+      const copy = await checked((await whole).slice(at * blockSize, at * blockSize + length), digestHex);
+      tell(at, false);
+      return copy;
     }
   };
   const { answer, end } = await streamed(blocks.length, blockAt, pack.headers, TYPES.html);
@@ -198,12 +239,13 @@ async function assembled(event, store, path, pack) {
 const packOf = (path) => `/pages${path.endsWith("/") ? `${path}index` : path}.pack`;
 
 /* A kept page, all at once: every block of it is on this device. */
-async function reopened(event, store, pack) {
+async function reopened(event, store, path, pack) {
   const bytes = await bytesOf(pack);
   const first = bytes.indexOf(10);
   const second = bytes.indexOf(10, first + 1);
   const read = (from, to) => new TextDecoder().decode(bytes.subarray(from, to));
-  const { blocks } = await described(read(0, first));
+  const object = await described(read(0, first));
+  const { blocks } = object;
   const carried = new Set(JSON.parse(read(first + 1, second)));
   let at = second + 1;
   const parts = await Promise.all(blocks.map(({ index, length, digestHex }) => {
@@ -212,6 +254,8 @@ async function reopened(event, store, pack) {
     return checked(bytes.subarray(at - length, at), digestHex).then((own) => ({ bytes: own, kept: true }));
   }));
   const kept = parts.map((part) => part.kept);
+  const tell = telling(event.resultingClientId, path, object);
+  kept.forEach((isKept, index) => tell(index, isKept));
   hold(opened, 20, event.resultingClientId, Promise.resolve({ kept }));
   const headers = new Headers([...pack.headers].filter(([name]) => !DESCRIBING.test(name)));
   headers.set("Content-Type", TYPES.html);
@@ -226,7 +270,7 @@ async function page(event, path) {
   const anew = /^(no-cache|reload)$/.test(event.request?.cache);
   if (kept && !anew) {
     try {
-      return await reopened(event, store, kept);
+      return await reopened(event, store, path, kept);
     } catch {
       /* The copy is damaged, and the fetched one replaces it. */
     }
@@ -238,7 +282,7 @@ async function page(event, path) {
     /* Without a connection a page read before opens as it was. */
     const again = await edition.match(address);
     if (!again) throw problem;
-    return (await assembled(event, store, path, again)).answer;
+    return (await assembled(event, store, path, again, true)).answer;
   }
   if (!pack.ok) throw new Error(`${address} is not published`);
   const copy = pack.clone();
@@ -247,8 +291,9 @@ async function page(event, path) {
   return answer;
 }
 
-/* Keeps a page someone may open next, with the blocks it shares. It is checked when it opens. */
-async function foreseen(path) {
+/* Keeps a page someone may open next, with the blocks it shares. It is checked when it opens. The
+ * open page `id` is told of it. */
+async function foreseen(path, id) {
   const [store, edition] = await Promise.all([caches.open(STORE), caches.open(EDITION)]);
   const address = packOf(path);
   if (await edition.match(address)) return;
@@ -256,8 +301,11 @@ async function foreseen(path) {
   if (!pack.ok) return;
   const copy = pack.clone();
   const [description, places] = (await pack.text()).split("\n", 2);
+  const object = await described(description);
+  const tell = telling(id, path, object);
   const carried = new Set(JSON.parse(places));
-  await Promise.all((await described(description)).blocks.filter(({ index }) => !carried.has(index)).map(({ digestHex }) => shared(store, digestHex)));
+  for (const index of carried) tell(index, false);
+  await Promise.all(object.blocks.filter(({ index }) => !carried.has(index)).map(async ({ index, digestHex }) => tell(index, (await shared(store, digestHex)).kept)));
   await edition.put(address, copy);
 }
 
@@ -305,7 +353,11 @@ const heldFiles = new Map();
 async function file(event, url) {
   const range = event.request?.headers.get("range");
   const held = range ? undefined : heldFiles.get(url.href);
-  if (held) return new Response(held.bytes, { headers: held.headers });
+  if (held) {
+    const tell = telling(event.clientId, url.pathname, held.object);
+    for (const { index } of held.object.blocks) tell(index, true);
+    return new Response(held.bytes, { headers: held.headers });
+  }
   const store = await caches.open(STORE);
   const { found, known } = await descriptorOf(store, url);
   if (!found.ok) throw new Error(`${url.pathname} is not published as an object`);
@@ -317,17 +369,21 @@ async function file(event, url) {
   if (first > last) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${totalSize}` } });
   const from = Math.floor(first / blockSize);
   const until = Math.floor(last / blockSize) + 1;
+  const tell = telling(event.clientId, url.pathname, object, Boolean(range));
   const watcher = range ? await self.clients.get(event.clientId) : undefined;
   let whole;
   const blockOf = async ({ index, offset, length, digestHex }) => {
     try {
       const { bytes, kept } = await shared(store, digestHex);
       watcher?.postMessage({ film: url.pathname, count: blocks.length, index, kept });
+      tell(index, kept);
       return bytes;
     } catch {
       /* The file itself is another copy of every block. */
       whole ??= fetch(url, { cache: "reload" }).then(bytesOf);
-      return checked((await whole).slice(offset, offset + length), digestHex);
+      const copy = await checked((await whole).slice(offset, offset + length), digestHex);
+      tell(index, false);
+      return copy;
     }
   };
   const asked = new Map();
@@ -342,7 +398,7 @@ async function file(event, url) {
     const bytes = await bytesOf(new Response(new Blob(await Promise.all(blocks.map(blockOf)))));
     const own = new Headers([...headers].filter(([name]) => !DESCRIBING.test(name)));
     own.set("Content-Type", type);
-    if (url.pathname.startsWith("/assets/") || url.search !== "") hold(heldFiles, HELD_FILES, url.href, { bytes, headers: own });
+    if (url.pathname.startsWith("/assets/") || url.search !== "") hold(heldFiles, HELD_FILES, url.href, { bytes, headers: own, object });
     event.waitUntil(trim(store));
     return new Response(bytes, { headers: own });
   }
@@ -431,12 +487,17 @@ async function takenIn(event, { id, url }) {
 self.addEventListener("message", (event) => {
   if (event.origin !== self.location.origin) return;
   const { data, source, ports: [port] } = event;
+  if (data?.watch && port) {
+    const journal = journalOf(source.id);
+    journal.port = port;
+    port.postMessage(journal.waiting.splice(0));
+  }
   if (Array.isArray(data?.soon)) {
-    event.waitUntil(Promise.all(data.soon.slice(0, 16).map((path) => foreseen(String(path)).catch(() => {}))));
+    event.waitUntil(Promise.all(data.soon.slice(0, 16).map((path) => foreseen(String(path), source.id).catch(() => {}))));
     return;
   }
-  const telling = Promise.resolve(opened.get(source.id) ?? takenIn(event, source)).catch(() => null);
-  event.waitUntil(telling.then((told) => {
+  const answer = Promise.resolve(opened.get(source.id) ?? takenIn(event, source)).catch(() => null);
+  event.waitUntil(answer.then((told) => {
     port?.postMessage(told || null);
     opened.delete(source.id);
   }));
