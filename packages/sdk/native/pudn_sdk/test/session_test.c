@@ -1377,10 +1377,10 @@ static void test_window(void) {
   (void)wait_state(b, id, PUDN_STATE_SEEDING);
   expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
   size_t most = atomic_load(&f.most) / FAR_REQUEST_BYTES;
-  if (most < 8u || most > 64u) {
+  if (most <= 4u || most > 256u) {
     fprintf(stderr, "at most %zu requests were on the way\n", most);
   }
-  CHECK(most >= 8u && most <= 64u);
+  CHECK(most > 4u && most <= 256u);
   free(link);
   pudn_session_close(b);
   pudn_session_close(a);

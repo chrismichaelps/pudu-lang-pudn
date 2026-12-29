@@ -88,6 +88,8 @@ typedef struct sdk_object {
 
   sdk_peer peers[SDK_MAX_PEERS];
   uint32_t peer_count;
+  pudn_secure_conn *ready;          /* Greeted while resolving, for the first worker to go on with */
+  sdk_peer ready_peer;
   uint32_t workers;
   uint32_t cursor;                  /* First block a reader is waiting for */
   uint64_t cursor_at;               /* When it last asked, 0 for never */
@@ -193,9 +195,10 @@ int32_t sdk_object_link(sdk_object *o, pudn_buf *out);
 
 /* peer.c */
 int32_t sdk_peer_dial(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn);
-int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, size_t *len);
+int32_t sdk_peer_descriptor(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn, char **json, size_t *len);
 int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t cap);
-int32_t sdk_peer_exchange(sdk_object *o, pudn_secure_conn *conn);
+int32_t sdk_peer_greet(sdk_object *o, pudn_secure_conn *conn, peer_kind kind);
+int32_t sdk_peer_hear(sdk_object *o, pudn_secure_conn *conn, peer_kind kind, uint8_t *map, size_t cap);
 void sdk_peer_serve(pudn_session *s, int fd, int relayed);
 void *sdk_peer_listen_main(void *arg);
 void *sdk_peer_discover_main(void *arg);

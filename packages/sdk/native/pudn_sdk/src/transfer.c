@@ -16,7 +16,8 @@
 #include "engine.h"
 
 #define WINDOW_FIRST 4u             /* Requests in flight per peer, and how far that may grow */
-#define WINDOW_MOST 64u
+#define WINDOW_FIRST_BYTES (256u * 1024u)
+#define WINDOW_MOST 256u
 #define WINDOW_MOST_BYTES (32u * 1024u * 1024u)
 #define WEB_RUN_BYTES (4u * 1024u * 1024u) /* Neighbouring blocks asked for at once */
 #define WEB_CHUNK_BYTES 65536u
@@ -29,6 +30,7 @@
 #define RETRY_MAX_SHIFT 6u
 #define VERIFY_ROUNDS 3
 #define STEP_MS 100
+#define GREETING_BYTES 65536u       /* Answers to a greeting, for how long to wait */
 
 typedef struct {
   sdk_object *object;
@@ -36,17 +38,23 @@ typedef struct {
 } worker_job;
 
 /*
- * How many requests one peer may have open. A long line needs many to stay
- * full, so the window doubles while that makes blocks arrive faster.
+ * How many requests one peer may have open. A line stays full while it holds
+ * twice what it carries in the time one answer takes, and a longer queue only
+ * delays what a reader asks for next, so the window follows both measures.
  */
 typedef struct {
+  uint32_t open;
   uint32_t size;
+  uint32_t least;
   uint32_t most;
   uint32_t answers;
+  size_t block_bytes;
   uint64_t bytes;
   uint64_t since;
-  uint64_t best;                    /* Bytes per second */
-  int growing;
+  uint64_t best;                    /* Bytes per second, slowly forgotten */
+  uint64_t delay;                   /* Shortest wait for an answer, in milliseconds */
+  uint32_t blocks[WINDOW_MOST];     /* Oldest first, the order they are answered in */
+  uint64_t asked_at[WINDOW_MOST];
 } pull_window;
 
 /* What a worker needs to fetch from one source */
@@ -59,31 +67,48 @@ typedef struct {
   uint32_t seed;
 } pull_job;
 
-static void window_open(pull_window *w, size_t block_bytes) {
-  size_t fit = WINDOW_MOST_BYTES / (block_bytes > 0u ? block_bytes : 1u);
-  memset(w, 0, sizeof(*w));
-  w->size = WINDOW_FIRST;
-  w->most = fit > WINDOW_MOST ? WINDOW_MOST : fit > WINDOW_FIRST ? (uint32_t)fit : WINDOW_FIRST;
-  w->since = sdk_now_ms();
-  w->growing = 1;
+static uint32_t window_clamp(uint64_t size, uint32_t least, uint32_t most) {
+  return size < least ? least : size > most ? most : (uint32_t)size;
 }
 
-/* Note one answer; full says whether as many requests were open as allowed */
-static void window_answered(pull_window *w, size_t bytes, int full) {
-  w->bytes += bytes;
-  if (++w->answers < 2u * w->size) {
-    return;
-  }
+static void window_open(pull_window *w, size_t block_bytes) {
+  memset(w, 0, sizeof(*w));
+  w->block_bytes = block_bytes > 0u ? block_bytes : 1u;
+  w->most = window_clamp(WINDOW_MOST_BYTES / w->block_bytes, WINDOW_FIRST, WINDOW_MOST);
+  w->least = window_clamp(WINDOW_FIRST_BYTES / w->block_bytes, WINDOW_FIRST, w->most);
+  w->size = w->least;
+  w->since = sdk_now_ms();
+  w->delay = UINT64_MAX;
+}
+
+static void window_ask(pull_window *w, uint32_t block) {
+  w->blocks[w->open] = block;
+  w->asked_at[w->open++] = sdk_now_ms();
+}
+
+/* Take the oldest request out, now that it is answered */
+static uint32_t window_answered(pull_window *w, size_t bytes) {
+  uint32_t block = w->blocks[0];
   uint64_t now = sdk_now_ms();
-  uint64_t speed = w->bytes * 1000u / (now > w->since ? now - w->since : 1u);
-  if (full && w->growing) {
-    w->growing = speed > w->best + w->best / 10u && w->size < w->most;
-    w->size = !w->growing ? w->size : w->size * 2u < w->most ? w->size * 2u : w->most;
+  uint64_t waited = now > w->asked_at[0] ? now - w->asked_at[0] : 1u;
+  w->open--;
+  memmove(w->blocks, w->blocks + 1, w->open * sizeof(w->blocks[0]));
+  memmove(w->asked_at, w->asked_at + 1, w->open * sizeof(w->asked_at[0]));
+  if (bytes == 0u) {
+    return block;
   }
-  w->best = speed > w->best ? speed : w->best;
-  w->bytes = 0u;
-  w->answers = 0u;
-  w->since = now;
+  w->delay = waited < w->delay ? waited : w->delay;
+  w->bytes += bytes;
+  if (++w->answers >= w->size) {
+    uint64_t speed = w->bytes * 1000u / (now > w->since ? now - w->since : 1u);
+    w->best -= w->best / 8u;
+    w->best = speed > w->best ? speed : w->best;
+    w->size = window_clamp(w->best * w->delay / 500u / w->block_bytes, w->least, w->most);
+    w->bytes = 0u;
+    w->answers = 0u;
+    w->since = now;
+  }
+  return block;
 }
 
 static void nap(sdk_object *o, int ms) {
@@ -209,28 +234,40 @@ static int32_t accept_block(sdk_object *o, uint32_t block, const uint8_t *data, 
   return PUDN_SDK_OK;
 }
 
-/* Keep a window of requests open until the peer has nothing left to give */
-static int32_t pull_blocks(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, uint8_t *data, size_t cap, uint32_t seed) {
-  uint32_t window[WINDOW_MOST];
-  pull_window limit;
-  uint32_t open = 0u;
+/*
+ * Keep a window of requests open until the peer has nothing left to give. The
+ * first requests go out before its greeting is heard; what it lacks it answers
+ * with nothing.
+ */
+static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int heard) {
+  sdk_object *o = job->object;
+  uint32_t seed = job->seed;
+  uint8_t *map = job->map;
+  pull_window w;
   uint64_t useful_at = sdk_now_ms();
   uint64_t mapped_at = useful_at;
   int32_t rc = PUDN_SDK_OK;
-  window_open(&limit, o->desc->max_block_bytes);
+  window_open(&w, o->desc->max_block_bytes);
   while (rc == PUDN_SDK_OK && !sdk_object_stopped(o)) {
-    pudn_net_set_deadline(pudn_net_wait_ms(cap), is_over, o);
-    while (rc == PUDN_SDK_OK && open < limit.size && pick_block(o, map, &seed, window, open, &window[open])) {
-      ++open;
-      if (pudn_secure_send_frame(conn, PUDN_WIRE_GETB, (const uint8_t *)o->desc->digests[window[open - 1u]], 64u) != PUDN_PLAYER_OK) {
+    uint32_t block = 0u;
+    pudn_net_set_deadline(pudn_net_wait_ms(job->cap), is_over, o);
+    while (rc == PUDN_SDK_OK && w.open < w.size && pick_block(o, map, &seed, w.blocks, w.open, &block)) {
+      window_ask(&w, block);
+      if (pudn_secure_send_frame(conn, PUDN_WIRE_GETB, (const uint8_t *)o->desc->digests[block], 64u) != PUDN_PLAYER_OK) {
         rc = PUDN_SDK_ERR_NET;
       }
     }
     if (rc != PUDN_SDK_OK) {
       break;
     }
+    if (!heard) {
+      heard = 1;
+      pudn_net_set_deadline(pudn_net_wait_ms(GREETING_BYTES), is_over, o);
+      rc = sdk_peer_hear(o, conn, job->peer->kind, map, o->desc->block_count);
+      continue;
+    }
     uint64_t now = sdk_now_ms();
-    if (open == 0u) {
+    if (w.open == 0u) {
       if (now - useful_at > WORKER_IDLE_MS || (conn->caps_mask & PUDN_CAP_MAP) == 0u || is_complete(o)) {
         break;
       }
@@ -243,25 +280,56 @@ static int32_t pull_blocks(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, 
     }
     uint8_t kind = 0u;
     size_t got = 0u;
-    if (pudn_secure_recv_frame(conn, &kind, data, cap, &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_BLOCK) {
+    if (pudn_secure_recv_frame(conn, &kind, job->data, job->cap, &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_BLOCK) {
       rc = PUDN_SDK_ERR_NET;
       break;
     }
-    uint32_t block = window[0];
+    block = window_answered(&w, got);
     if (got == 0u) {
       map[block] = 0u;
     } else {
-      rc = accept_block(o, block, data, got);
+      rc = accept_block(o, block, job->data, got);
       useful_at = sdk_now_ms();
-      window_answered(&limit, got, open == limit.size);
     }
     unpick(o, block);
-    memmove(window, window + 1, --open * sizeof(window[0]));
   }
-  while (open > 0u) {
-    unpick(o, window[--open]);
+  while (w.open > 0u) {
+    unpick(o, w.blocks[--w.open]);
   }
   return rc;
+}
+
+/* Leave a greeted connection for a worker, in place of any other */
+static void keep_ready(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn) {
+  pthread_mutex_lock(&o->lock);
+  pudn_secure_conn *old = o->ready;
+  o->ready = conn;
+  if (conn != NULL) {
+    o->ready_peer = *peer;
+  }
+  pthread_mutex_unlock(&o->lock);
+  if (old != NULL) {
+    close(old->fd);
+    free(old);
+  }
+}
+
+static int take_ready(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn) {
+  pthread_mutex_lock(&o->lock);
+  pudn_secure_conn *found = o->ready;
+  if (found != NULL && (o->ready_peer.kind != peer->kind || strcmp(o->ready_peer.address, peer->address) != 0)) {
+    found = NULL;
+  }
+  if (found != NULL) {
+    o->ready = NULL;
+  }
+  pthread_mutex_unlock(&o->lock);
+  if (found == NULL) {
+    return 0;
+  }
+  *conn = *found;
+  free(found);
+  return 1;
 }
 
 static void finish_peer(sdk_object *o, uint32_t slot, int32_t rc, uint64_t delay) {
@@ -276,31 +344,53 @@ static void finish_peer(sdk_object *o, uint32_t slot, int32_t rc, uint64_t delay
   pthread_mutex_unlock(&o->lock);
 }
 
+/* The greeting goes out with the question, so its answers wait for the download */
 static int32_t describe_wire(sdk_object *o, const sdk_peer *peer, char **json, size_t *len) {
-  pudn_secure_conn conn;
-  int32_t rc = sdk_peer_dial(o, peer, &conn);
-  if (rc == PUDN_SDK_OK) {
-    rc = sdk_peer_descriptor(o, &conn, json, len);
-    close(conn.fd);
+  pudn_secure_conn *conn = (pudn_secure_conn *)malloc(sizeof(*conn));
+  if (conn == NULL) {
+    return PUDN_SDK_ERR_OOM;
   }
+  int32_t rc = sdk_peer_dial(o, peer, conn);
+  if (rc != PUDN_SDK_OK) {
+    free(conn);
+    return rc;
+  }
+  rc = sdk_peer_descriptor(o, peer, conn, json, len);
+  if (rc != PUDN_SDK_OK) {
+    close(conn->fd);
+    free(conn);
+    return rc;
+  }
+  keep_ready(o, peer, conn);
   return rc;
 }
 
 static int32_t pull_wire(const pull_job *job) {
   sdk_object *o = job->object;
   pudn_secure_conn conn;
-  int32_t rc = sdk_peer_dial(o, job->peer, &conn);
-  if (rc != PUDN_SDK_OK) {
-    return rc;
-  }
+  int heard = take_ready(o, job->peer, &conn);
+  int32_t rc = PUDN_SDK_OK;
   pudn_net_set_pacer(sdk_peer_pace, o->session);
-  pudn_net_set_deadline(pudn_net_wait_ms(o->desc->block_count), is_over, o);
-  rc = sdk_peer_map(o, &conn, job->map, o->desc->block_count);
-  if (rc == PUDN_SDK_OK && job->peer->kind == PEER_DIRECT) {
-    rc = sdk_peer_exchange(o, &conn);
+  if (heard) {
+    pudn_net_set_deadline(pudn_net_wait_ms(GREETING_BYTES), is_over, o);
+    if (sdk_peer_hear(o, &conn, job->peer->kind, job->map, o->desc->block_count) != PUDN_SDK_OK) {
+      close(conn.fd); /* It was kept too long */
+      heard = 0;
+    }
+  }
+  if (!heard) {
+    pudn_net_set_deadline(0u, NULL, NULL);
+    rc = sdk_peer_dial(o, job->peer, &conn);
+    if (rc != PUDN_SDK_OK) {
+      pudn_net_set_pacer(NULL, NULL);
+      return rc;
+    }
+    pudn_net_set_deadline(pudn_net_wait_ms(GREETING_BYTES), is_over, o);
+    memset(job->map, 1, o->desc->block_count);
+    rc = sdk_peer_greet(o, &conn, job->peer->kind);
   }
   if (rc == PUDN_SDK_OK) {
-    rc = pull_blocks(o, &conn, job->map, job->data, job->cap, job->seed);
+    rc = pull_blocks(job, &conn, heard);
   }
   pudn_net_set_deadline(0u, NULL, NULL);
   pudn_net_set_pacer(NULL, NULL);
@@ -750,6 +840,7 @@ static void run_object(sdk_object *o) {
       sdk_object_set_state(o, PUDN_STATE_ERROR, "The files were moved, deleted, or changed.");
     }
   }
+  keep_ready(o, NULL, NULL);
   pthread_mutex_lock(&s->lock);
   s->running--;
   pthread_mutex_unlock(&s->lock);

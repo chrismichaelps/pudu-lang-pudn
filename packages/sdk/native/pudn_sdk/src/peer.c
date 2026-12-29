@@ -115,16 +115,19 @@ static int32_t is_stopped(void *object) {
  * NAME
  *      sdk_peer_descriptor - fetch and verify an object's descriptor
  *
+ * DESCRIPTION
+ *      The greeting is sent along, and its answers are left to be heard next.
+ *
  * RETURN VALUE
  *      Returns PUDN_SDK_OK with allocated text, PUDN_SDK_ERR_NOT_FOUND when the
  *      peer does not have it, or PUDN_SDK_ERR_INTEGRITY when it sent one that
  *      does not match the link.
  */
-int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, size_t *len) {
+int32_t sdk_peer_descriptor(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn, char **json, size_t *len) {
   uint8_t chunk[PUDN_DESC_CHUNK_BYTES + 1u];
   pudn_buf text = { NULL, 0u, 0u, 0 };
   int more = 1;
-  int32_t rc = send_object(o, conn, PUDN_WIRE_DESC) == PUDN_PLAYER_OK ? PUDN_SDK_OK : PUDN_SDK_ERR_NET;
+  int32_t rc = send_object(o, conn, PUDN_WIRE_DESC) == PUDN_PLAYER_OK ? sdk_peer_greet(o, conn, peer->kind) : PUDN_SDK_ERR_NET;
   pudn_net_set_deadline(PUDN_DESC_WAIT_SEC * 1000u, is_stopped, o);
   while (rc == PUDN_SDK_OK && more) {
     uint8_t kind = 0u;
@@ -154,23 +157,26 @@ int32_t sdk_peer_descriptor(sdk_object *o, pudn_secure_conn *conn, char **json, 
   return PUDN_SDK_OK;
 }
 
-/* Fill one byte per block; a peer without maps is assumed to have them all */
-int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t cap) {
+static int32_t read_map(pudn_secure_conn *conn, uint8_t *map, size_t cap) {
   uint8_t bits[PUDN_PLAYER_MAX_BLOCKS / 8u];
   uint8_t kind = 0u;
   size_t got = 0u;
-  if ((conn->caps_mask & PUDN_CAP_MAP) == 0u) {
-    memset(map, 1, cap);
-    return PUDN_SDK_OK;
-  }
-  if (send_object(o, conn, PUDN_WIRE_MAP) != PUDN_PLAYER_OK ||
-      pudn_secure_recv_frame(conn, &kind, bits, sizeof(bits), &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_MAP) {
+  if (pudn_secure_recv_frame(conn, &kind, bits, sizeof(bits), &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_MAP) {
     return PUDN_SDK_ERR_NET;
   }
   for (size_t i = 0u; i < cap; ++i) {
     map[i] = i / 8u < got ? (bits[i / 8u] >> (i % 8u)) & 1u : 0u;
   }
   return PUDN_SDK_OK;
+}
+
+/* Fill one byte per block; a peer without maps is assumed to have them all */
+int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t cap) {
+  if ((conn->caps_mask & PUDN_CAP_MAP) == 0u) {
+    memset(map, 1, cap);
+    return PUDN_SDK_OK;
+  }
+  return send_object(o, conn, PUDN_WIRE_MAP) == PUDN_PLAYER_OK ? read_map(conn, map, cap) : PUDN_SDK_ERR_NET;
 }
 
 static void learn_peers(sdk_object *o, char *csv, const char *told_by) {
@@ -188,21 +194,51 @@ static void learn_peers(sdk_object *o, char *csv, const char *told_by) {
   }
 }
 
-/* Tell the peer where we listen, then ask who else it knows */
-int32_t sdk_peer_exchange(sdk_object *o, pudn_secure_conn *conn) {
-  uint8_t reply[PEER_REQUEST_BYTES];
-  uint8_t kind = 0u;
-  size_t got = 0u;
-  pudn_endpoint self, remote;
+/*
+ * NAME
+ *      sdk_peer_greet, sdk_peer_hear - open a conversation about one object
+ *
+ * DESCRIPTION
+ *      The greeting asks for the block map, tells a direct peer where we
+ *      listen, and asks who else it knows. Every question is sent at once and
+ *      answered in order, so a distant peer costs one round trip and not three.
+ *      Requests may follow the greeting before its answers are heard.
+ */
+int32_t sdk_peer_greet(sdk_object *o, pudn_secure_conn *conn, peer_kind kind) {
+  pudn_endpoint self;
   char text[PUDN_NET_ENDPOINT_BYTES];
-  if (pudn_net_address(conn->fd, 0, &self) != PUDN_PLAYER_OK || pudn_net_address(conn->fd, 1, &remote) != PUDN_PLAYER_OK) {
+  if ((conn->caps_mask & PUDN_CAP_MAP) != 0u && send_object(o, conn, PUDN_WIRE_MAP) != PUDN_PLAYER_OK) {
+    return PUDN_SDK_ERR_NET;
+  }
+  if (kind != PEER_DIRECT) {
+    return PUDN_SDK_OK;
+  }
+  if (pudn_net_address(conn->fd, 0, &self) != PUDN_PLAYER_OK) {
     return PUDN_SDK_ERR_NET;
   }
   self.port = o->session->peer_port;
   pudn_endpoint_format(&self, text);
-  if (pudn_secure_send_frame(conn, PUDN_WIRE_REG, (const uint8_t *)text, strlen(text)) != PUDN_PLAYER_OK ||
+  return pudn_secure_send_frame(conn, PUDN_WIRE_REG, (const uint8_t *)text, strlen(text)) == PUDN_PLAYER_OK &&
+             send_object(o, conn, PUDN_WIRE_PEX) == PUDN_PLAYER_OK
+           ? PUDN_SDK_OK
+           : PUDN_SDK_ERR_NET;
+}
+
+int32_t sdk_peer_hear(sdk_object *o, pudn_secure_conn *conn, peer_kind from, uint8_t *map, size_t cap) {
+  uint8_t reply[PEER_REQUEST_BYTES];
+  uint8_t kind = 0u;
+  size_t got = 0u;
+  pudn_endpoint remote;
+  if ((conn->caps_mask & PUDN_CAP_MAP) == 0u) {
+    memset(map, 1, cap);
+  } else if (read_map(conn, map, cap) != PUDN_SDK_OK) {
+    return PUDN_SDK_ERR_NET;
+  }
+  if (from != PEER_DIRECT) {
+    return PUDN_SDK_OK;
+  }
+  if (pudn_net_address(conn->fd, 1, &remote) != PUDN_PLAYER_OK ||
       pudn_secure_recv_frame(conn, &kind, reply, sizeof(reply) - 1u, &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_REG ||
-      send_object(o, conn, PUDN_WIRE_PEX) != PUDN_PLAYER_OK ||
       pudn_secure_recv_frame(conn, &kind, reply, sizeof(reply) - 1u, &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_PEX) {
     return PUDN_SDK_ERR_NET;
   }
