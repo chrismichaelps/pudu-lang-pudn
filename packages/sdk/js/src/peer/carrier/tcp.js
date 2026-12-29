@@ -8,6 +8,7 @@ import { PudnError } from '../../content/problem.js';
 /** Carries bytes both ways over TCP. */
 class TcpCarrier {
   #socket;
+  #drained = null;
 
   constructor(socket) {
     this.#socket = socket;
@@ -25,7 +26,19 @@ class TcpCarrier {
 
   async write(bytes) {
     if (this.#socket.destroyed) throw new PudnError('the connection is closed');
-    if (!this.#socket.write(bytes)) await Promise.race([once(this.#socket, 'drain'), once(this.#socket, 'close')]);
+    if (!this.#socket.write(bytes)) await (this.#drained ??= this.#room());
+  }
+
+  /** Everyone who waits for room waits for the same event. */
+  #room() {
+    return new Promise((resolve) => {
+      const done = () => {
+        this.#socket.off('drain', done).off('close', done);
+        this.#drained = null;
+        resolve();
+      };
+      this.#socket.on('drain', done).on('close', done);
+    });
   }
 
   close() { this.#socket.destroy(); }

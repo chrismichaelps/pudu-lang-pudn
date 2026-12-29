@@ -136,6 +136,25 @@ test('a download can be shared on while the first holder is gone', async () => {
   for (const each of [last, host, middle]) each.close();
 });
 
+test('a download is passed on while it is still arriving', async () => {
+  const bytes = randomBytes(2_000_000);
+  writeFileSync(join(work, 'on the way.bin'), bytes);
+  const created = await createDescriptor([{ path: 'on the way.bin', blob: new Blob([bytes]) }], { blockSize: 65536 });
+  writeFileSync(join(work, 'on the way.bin.pudn'), created.text);
+  const web = await serveFolder(work);
+  const middle = await openLink(only(created.link, { sources: [`${web.url}on%20the%20way.bin`] }), { nearby: true });
+  const host = await middle.share([relay]);
+  const last = await openLink(only(created.link, { relays: [relay] }));
+  const all = last.download();
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(last.doneBytes, 0, 'nothing is there to take yet');
+  const began = performance.now();
+  await Promise.all([middle.download(), all]);
+  assert.ok(performance.now() - began < 2500, 'it hears of new blocks well before the slowest look');
+  assert.deepEqual(Buffer.from(await last.files[0].arrayBuffer()), bytes);
+  for (const each of [last, host, middle]) each.close();
+});
+
 test('a web server alone is enough, for programs and for sessions', async () => {
   writeFileSync(join(work, 'show.pudn'), await shared.descriptor());
   const web = await serveFolder(work);

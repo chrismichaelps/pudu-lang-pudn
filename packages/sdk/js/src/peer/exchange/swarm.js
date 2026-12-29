@@ -14,6 +14,7 @@ const MAX_KNOWN = 64;
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 60000;
 const LOOK_AGAIN_MS = 3000;
+const LOOK_SOON_MS = 100;
 
 const pause = (ms, signal) => new Promise((resolve) => {
   const timer = setTimeout(done, ms);
@@ -53,6 +54,7 @@ export class Swarm extends Emitter {
   }
 
   get runtime() { return this.#runtime; }
+  get report() { return this.#report; }
   get sources() { return this.#active.size; }
 
   start() {
@@ -141,9 +143,12 @@ export class Swarm extends Emitter {
     const window = new Window(blocks.reduce((most, block) => Math.max(most, block.length), 1));
     const open = new Set();
     let failure = null;
+    let wait = LOOK_SOON_MS;
+    let looked = performance.now();
     while (!this.#closing.signal.aborted && !failure) {
       const index = open.size < window.size ? this.#schedule.next(source, has) : -1;
       if (index >= 0) {
+        wait = LOOK_SOON_MS;
         const asked = performance.now();
         this.#report?.('ask', { source: number, index, window: window.size });
         const job = this.#fetch(source, blocks[index], number).then((bytes) => window.answered(bytes, performance.now() - asked), (error) => {
@@ -156,9 +161,14 @@ export class Swarm extends Emitter {
         open.add(job);
         continue;
       }
-      const looked = open.size === 0 && !this.#schedule.isIdle;
-      await Promise.race([...open, this.#change(LOOK_AGAIN_MS)]);
-      if (looked) has = await source.map(this.descriptor);
+      const isShort = open.size === 0 && !this.#schedule.isIdle;
+      await Promise.race([...open, this.#change(isShort ? wait : LOOK_AGAIN_MS)]);
+      /* A peer that is downloading too has more every moment. One with nothing new is asked less and less often */
+      if (isShort && performance.now() - looked >= wait) {
+        has = await source.map(this.descriptor);
+        looked = performance.now();
+        wait = Math.min(wait * 2, LOOK_AGAIN_MS);
+      }
     }
     source.close();
     await Promise.all(open);

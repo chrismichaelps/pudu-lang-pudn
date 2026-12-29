@@ -18,13 +18,16 @@ export class Host extends Emitter {
   #callers = new Set();
   #met = 0;
   #report;
+  #offerReport;
 
-  constructor(holding, runtime, relays, { link, name } = {}) {
+  constructor(holding, runtime, relays, { link, name, report = null } = {}) {
     super();
     this.#holding = holding;
     this.#runtime = runtime;
-    this.#report = watched('share', { link, root: holding.root, name });
-    this.#report?.('ready', { name, size: holding.size, blocks: holding.lengths, held: holding.lengths.map((_, i) => i).filter((i) => holding.has(i)), files: holding.files });
+    /* What was downloaded and is passed on is one piece of work, and its report goes on */
+    this.#report = report ?? watched('share', { link, root: holding.root, name });
+    this.#offerReport = report ? null : this.#report;
+    this.#offerReport?.('ready', { name, size: holding.size, blocks: holding.lengths, held: holding.lengths.map((_, i) => i).filter((i) => holding.has(i)), files: holding.files });
     /** Resolves once one relay lists the object, and rejects when none could be reached. */
     this.ready = Promise.any(relays.map((relay, at) => new Promise((resolve, reject) => void this.#offer(relay, at + 1, resolve, reject))));
     this.ready.catch(() => {});
@@ -34,20 +37,20 @@ export class Host extends Emitter {
 
   async #offer(relay, number, onOffered, onFailed) {
     const { signal } = this.#closing;
-    this.#report?.('source', { source: number, kind: 'relay', address: relay });
+    this.#offerReport?.('source', { source: number, kind: 'relay', address: relay });
     while (!signal.aborted) {
       try {
-        this.#report?.('dial', { source: number });
+        this.#offerReport?.('dial', { source: number });
         await attend((s) => this.#runtime.dialRelay(relay, s), this.#holding.root, signal, {
           onOffered: () => {
-            this.#report?.('connect', { source: number });
+            this.#offerReport?.('connect', { source: number });
             onOffered();
           },
           onCaller: (carrier) => void this.#serve(carrier)
         });
       } catch (error) {
         onFailed(error);
-        if (!signal.aborted) this.#report?.('lost', { source: number, reason: String(error.message), last: false });
+        if (!signal.aborted) this.#offerReport?.('lost', { source: number, reason: String(error.message), last: false });
         if (!signal.aborted) this.emit('disconnect', error);
       }
       if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
@@ -86,7 +89,7 @@ export class Host extends Emitter {
   }
 
   close() {
-    if (!this.#closing.signal.aborted) this.#report?.('close');
+    if (!this.#closing.signal.aborted) this.#offerReport?.('close');
     this.#closing.abort();
     for (const carrier of this.#callers) carrier.close();
   }

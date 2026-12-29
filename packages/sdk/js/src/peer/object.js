@@ -117,7 +117,7 @@ export class RemoteObject extends Emitter {
     if (relays.length === 0) throw new PudnError('sharing needs a relay');
     this.#host ??= new Host(await createHolding('download', {
       descriptor: this.#swarm.descriptor, bytes: this.#swarm.descriptorBytes, store: this.#store
-    }), this.#swarm.runtime, relays, { link: this.link, name: this.name });
+    }), this.#swarm.runtime, relays, { report: this.#swarm.report });
     return offered(this.#host);
   }
 
