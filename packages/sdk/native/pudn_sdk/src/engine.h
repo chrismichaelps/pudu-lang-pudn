@@ -3,9 +3,9 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Private types of the session engine. Layers, lowest first: storage, router,
- * tls, web, directory, object, websocket, tunnel, relay, peer (wire), finder, transfer,
- * persist, gateway, session. Each file calls only down.
- * Lock order: session lock, then object lock. Neither is held during I/O on a
+ * tls, web, directory, object, activity, websocket, tunnel, relay, peer (wire), finder, transfer,
+ * persist, gateway, session. Each file calls only down, but every one may note an activity.
+ * Lock order: activity lock, session lock, then object lock. Neither of the last two is held during I/O on a
  * socket.
  */
 #ifndef PUDN_SDK_ENGINE_H
@@ -13,6 +13,7 @@
 
 #include <pthread.h>
 #include <stdatomic.h>
+#include "activity.h"
 #include "directory.h"
 #include "pudn_format.h"
 #include "pudn_http.h"
@@ -41,6 +42,7 @@ typedef struct {
   int active;
   int banned;                       /* Sent bytes that failed verification */
   uint32_t failures;
+  uint32_t number;                  /* Counted from 1 within the object, never given twice */
   uint64_t retry_at;
 } sdk_peer;
 
@@ -54,6 +56,7 @@ typedef struct sdk_object {
   uint32_t refs;                    /* Guarded by the session lock */
   pudn_session *session;
   char id[PUDN_SDK_ID_BYTES];
+  uint32_t work;                    /* Its number in reports, counted from 1 */
 
   pthread_mutex_t lock;
   pthread_cond_t changed;
@@ -88,6 +91,7 @@ typedef struct sdk_object {
 
   sdk_peer peers[SDK_MAX_PEERS];
   uint32_t peer_count;
+  uint32_t peer_numbers;
   pudn_secure_conn *ready;          /* Greeted while resolving, for the first worker to go on with */
   sdk_peer ready_peer;
   uint32_t workers;
@@ -127,6 +131,9 @@ struct pudn_session {
   _Atomic int dirty;
   _Atomic uint32_t inbound;
   _Atomic uint32_t http;
+  _Atomic uint32_t works;           /* How many numbers for reports are given */
+  _Atomic uint32_t callers;
+  sdk_activity *activity;
 
   char *state_dir;
   char *download_dir;
@@ -182,10 +189,11 @@ void sdk_object_snapshot_free(sdk_object **list, uint32_t count);
 int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *json, size_t len);
 void sdk_object_set_state(sdk_object *o, int32_t state, const char *error);
 int sdk_object_stopped(sdk_object *o);
+int sdk_object_is_ready(sdk_object *o);
 int sdk_object_is_offered(sdk_object *o);
 uint32_t sdk_object_read_ahead(const sdk_object *o);
 void sdk_object_select(sdk_object *o, const uint32_t *files, uint32_t count);
-void sdk_object_mark(sdk_object *o, uint32_t block, int have);
+int sdk_object_mark(sdk_object *o, uint32_t block, int have);
 int32_t sdk_object_find_block(const sdk_object *o, const char *digest, uint32_t *block);
 int32_t sdk_object_read_block(sdk_object *o, uint32_t block, uint8_t *out);
 int32_t sdk_reader_read(void *user, uint64_t offset, size_t len, uint8_t *out);

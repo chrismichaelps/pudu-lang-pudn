@@ -34,6 +34,7 @@ typedef struct {
   sdk_object *object;               /* Last object it asked about */
   char listed[PUDN_NET_ENDPOINT_BYTES]; /* Where it accepts peers, if anywhere */
   int relayed;
+  uint32_t caller;                  /* Its number in reports once it took a block of the object, else 0 */
   uint8_t *block;
   size_t block_cap;
 } inbound;
@@ -262,6 +263,10 @@ static int is_open(sdk_object *o, const char *root, const char *meta) {
 
 static void focus(inbound *in, sdk_object *o) {
   if (in->object != NULL) {
+    if (in->caller != 0u && in->object != o) {
+      sdk_activity_note(in->object, ACTIVITY_LEFT, (activity_facts) { .party = in->caller });
+      in->caller = 0u;
+    }
     sdk_object_release(in->object);
   }
   in->object = o;
@@ -428,6 +433,11 @@ static int32_t answer_block(inbound *in, const char *digest, size_t len) {
     pthread_mutex_lock(&in->object->lock);
     in->object->uploaded += size;
     pthread_mutex_unlock(&in->object->lock);
+    if (in->caller == 0u) {
+      in->caller = atomic_fetch_add(&in->session->callers, 1u) + 1u;
+      sdk_activity_note(in->object, ACTIVITY_CALLER, (activity_facts) { .party = in->caller });
+    }
+    sdk_activity_note(in->object, ACTIVITY_SENT, (activity_facts) { .party = in->caller, .index = block, .size = (uint32_t)size });
   }
   return rc;
 }

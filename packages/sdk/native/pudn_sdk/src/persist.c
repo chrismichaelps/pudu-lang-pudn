@@ -216,6 +216,7 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
   o->sign = pudn_json_bool(doc, node, "sign", 0);
   (void)pudn_json_u64(doc, node, "blockSize", &block_size);
   (void)pudn_json_u64(doc, node, "uploaded", &o->uploaded);
+  o->last_up = o->uploaded; /* Sent in an earlier session, so it is no speed now */
   o->block_size = block_size <= PUDN_PLAYER_MAX_BLOCK_BYTES ? (uint32_t)block_size : 0u;
   o->path = dup_member(doc, node, "path");
   o->part = dup_member(doc, node, "part");
@@ -281,6 +282,7 @@ int32_t sdk_persist_load(pudn_session *s) {
       *tail = o;
       tail = &o->next;
       s->object_count++;
+      sdk_activity_begin(o);
     }
   }
   pudn_json_free(doc);

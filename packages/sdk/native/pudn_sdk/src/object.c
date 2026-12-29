@@ -42,6 +42,7 @@ sdk_object *sdk_object_new(pudn_session *s) {
     return NULL;
   }
   o->session = s;
+  o->work = atomic_fetch_add(&s->works, 1u) + 1u;
   o->refs = 1u;
   pthread_mutex_init(&o->lock, NULL);
   pthread_cond_init(&o->changed, NULL);
@@ -187,6 +188,7 @@ void sdk_object_set_state(sdk_object *o, int32_t state, const char *error) {
   snprintf(o->error, sizeof(o->error), "%s", error != NULL ? error : "");
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
+  sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
   atomic_store(&o->session->dirty, 1);
 }
 
@@ -197,6 +199,14 @@ int sdk_object_stopped(sdk_object *o) {
   return stopped;
 }
 
+/* Whether the descriptor is known */
+int sdk_object_is_ready(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  int ready = o->desc != NULL;
+  pthread_mutex_unlock(&o->lock);
+  return ready;
+}
+
 /* An object is offered once it has at least one block to give */
 int sdk_object_is_offered(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
@@ -205,21 +215,29 @@ int sdk_object_is_offered(sdk_object *o) {
   return offered;
 }
 
-void sdk_object_mark(sdk_object *o, uint32_t block, int have) {
+/* Returns whether that changed anything */
+int sdk_object_mark(sdk_object *o, uint32_t block, int have) {
   uint64_t len = o->desc->offsets[block + 1u] - o->desc->offsets[block];
+  int changed = 0;
   pthread_mutex_lock(&o->lock);
   if (have && !o->have[block]) {
     o->have[block] = 1u;
     o->done_blocks++;
     o->done_bytes += len;
+    changed = 1;
   } else if (!have && o->have[block] && len > 0u) {
     o->have[block] = 0u;
     o->done_blocks--;
     o->done_bytes -= len;
+    changed = 1;
   }
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
   atomic_store(&o->session->dirty, 1);
+  if (changed && !have) {
+    sdk_activity_note(o, ACTIVITY_DROPPED, (activity_facts) { .index = block });
+  }
+  return changed;
 }
 
 uint32_t sdk_object_read_ahead(const sdk_object *o) {
@@ -328,6 +346,8 @@ static int32_t await_block(sdk_object *o, uint32_t block) {
   if (unselected) {
     sdk_transfer_start(o);
   }
+  uint64_t asked = sdk_activity_clock();
+  int waited = 0;
   pthread_mutex_lock(&o->lock);
   while (!o->removed && !atomic_load(&o->session->stopping) && o->state != PUDN_STATE_ERROR) {
     o->cursor_at = sdk_now_ms();
@@ -342,9 +362,13 @@ static int32_t await_block(sdk_object *o, uint32_t block) {
     if (o->paused || o->cursor_at >= deadline) {
       break;
     }
+    waited = 1;
     wait_changed(o, READ_POLL_MS);
   }
   pthread_mutex_unlock(&o->lock);
+  if (waited) {
+    sdk_activity_note(o, ACTIVITY_WAIT, (activity_facts) { .index = block, .spent = (uint32_t)(sdk_activity_clock() - asked) });
+  }
   return rc;
 }
 
@@ -436,6 +460,7 @@ void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
   if (!read_address(o, address, kind, text)) {
     return;
   }
+  uint32_t number = 0u;
   pthread_mutex_lock(&o->lock);
   uint32_t i = 0u;
   while (i < o->peer_count && (o->peers[i].kind != kind || strcmp(o->peers[i].address, text) != 0)) {
@@ -454,9 +479,13 @@ void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
   if (i < SDK_MAX_PEERS && o->peers[i].address[0] == '\0') {
     memcpy(o->peers[i].address, text, sizeof(text));
     o->peers[i].kind = kind;
+    o->peers[i].number = number = ++o->peer_numbers;
     pthread_cond_broadcast(&o->changed);
   }
   pthread_mutex_unlock(&o->lock);
+  if (number != 0u) {
+    sdk_activity_note(o, ACTIVITY_SOURCE, (activity_facts) { .party = number });
+  }
 }
 
 /* Remember every place a link names */

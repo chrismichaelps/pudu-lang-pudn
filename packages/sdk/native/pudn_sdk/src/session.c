@@ -204,6 +204,7 @@ static void release_session(pudn_session *s) {
   if (s->lock_fd >= 0) {
     close(s->lock_fd);
   }
+  sdk_activity_free(s->activity);
   free(s->state_dir);
   free(s->download_dir);
   pthread_mutex_destroy(&s->pace_lock);
@@ -247,7 +248,8 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   s->state_dir = sdk_strdup(options->state_dir);
   s->download_dir = sdk_strdup(options->download_dir);
   pudn_session_set_limits(s, options->download_limit, options->upload_limit);
-  int32_t rc = s->state_dir != NULL && s->download_dir != NULL ? open_folders(s) : PUDN_SDK_ERR_OOM;
+  s->activity = sdk_activity_open();
+  int32_t rc = s->state_dir != NULL && s->download_dir != NULL && s->activity != NULL ? open_folders(s) : PUDN_SDK_ERR_OOM;
   rc = rc == PUDN_SDK_OK ? copy_endpoint(options->advertise, s->advertise) : rc;
   rc = rc == PUDN_SDK_OK ? copy_relays(s, options->relay) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_persist_secret(s, "token", s->token) : rc;
@@ -356,7 +358,9 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
   }
   kept->refs++;
   pthread_mutex_unlock(&s->lock);
-  if (!fresh) {
+  if (fresh) {
+    sdk_activity_begin(kept);
+  } else {
     sdk_object_free(o);
   }
   sdk_finder_meet(s, &link);
@@ -480,6 +484,7 @@ int32_t pudn_session_pause(pudn_session *s, const char *id) {
   }
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
+  sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
   (void)sdk_persist_save(s);
   sdk_object_release(o);
   return PUDN_SDK_OK;
@@ -503,6 +508,7 @@ int32_t pudn_session_resume(pudn_session *s, const char *id) {
   }
   pthread_mutex_unlock(&o->lock);
   if (idle) {
+    sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
     sdk_transfer_start(o);
   }
   (void)sdk_persist_save(s);
@@ -551,6 +557,7 @@ int32_t pudn_session_remove(pudn_session *s, const char *id, int32_t delete_data
   } else if (o->owned && o->desc != NULL && o->path != NULL && delete_data) {
     rc = sdk_storage_delete(o->desc, o->path);
   }
+  sdk_activity_note(o, ACTIVITY_CLOSE, (activity_facts) { 0 });
   sdk_persist_forget(o);
   (void)sdk_persist_save(s);
   sdk_object_release(o); /* The reference taken by the lookup */

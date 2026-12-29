@@ -1547,6 +1547,101 @@ static void test_flat_calls(void) {
   pudn_relay_close(relay);
 }
 
+static uint32_t times(const char *text, const char *word) {
+  uint32_t n = 0u;
+  for (const char *p = text; (p = strstr(p, word)) != NULL; p += strlen(word)) {
+    ++n;
+  }
+  return n;
+}
+
+/* Asks until nothing is left and puts every answer behind the one before */
+static char *activity_of(pudn_session *s, char epoch[32], unsigned long long *last) {
+  pudn_buf all = { NULL, 0u, 0u, 0 };
+  int more = 1;
+  while (more) {
+    char *json = NULL;
+    CHECK(pudn_session_activity_json(s, *last, epoch, &json) == PUDN_SDK_OK);
+    pudn_json_doc *doc = pudn_json_parse(json, strlen(json));
+    CHECK(doc != NULL);
+    const pudn_json_node *root = pudn_json_root(doc);
+    uint64_t end = 0u;
+    CHECK(pudn_json_u64(doc, root, "last", &end) == PUDN_PLAYER_OK && end >= *last);
+    more = pudn_json_bool(doc, root, "more", 0);
+    snprintf(epoch, 32u, "%s", pudn_json_str(doc, root, "epoch"));
+    *last = end;
+    pudn_buf_text(&all, json);
+    pudn_json_free(doc);
+    pudn_sdk_free(json);
+  }
+  return all.data;
+}
+
+/* Both ends tell the same blocks, a late reader gets them all, and one that lags starts over */
+static void test_activity(void) {
+  char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES], epoch[32] = "", late[32] = "", word[64];
+  unsigned long long last = 0u;
+  unsigned long long from = 0u;
+  pudn_session *a = start("ta", 0u, NULL);
+  char *link = share(a, "folder", seed_id);
+  pudn_session *b = start("tb", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  char *first = activity_of(b, epoch, &last);
+  CHECK(times(first, "\"fresh\":true") >= 1u && times(first, "\"event\":\"begin\"") >= 1u);
+  uint32_t blocks = wait_state(b, id, PUDN_STATE_SEEDING).block_count;
+  usleep(300000);
+  char *rest = activity_of(b, epoch, &last);
+  CHECK(times(rest, "\"fresh\":true") == 0u);
+  CHECK(times(first, "\"kept\"") + times(rest, "\"kept\"") == blocks);
+  CHECK(times(first, "\"event\":\"ask\"") + times(rest, "\"event\":\"ask\"") >= blocks);
+  char *whole = activity_of(b, late, &from);
+  CHECK(from == last && strcmp(late, epoch) == 0);
+  CHECK(times(whole, "\"event\":\"begin\"") == 1u && times(whole, "\"event\":\"ready\"") == 1u);
+  CHECK(times(whole, "\"kept\"") == blocks && strstr(whole, "deep/big.bin") != NULL && strstr(whole, "\"held\":[]") != NULL);
+  snprintf(word, sizeof(word), "\"origins\":[[1,%u]]", blocks);
+  CHECK(strstr(whole, word) != NULL);
+  from = 0u;
+  char *given = activity_of(a, late, &from);
+  CHECK(times(given, "\"event\":\"sent\"") == blocks && times(given, "\"event\":\"caller\"") == 1u);
+  /* An answer for another session, or from the future, is not continued */
+  char *json = NULL;
+  CHECK(pudn_session_activity_json(b, last, "elsewhere", &json) == PUDN_SDK_OK && strstr(json, "\"fresh\":true") != NULL);
+  pudn_sdk_free(json);
+  CHECK(pudn_session_activity_json(b, last + 9u, epoch, &json) == PUDN_SDK_OK && strstr(json, "\"fresh\":true") != NULL);
+  pudn_sdk_free(json);
+  CHECK(pudn_session_activity_json(b, 0u, NULL, &json) == PUDN_SDK_ERR_ARG);
+  /* More reports than there is room for are kept as sums */
+  sdk_object *o = sdk_object_find(b, id);
+  for (uint32_t i = 0u; i < 40000u; ++i) {
+    sdk_activity_note(o, ACTIVITY_ANSWER, (activity_facts) { 1u, i % blocks, 10u, 1000u, ANSWER_SPARE });
+  }
+  sdk_object_release(o);
+  CHECK(pudn_session_activity_json(b, last, epoch, &json) == PUDN_SDK_OK && strstr(json, "\"fresh\":true") != NULL);
+  pudn_sdk_free(json);
+  from = 0u;
+  char *many = activity_of(b, late, &from);
+  const char *sum = strstr(many, "\"answers\":");
+  CHECK(sum != NULL && strtoul(sum + strlen("\"answers\":"), NULL, 10) + times(many, "\"event\":\"answer\"") == 40000u + blocks);
+  CHECK(strstr(many, word) != NULL);
+  CHECK(pudn_session_remove(b, id, 1) == PUDN_SDK_OK);
+  char *closed = activity_of(b, late, &from);
+  CHECK(times(closed, "\"event\":\"close\"") == 1u);
+  free(closed);
+  free(many);
+  free(given);
+  free(whole);
+  free(rest);
+  free(first);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  /* What was sent before a restart is counted, but it is no speed */
+  a = start("ta", 0u, NULL);
+  usleep(1500000);
+  CHECK(info_of(a, seed_id).uploaded_bytes > 0u && info_of(a, seed_id).up_rate == 0u);
+  pudn_session_close(a);
+}
+
 int main(int argc, char **argv) {
   if (argc != 2 && argc != 3) {
     return 2;
@@ -1563,6 +1658,7 @@ int main(int argc, char **argv) {
   static const struct { const char *name; void (*run)(void); } TESTS[] = {
     { "transfer, pause, restart, remove", test_transfer_and_restart },
     { "file selection and partial seeding", test_selection_and_swarm },
+    { "what a session did, block by block", test_activity },
     { "gateway access and early seek", test_gateway },
     { "relay-only download", test_relay },
     { "what a relay may carry", test_relay_limits },

@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 5
+#define PUDN_SDK_ABI_VERSION 6
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 512u
@@ -145,6 +145,14 @@ int32_t pudn_session_status_json(pudn_session *session, char **out);
 int32_t pudn_session_objects_json(pudn_session *session, char **out);
 int32_t pudn_session_files_json(pudn_session *session, const char *id, char **out);
 int32_t pudn_session_object_json(pudn_session *session, const char *id, char **out);
+/*
+ * What the session did, block by block, for a developer to look at. Begin with
+ * since 0 and an empty epoch, and pass back last and epoch of each answer. An
+ * answer with fresh set replaces everything told before; one with more set has
+ * further reports waiting. It names peers and files, so show it only to the
+ * person whose session it is.
+ */
+int32_t pudn_session_activity_json(pudn_session *session, uint64_t since, const char *epoch, char **out);
 void pudn_sdk_free(void *memory);
 
 /* Set by an authorized shutdown request on the gateway */
