@@ -1,0 +1,70 @@
+/** @Site.View.Home — the home page: what PUDN does, how a file travels, the app, and where the project stands
+ *
+ * It is written for someone who wants to send a film, so it names no function and no module. Those
+ * are one menu away.
+ */
+
+module Site.View.Home
+
+import Std.Html as H
+import Std.Html {Html}
+import Site.Assets as Assets
+import Site.Constants as Constants
+import Site.View.Eye as Eye
+import Site.View.Parts as Parts
+
+/** @Site.View.Home.Step — one part of a file's way, and where to read more about it */
+type Step = { title: Str, summary: Str, href: Str, more: Str }
+
+/// How a file travels, in the order it happens.
+const STEPS: Array[Step] = [
+  Step{title: "Send one link", summary: "Every file gets a link of its own, like a luggage tag. It is the only thing you have to send.", href: "/learn/share", more: "Share a file"},
+  Step{title: "Watch before it lands", summary: "The next few minutes of a film always arrive first. Skip ahead, and the pieces from there come next.", href: "/learn/watch", more: "Watch a film"},
+  Step{title: "Get what was sent", summary: "Each piece is checked against the link when it arrives. One that does not belong is thrown away.", href: "/learn/security", more: "How it is checked"}
+]
+
+/// The opening of the page.
+fn hero() -> Html {
+  Parts.box("header", "hero", [
+      Parts.box("div", "wrap hero-grid", [
+          Parts.box("div", "hero-text", [
+              Parts.words("h1", "", "Share a file with a link. Play it while it arrives."),
+              Parts.words("p", "", "PUDN moves films and other files straight between computers, and checks every piece against the link you were given."),
+              Parts.box("div", "buttons", [Parts.button("/learn/get-started", Parts.Solid, "Get started"), Parts.button("/learn/watch", Parts.Outline, "See the app")])
+            ]),
+          Eye.drawing()
+        ])
+    ])
+}
+
+/// One part of a file's way.
+fn step(held: &Step) -> Html { Parts.box("article", "step", [Parts.words("h2", "", held.title), Parts.words("p", "", held.summary), Parts.link(held.href, "more", held.more)]) }
+
+/// The desktop app.
+fn app(version: Str) -> Html {
+  Parts.box("section", "shelf", [
+      Parts.box("div", "wrap app", [
+          Parts.box("div", "app-text", [
+              Parts.words("h2", "", "Your own shelf of films"),
+              Parts.words("p", "", "The PUDN app keeps what you share and what you are sent in one place. Drop something in, copy the link, press play. It reads subtitles, and it leaves out the files you did not want."),
+              Parts.words("p", "", "For now you build it yourself, and it runs on a Mac."),
+              Parts.button("/learn/watch", Parts.Outline, "Set up the app")
+            ]),
+          H.element("img", &[("src", Assets.versioned(Constants.APP_PATH, version)), ("alt", "The PUDN app: a list of five films on wide pictures, two of them still arriving and already playable"), ("width", "1600"), ("height", "1200"), ("loading", "lazy")], &[])
+        ])
+    ])
+}
+
+/// Where the project stands, in plain words, and how to take part.
+fn standing() -> Html {
+  Parts.box("section", "banner standing", [
+      Parts.box("div", "wrap", [
+          Parts.words("h2", "", "Take part while it is young"),
+          Parts.words("p", "", "Sharing, downloading, and watching work today on macOS and Linux. There is no finished release yet, so you build PUDN from its source, and nobody outside the project has audited it."),
+          Parts.box("div", "buttons", [Parts.button("/community/", Parts.Solid, "Take part"), Parts.button("/foundation/status", Parts.Outline, "See what is ready")])
+        ])
+    ])
+}
+
+/// The home page.
+export fn page(version: Str) -> Html { H.fragment(&[hero(), Parts.box("section", "wrap steps", STEPS.map(|held: Step| step(&held))), app(version), standing()]) }

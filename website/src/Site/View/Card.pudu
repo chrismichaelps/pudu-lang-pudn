@@ -1,0 +1,48 @@
+/** @Site.View.Card — a cover over a few words: the cards of the blog and the tutorials
+ *
+ * A cover is the field of `Site.Brand.Field` with a short name on its calm side. The stylesheet puts
+ * the picture there, so every banner and every card shares the one file.
+ */
+
+module Site.View.Card
+
+import Std.Html.Build {Building}
+import Std.Html.Build as H
+import Std.Types.Ui {PropsWithChildren}
+
+/** @Site.View.Card.Banner — the art behind the opening of a page */
+export type Banner = PropsWithChildren[{className: Str}, H.Node]
+
+/** @Site.View.Card.Card — something to read: `cover` stands on the art, or the title does when there is no cover, `label` over the title, and `notes` under the summary */
+export type Card = { href: Str, cover: Str, title: Str, label: Str, summary: Str, notes: Array[H.Node] }
+
+export fn banner(given: &Banner) -> H.Node { H.div().class("banner " + given.className).holding(given.children) }
+
+/// How long something takes to read.
+export fn minutes(count: Int) -> H.Node { H.span().says(count.toText() + " min read") }
+
+/// A card in a list, under a heading of rank `rank`. The title is the one link, and it covers the
+/// whole card. The words on the cover shorten the title, so they are not read aloud.
+export fn card(held: &Card, className: Str, rank: Str) -> H.Node {
+  let title = H.a().href(held.href).says(held.title)
+
+  if held.cover.isEmpty() {
+    return H.li().class(className).holding([
+        H.article().holding([
+            H.tag(rank).class("banner cover").holding([title]),
+            H.div().class("card-text").holding([H.p().class("excerpt").says(held.summary), H.p().class("dated").holding(held.notes)])
+          ])
+      ])
+  }
+
+  H.li().class(className).holding([
+      H.article().holding([
+          H.p().class("banner cover").at("aria-hidden", "true").says(held.cover),
+          H.div().class("card-text").holding([
+              H.p().class("category").says(held.label),
+              H.tag(rank).holding([title]),
+              H.p().class("excerpt").says(held.summary)
+            ]).when(!held.notes.isEmpty(), H.p().class("dated").holding(held.notes))
+        ])
+    ])
+}

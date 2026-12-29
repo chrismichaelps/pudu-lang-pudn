@@ -1,0 +1,54 @@
+/* The pages that fill the window: the reference index, the explorer, and not found. */
+:where(.home, .index, .explorer) :where(ul, ol, dl, dd) { margin: 0; padding: 0; list-style: none; }
+.more { font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+
+/* ---- Reference index ---- */
+.head { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 28px 72px; align-items: end; padding: 68px 0 48px; }
+.head h1, .missing h1 { color: var(--heading); font: 600 clamp(36px, 4.6vw, 52px)/1.06 var(--font-display); letter-spacing: -.02em; }
+.head p { grid-column: 1; max-width: 620px; color: var(--text-soft); font-size: 19px; line-height: 29px; }
+.head form { grid-column: 1; }
+.head .query label { margin-bottom: 10px; font: 600 16px/24px var(--font); }
+.legend { grid-column: 2; grid-row: 2 / 4; display: grid; gap: 14px; align-self: center; }
+.legend div { display: grid; grid-template-columns: 116px minmax(0, 1fr); gap: 4px 16px; align-items: baseline; }
+.legend dd { color: var(--text-soft); }
+.badge { display: inline-block; padding: 2px 9px; border-radius: 6px; font: 600 13.5px/20px var(--font); white-space: nowrap; }
+.badge.is-running { background: var(--red); color: #fff; }
+.badge.is-building { box-shadow: inset 0 0 0 1.5px var(--line-strong); color: var(--text-soft); }
+.area { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px 48px; padding: 36px 0; border-top: 1px solid var(--line-strong); }
+.area h2 { color: var(--heading); font: 700 21px/1.25 var(--font-display); letter-spacing: -.01em; }
+.units li { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 4px 28px; padding: 12px 0; }
+.units li + li { border-top: 1px solid var(--line); }
+.unit-name { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 4px 12px; }
+.units a { font: 600 16px/26px var(--font-mono); }
+.units p { color: var(--text-soft); line-height: 26px; }
+/* The packages a program is written against stand larger than the protocol under them. */
+.area:first-of-type { padding: 48px 0; }
+.area:first-of-type .units a { font-size: 26px; line-height: 34px; }
+.area:first-of-type .units p { color: var(--text); font-size: 19px; line-height: 29px; }
+.facts .badge { margin-right: 4px; }
+
+/* ---- Explorer and not found ---- */
+.explorer, .missing { padding-top: 56px; padding-bottom: 80px; }
+.missing h1 { margin-bottom: 14px; }
+.missing p a { text-decoration: underline; text-underline-offset: 3px; }
+.pages { display: flex; justify-content: space-between; padding-top: 24px; border-top: 1px solid var(--line); }
+.pages [rel="next"] { margin-left: auto; }
+.empty h2, .missing h2 { margin: 28px 0 10px; color: var(--heading); font: 700 25px/1.25 var(--font-display); }
+.empty p { max-width: 600px; margin-bottom: 20px; }
+.missing ol { margin: 0; padding: 0; list-style: none; }
+.missing code { overflow-wrap: anywhere; }
+.missing .query { margin-top: 44px; }
+.missing .query label { font-size: 25px; }
+
+@media (max-width: 1080px) { .units li { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 860px) {
+  .head, .area { grid-template-columns: minmax(0, 1fr); }
+  .legend { grid-column: 1; grid-row: auto; }
+}
+@media (max-width: 760px) {
+  .head { padding: 40px 0 32px; }
+  .explorer, .missing { padding-top: 30px; padding-bottom: 52px; }
+}
+@media (max-width: 480px) { .area:first-of-type .units a { font-size: 22px; } }
+/* A phone on its side has width to spare and no height. */
+@media (max-height: 480px) and (orientation: landscape) { .masthead { position: relative; } }

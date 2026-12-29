@@ -1,0 +1,223 @@
+/** @Site.Publish.Objects — every page and file as a PUDN object: equal blocks, a descriptor, and the part a returning reader lacks
+ *
+ * Pages differ in their head and in their text. The opening of the head, the masthead, and the
+ * footer are the same bytes on many pages, so each of those starts on a block of its own and has
+ * the same digest wherever it appears. A reader's browser keeps those blocks and is sent only the
+ * others. The published page is the object itself, byte for byte. A file that is no page is cut
+ * into larger blocks, each published under its digest.
+ */
+
+module Site.Publish.Objects
+
+import Std.Bytes as Bytes
+import Std.Crypto as Crypto
+import PuduLangDocgen as Docgen
+
+/** @Site.Publish.Objects.Piece — a run of a page that starts on a block; `common` when other pages hold it too */
+export type Piece = { text: Str, common: Bool }
+
+/** @Site.Publish.Objects.Block — bytes under their digest */
+export type Block = { digest: Str, content: Bytes, common: Bool }
+
+/// Bytes in every block but the last of a page.
+export const BLOCK: Int = 2048
+
+/// Bytes in every block but the last of a file that is no page.
+const FILE_BLOCK: Int = 16384
+
+/// Bytes in every block but the last of a file longer than `LONG`, such as a film.
+const LONG_BLOCK: Int = 65536
+const LONG: Int = 1048576
+
+/// Folders of the published site.
+const PAGES: Str = "pages/"
+const BLOCKS: Str = "blocks/"
+
+/// What the pieces of a page after the first begin with, and whether other pages share them.
+const CUTS: Array[(Str, Bool)] = [("<title>", false), ("<a class=\"skip\"", true), ("<main ", false), ("</main>", true)]
+
+/// Spaces, one block of them.
+fn spaces() -> Str { (0..BLOCK).toArray().map(|_place: Int| " ").join("") }
+
+/// A page cut where its pieces begin. A page without one of the marks is a single piece of its own.
+export fn pieces(page: Str) -> Array[Piece] {
+  var found: Array[Piece] = []
+  var rest = page
+  var common = true
+
+  for (mark, shared) in CUTS {
+    let at = rest.indexOf(mark)
+
+    if at < 0 { return [Piece{text: page, common: false}] }
+
+    found = found.push(Piece{text: rest.take(at), common: common})
+    rest = rest.drop(at)
+    common = shared
+  }
+
+  found.push(Piece{text: rest, common: common})
+}
+
+/// Pieces filled with spaces to whole blocks. The last one ends the page and needs none.
+export fn filled(held: &Array[Piece], blank: Str) -> Array[Piece] {
+  var done: Array[Piece] = []
+
+  for piece in *held {
+    let over = piece.text.toBytes().length() % BLOCK
+
+    done = done.push(if over == 0 || done.length() + 1 == held.length() { piece } else { Piece{..piece, text: piece.text + blank.take(BLOCK - over)} })
+  }
+
+  done
+}
+
+/// An octet as the hash takes it.
+fn widened(octet: UInt8) -> UInt32 {
+  match convertInteger[UInt32](octet) {
+    case Some(value) => value
+    case None => 0u32
+  }
+}
+
+/// The digest of bytes. A block may end inside a character, and then it is no text.
+fn digestOf(content: &Bytes) -> Str {
+  match Bytes.toText(content) {
+    case Ok(text) => Crypto.sha256Hex(text)
+    case Err(_) => Crypto.toHex(&Crypto.sha256Bytes(&Bytes.toArray(content).map(|octet: UInt8| widened(octet))))
+  }
+}
+
+/// Bytes cut into blocks of one size; the last may be short.
+fn cut(content: &Bytes, size: Int, common: Bool) -> Array[Block] {
+  var found: Array[Block] = []
+  var rest = content.take(content.length())
+
+  while !rest.isEmpty() {
+    let held = rest.take(size)
+
+    found = found.push(Block{digest: digestOf(&held), content: held, common: common})
+    rest = rest.drop(size)
+  }
+
+  found
+}
+
+/// The blocks of filled pieces.
+export fn blocks(held: &Array[Piece]) -> Array[Block] {
+  var found: Array[Block] = []
+
+  for piece in *held {
+    found = found.concat(cut(&piece.text.toBytes(), BLOCK, piece.common))
+  }
+
+  found
+}
+
+/// The root of the tree over the digests, as every PUDN peer computes it.
+export fn root(digests: &Array[Str]) -> Str {
+  var level = digests.map(|digest: Str| Crypto.sha256Hex("\u{0}PUDN-LEAF-V1|" + digest))
+
+  while level.length() > 1 {
+    var above: Array[Str] = []
+    var at = 0
+
+    while at < level.length() {
+      above = above.push(if at + 1 < level.length() { Crypto.sha256Hex("\u{1}PUDN-NODE-V1|" + level[at] + "|" + level[at + 1]) } else { level[at] })
+      at = at + 2
+    }
+
+    level = above
+  }
+
+  level[0]
+}
+
+/// The descriptor of blocks of one size, in the form `pudn create` writes. Its names are lower-case addresses and need no escape.
+export fn descriptor(name: Str, size: Int, held: &Array[Block]) -> Str {
+  let top = root(&held.map(|block: Block| block.digest))
+  let total = (held.length() - 1) * size + held[held.length() - 1].content.length()
+  var listed: Array[Str] = []
+
+  for block in *held {
+    let index = listed.length()
+
+    listed = listed.push("\{\"index\":" + index.toText() + ",\"offset\":" + (index * size).toText() + ",\"length\":" + block.content.length().toText() + ",\"digestHex\":\"" + block.digest + "\"\}")
+  }
+
+  "\{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:" + top + "\",\"merkleRoot\":\"" + top + "\",\"name\":\"" + name + "\",\"totalSize\":" + total.toText() + ",\"blockSize\":" + size.toText() + ",\"blockCount\":" + held.length().toText() + ",\"files\":[\{\"index\":0,\"path\":\"" + name + "\",\"offset\":0,\"length\":" + total.toText() + ",\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"\}],\"blocks\":[" + listed.join(",") + "]\}\n"
+}
+
+/// What a returning reader is sent: the descriptor, the places of the blocks that follow, and those blocks.
+fn pack(described: Str, held: &Array[Block]) -> Bytes {
+  var places: Array[Str] = []
+  var carried: Array[Bytes] = []
+  var index = 0
+
+  for block in *held {
+    if !block.common {
+      places = places.push(index.toText())
+      carried = carried.push(block.content)
+    }
+
+    index = index + 1
+  }
+
+  Bytes.join(&[Bytes.fromText(described + "[" + places.join(",") + "]\n")].concat(carried))
+}
+
+/** @Site.Publish.Objects.Published — the pages with their blocks in place, and the files beside them */
+export type Published = { documents: Array[Docgen.Artifact], resources: Array[Docgen.Resource] }
+
+/// Every page as an object, except the ones in `apart`, which are completed for each request.
+export fn publish(documents: &Array[Docgen.Artifact], apart: &Array[Str]) -> Published {
+  let blank = spaces()
+  var pages: Array[Docgen.Artifact] = []
+  var files: Array[Docgen.Resource] = []
+  var kept: Map[Str, Bool] = mapOf([])
+
+  for document in *documents {
+    if apart.contains(document.path) {
+      pages = pages.push(document)
+      continue
+    }
+
+    let page = filled(&pieces(document.content), blank)
+    let held = blocks(&page)
+    let address = PAGES + document.path.take(document.path.length() - 5)
+    let described = descriptor(document.path.split("/").join("-"), BLOCK, &held)
+
+    pages = pages.push(Docgen.Artifact{..document, content: page.map(|piece: Piece| piece.text).join("")})
+    files = files.concat([Docgen.Resource{path: address + ".pudn", content: Bytes.fromText(described)}, Docgen.Resource{path: address + ".pack", content: pack(described, &held)}])
+
+    for block in held {
+      if block.common && kept.get(block.digest) == None {
+        kept = kept.insert(block.digest, true)
+        files = files.push(Docgen.Resource{path: BLOCKS + block.digest, content: block.content})
+      }
+    }
+  }
+
+  Published{documents: pages, resources: files}
+}
+
+/// Files that are no pages, as objects: the descriptor of each, and every block once.
+export fn fileObjects(published: &Array[Docgen.Resource]) -> Array[Docgen.Resource] {
+  var found: Array[Docgen.Resource] = []
+  var kept: Map[Str, Bool] = mapOf([])
+
+  for file in *published {
+    let size = if file.content.length() > LONG { LONG_BLOCK } else { FILE_BLOCK }
+    let held = cut(&file.content, size, true)
+
+    found = found.push(Docgen.Resource{path: PAGES + file.path + ".pudn", content: Bytes.fromText(descriptor(file.path.split("/").join("-"), size, &held))})
+
+    for block in held {
+      if kept.get(block.digest) == None {
+        kept = kept.insert(block.digest, true)
+        found = found.push(Docgen.Resource{path: BLOCKS + block.digest, content: block.content})
+      }
+    }
+  }
+
+  found
+}

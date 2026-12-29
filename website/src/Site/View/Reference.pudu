@@ -1,0 +1,48 @@
+/** @Site.View.Reference — the index of the API reference: every unit, under the area it belongs to */
+module Site.View.Reference
+
+import Std.Html as H
+import Std.Html {Html}
+import Site.Catalog.Filter {Request}
+import Site.Facts.Units {Layer, Stage, Unit}
+import Site.Facts.Units as Units
+import Site.View.Explorer as Explorer
+import Site.View.Parts as Parts
+
+/// The fragment an area is reached at, from its name.
+export fn fragment(area: &Layer) -> Str { area.name.toLower().replace(" ", "-") }
+
+/// How far a unit has come, as a word beside its name.
+fn staged(stage: Stage) -> Html {
+  let facts = Units.info(stage)
+
+  Parts.words("span", "badge is-" + facts.key, facts.label)
+}
+
+/// What the words beside the units mean.
+fn legend() -> Html {
+  Parts.box("dl", "legend", Units.STAGES.map(|stage: Stage| H.tag("div", &[H.tag("dt", &[staged(stage)]), Parts.words("dd", "", Units.info(stage).summary)])))
+}
+
+/// One area with its units.
+fn section(area: &Layer) -> Html {
+  if area.units.isEmpty() { return H.nothing() }
+
+  H.element("section", &[("class", "area"), ("id", fragment(area))], &[
+      Parts.words("h2", "", area.name),
+      Parts.box("ul", "units", area.units.map(|unit: Unit| H.tag("li", &[Parts.box("div", "unit-name", [Parts.link("/" + Units.href(&unit), "", unit.prefix), staged(unit.stage)]), H.tag("p", &[Parts.prose(unit.summary)])])))
+    ])
+}
+
+/// The reference index.
+export fn page(areas: &Array[Layer]) -> Html {
+  Parts.box("div", "index wrap", [
+      Parts.box("header", "head", [
+          Parts.words("h1", "", "API reference"),
+          Parts.words("p", "", "Every public module, type, and function of the four packages, read from their source. Start with the SDK. The protocol under it is still being built, and each part says how far it is."),
+          Explorer.form(&Request{words: "", kind: "", unit: "", page: 1}),
+          legend()
+        ]),
+      H.fragment(&areas.map(|area: Layer| section(&area)))
+    ])
+}

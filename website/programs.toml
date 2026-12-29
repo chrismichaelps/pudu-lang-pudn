@@ -1,0 +1,50 @@
+# What the API reference covers beyond the protocol units of ../packages/core/units.toml: the
+# packages programs are written against, in the order a reader meets them. `source` is the folder a
+# unit's modules are read from, and `files` narrows them.
+#
+# `running` names the protocol units whose work a PUDN session does today. The others are written
+# and tested as a library, and the reference says that no session uses them yet.
+
+running = ["core", "native", "block", "object", "transport", "discovery", "exchange", "stream"]
+
+[[layer]]
+rank = 10
+name = "For your programs"
+
+[[layer]]
+rank = 11
+name = "Player and app"
+
+[[unit]]
+name = "sdk"
+module = "PudnSdk"
+layer = 10
+status = "active"
+stage = "running"
+source = "packages/sdk/src"
+summary = "Open a session inside your program, share files and folders, download links, and read a file while it arrives"
+requires = []
+tiers = ["Native"]
+
+[[unit]]
+name = "player"
+module = "PudnPlayer"
+layer = 11
+status = "active"
+stage = "running"
+source = "packages/player/src"
+summary = "Publish a media file, check its pieces, and serve it to a player by byte range"
+requires = []
+tiers = ["Native"]
+
+[[unit]]
+name = "desktop"
+module = "PudnDesktop"
+layer = 11
+status = "active"
+stage = "running"
+source = "packages/desktop/src"
+files = ["PudnDesktop/*.pudu"]
+summary = "The desktop app over the SDK: its library, its intake of links and files, and the calls its page makes"
+requires = ["sdk"]
+tiers = []

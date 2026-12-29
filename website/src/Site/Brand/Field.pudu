@@ -1,0 +1,49 @@
+/** @Site.Brand.Field — the picture behind banners and cards: a field of small squares, one step of a wave in each
+ *
+ * A square's value is a sine of its row, and the wave grows shorter to the right. The left side is
+ * calm, where the words stand, and the right side is quick. It is published at one pixel a square,
+ * a kilobyte in all, and the browser enlarges it without smoothing.
+ */
+
+module Site.Brand.Field
+
+import Std.Math.Float as Float
+import Std.Option as Option
+import Site.Brand.Palette as Palette
+
+const COLUMNS: Int = 144
+const ROWS: Int = 56
+
+/// Steps between the darkest square and the brightest.
+const STEPS: Float = 23.0
+
+/// The wave's length at the left edge, and how many columns make it five times shorter.
+const LONGEST: Float = 526.0
+const SHORTENING: Float = 36.0
+
+/// The place of a square between the darkest and the brightest, 0 to 1.
+fn value(column: Int, row: Int) -> Float {
+  let length = LONGEST / Option.unwrapOr(Float.powf(5.0, Float.fromInt(column) / SHORTENING), 1.0)
+
+  Float.round((Float.sin(Float.fromInt(row) / length) + 1.0) / 2.0 * STEPS) / STEPS
+}
+
+/// A colour part way between two others, as the numbers of a pixel.
+fn between(from: &Array[Int], to: &Array[Int], part: Float) -> Str {
+  (0..3).toArray().map(|at: Int| Option.unwrapOr(Float.toInt(Float.round(Float.fromInt(from[at]) + Float.fromInt(to[at] - from[at]) * part)), 0).toText()).join(" ")
+}
+
+/// The field as a plain pixmap, which `icons/build.sh` turns into the published picture.
+export fn pixmap() -> Str {
+  var lines = ["P3", COLUMNS.toText() + " " + ROWS.toText(), "255"]
+
+  for row in 0..ROWS {
+    for column in 0..COLUMNS {
+      let held = value(column, row) * 2.0
+
+      lines = lines.push(if held < 1.0 { between(&Palette.FIELD_LOW, &Palette.FIELD_MIDDLE, held) } else { between(&Palette.FIELD_MIDDLE, &Palette.FIELD_HIGH, held - 1.0) })
+    }
+  }
+
+  lines.join("\n") + "\n"
+}

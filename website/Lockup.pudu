@@ -1,0 +1,41 @@
+/** @Website.Lockup — writes the mark, the field behind banners, the "PUDN Foundation" lockups, and the icons, here and in the desktop app */
+module Lockup
+
+import Std.Io as Io
+import Site.Brand.Field as Field
+import Site.Brand.Mark as Mark
+
+/// The folder published as `public/`, the one published at the root, and the desktop app's.
+const OUT: Str = "template/public/"
+const ICONS: Str = "icons/"
+const APP: Str = "../packages/desktop/assets/"
+
+/// Writes every brand file, stopping at the first that cannot be written.
+fn main() -> Int {
+  let files = [
+    (OUT + "mark.svg", Mark.mark(Mark.OnLight)),
+    (OUT + "mark-white.svg", Mark.mark(Mark.OnRed)),
+    (OUT + "lockup-dark.svg", Mark.lockup(Mark.OnDark)),
+    (OUT + "lockup-light.svg", Mark.lockup(Mark.OnLight)),
+    (OUT + "lockup-red.svg", Mark.lockup(Mark.OnRed)),
+    (OUT + "wordmark-dark.svg", Mark.wordmark(Mark.OnDark)),
+    (OUT + "wordmark-light.svg", Mark.wordmark(Mark.OnLight)),
+    (OUT + "avatar.svg", Mark.icon()),
+    (OUT + "app-icon.svg", Mark.app()),
+    (ICONS + "field.ppm", Field.pixmap()),
+    (ICONS + "icon.svg", Mark.icon()),
+    (APP + "icon.svg", Mark.app())
+  ]
+
+  for (name, drawing) in files {
+    match Io.write(name, drawing) {
+      case Ok(_) => {}
+      case Err(problem) => {
+        let _ = Io.writeErrorLine("Lockup.pudu: " + problem)
+        return 1
+      }
+    }
+  }
+
+  0
+}

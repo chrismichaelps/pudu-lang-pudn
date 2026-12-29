@@ -1,0 +1,31 @@
+/** @Site.View.Film — the film of the site, with the row its pieces arrive in
+ *
+ * The browser asks for the parts of the film it needs, and assets/pages.js answers from checked
+ * blocks. The script of the page fills the row as they come.
+ */
+
+module Site.View.Film
+
+import Std.Html.Build {Building}
+import Std.Html.Build as H
+import Std.Html as Html
+import Site.Assets as Assets
+import Site.Constants as Constants
+
+/// The page the film stands on.
+export const PAGE: Str = "/learn/watch"
+
+/// What the film shows, for someone who cannot see it.
+const TOLD: Str = "In red and white, a ball is let go and draws its line as it bounces: this is the film. The view steps back, and the film is one long strip that comes apart into 12 pieces. Three people each keep a copy. Someone types a link that begins with pudn://, and pieces leave the three copies and take their places in an empty row. The ball starts to bounce on the screen while most places are still empty. One piece arrives whose line does not meet its neighbours; it turns black and drops out, and the right one follows from another copy. The viewer skips ahead, and the pieces for that part arrive first. At the end the ball becomes the circle in the PUDN eye, beside the words: Share a file with a link. Play it while it arrives."
+
+/// The player.
+export fn player(version: Str) -> Html.Html {
+  H.figure().class("film").holding([
+      H.tag("video").at("controls", "").at("playsinline", "").at("preload", "none").at("width", "1920").at("height", "1080").at("poster", Assets.versioned(Constants.FILM_STILL_PATH, version)).at("src", Assets.versioned(Constants.FILM_PATH, version)).label("How a film travels in pieces, 38 seconds, without sound"),
+      H.div().class("pieces").flag("hidden").at("aria-hidden", "true"),
+      H.tag("figcaption").holding([
+          H.p().class("film-told").says("This film is a PUDN. It has no sound."),
+          H.details().holding([H.summary().says("What the film shows"), H.p().says(TOLD)])
+        ])
+    ]).html()
+}

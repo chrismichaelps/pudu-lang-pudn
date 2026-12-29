@@ -1,0 +1,20 @@
+/** @Site.Brand.Palette — the brand colours, the only place a brand hex value is written for generated artwork */
+module Site.Brand.Palette
+
+/// The red every PUDN surface is recognised by. White words on it stay readable at text size.
+export const RED: Str = "#E3271B"
+
+/// The app tile, at its top edge and at its bottom edge.
+export const TILE_TOP: Str = "#F0392B"
+export const TILE_BOTTOM: Str = "#CB1C11"
+
+/// Words on a light ground.
+export const INK: Str = "#1B0D0C"
+
+/// Words on a dark or red ground, and the mark on red.
+export const WHITE: Str = "#FFFFFF"
+
+/// The field behind banners and cards, from its troughs over its middle to its crests: red, green, and blue.
+export const FIELD_LOW: Array[Int] = [28, 5, 8]
+export const FIELD_MIDDLE: Array[Int] = [109, 16, 28]
+export const FIELD_HIGH: Array[Int] = [240, 68, 44]

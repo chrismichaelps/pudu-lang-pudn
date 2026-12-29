@@ -1,0 +1,97 @@
+/** @Site.ObjectsTest — a page is a PUDN object: the same root as every peer, whole blocks, and a frame other pages share */
+module ObjectsTest
+
+import Std.Bytes as Bytes
+import Std.Test as Test
+import PuduLangDocgen as Docgen
+import PuduLangValidator.Validator as Validator
+import Rules as Rules
+import Site.Publish.Objects {Block, Piece}
+import Site.Publish.Objects as Objects
+
+/** @Site.ObjectsTest.RootFacts — an object the `pudn` command described before */
+type RootFacts = { root: Str, count: Int }
+
+/** @Site.ObjectsTest.PageFacts — two pages with one frame, as text and as blocks */
+type PageFacts = { bare: Str, whole: Str, starts: Array[Bool], shared: Array[Bool], own: Array[Bool], odd: Int }
+
+/** @Site.ObjectsTest.FileFacts — two files with the same content, published as objects */
+type FileFacts = { paths: Array[Str], sizes: Array[Int] }
+
+/// What `pudn create --block-size 2048` answers for four blocks of `x` and the word `end`.
+const KNOWN: Str = "75dd21627b48ede55bb83ce969500556a05de36168c2464abe4714e523dec128"
+
+fn page(title: Str, words: Str) -> Str { "<!doctype html><link><title>" + title + "</title><a class=\"skip\" href=\"#main\">Skip</a><header></header><main id=\"main\">" + words + "</main><footer></footer></html>" }
+
+fn held(source: Str) -> Array[Block] { Objects.blocks(&Objects.filled(&Objects.pieces(source), blank())) }
+
+fn blank() -> Str { (0..Objects.BLOCK).toArray().map(|_place: Int| " ").join("") }
+
+fn digests(blocks: &Array[Block]) -> Array[Str] { blocks.map(|block: Block| block.digest) }
+
+fn rootFacts() -> RootFacts {
+  let content = (0..4 * Objects.BLOCK).toArray().map(|_place: Int| "x").join("") + "end"
+  let blocks = Objects.blocks(&[Piece{text: content, common: false}])
+
+  RootFacts{root: Objects.root(&digests(&blocks)), count: blocks.length()}
+}
+
+fn pageFacts() -> PageFacts {
+  let source = page("One", "Words with é in them")
+  let one = held(source)
+  let two = held(page("Two", "Other words"))
+  let filled = Objects.filled(&Objects.pieces(source), blank())
+  let same = (0..one.length()).toArray().map(|at: Int| one[at].digest == two[at].digest)
+
+  PageFacts {
+    bare: source,
+    whole: filled.map(|piece: Piece| piece.text.trim()).join(""),
+    starts: filled.slice(0, filled.length() - 1).map(|piece: Piece| piece.text.toBytes().length() % Objects.BLOCK == 0),
+    shared: one.map(|block: Block| block.common),
+    own: same,
+    odd: Objects.pieces("<p>no frame</p>").length()
+  }
+}
+
+fn fileFacts() -> FileFacts {
+  let content = Bytes.fromText((0..20000).toArray().map(|_place: Int| "y").join(""))
+  let found = Objects.fileObjects(&[Docgen.Resource{path: "assets/a.css", content: content}, Docgen.Resource{path: "assets/b.css", content: content}])
+  let blocks = found.filter(|file: Docgen.Resource| file.path.startsWith("blocks/"))
+
+  FileFacts {
+    paths: found.filter(|file: Docgen.Resource| file.path.startsWith("pages/")).map(|file: Docgen.Resource| file.path),
+    sizes: blocks.map(|file: Docgen.Resource| file.content.length())
+  }
+}
+
+fn fileSchema() -> Validator.Validator[FileFacts] {
+  Rules.schema([
+      Rules.check("paths", |f: FileFacts| f.paths, |v: Array[Str]| v == ["pages/assets/a.css.pudn", "pages/assets/b.css.pudn"], "FileDescriptors", "Every file has a descriptor beside its address."),
+      Rules.check("sizes", |f: FileFacts| f.sizes, |v: Array[Int]| v == [16384, 3616], "FileBlocks", "Files with the same content share their blocks.")
+    ])
+}
+
+fn rootSchema() -> Validator.Validator[RootFacts] {
+  Rules.schema([
+      Rules.check("root", |f: RootFacts| f.root, |v: Str| v == KNOWN, "ObjectRoot", "The root is the one the pudn command computes."),
+      Rules.check("count", |f: RootFacts| f.count, |v: Int| v == 5, "ObjectCount", "The last block may be short.")
+    ])
+}
+
+fn pageSchema() -> Validator.Validator[PageFacts] {
+  Rules.schema([
+      Rules.check("whole", |f: PageFacts| f.whole == f.bare, |v: Bool| v, "PageWhole", "Filling a page adds spaces and nothing else."),
+      Rules.check("starts", |f: PageFacts| f.starts, |v: Array[Bool]| v == [true, true, true, true], "PageStarts", "Every piece begins on a block."),
+      Rules.check("shared", |f: PageFacts| f.shared, |v: Array[Bool]| v == [true, false, true, false, true], "PageShared", "The frame is marked as shared, and the title and the text are not."),
+      Rules.check("own", |f: PageFacts| f.own, |v: Array[Bool]| v == [true, false, true, false, true], "PageOwn", "Two pages hold the same frame blocks."),
+      Rules.check("odd", |f: PageFacts| f.odd, |v: Int| v == 1, "PageOdd", "A page without the frame is kept in one piece.")
+    ])
+}
+
+fn main() -> Int {
+  Rules.report(&Test.suite("Objects", &[
+        Test.that("a root agrees with every peer", Rules.holds(&rootSchema(), rootFacts())),
+        Test.that("pages share the blocks of their frame", Rules.holds(&pageSchema(), pageFacts())),
+        Test.that("files are published by their blocks", Rules.holds(&fileSchema(), fileFacts()))
+      ]))
+}

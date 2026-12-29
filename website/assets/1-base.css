@@ -1,0 +1,130 @@
+/* Tokens, type, and the parts every page shares. */
+@font-face {
+  font-family: "Funnel Display";
+  src: url("/public/fonts/funnel-display.woff2?v={{version}}") format("woff2");
+  font-weight: 300 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Funnel Sans";
+  src: url("/public/fonts/funnel-sans.woff2?v={{version}}") format("woff2");
+  font-weight: 300 800;
+  font-display: swap;
+}
+
+/* Arial drawn at the fonts' width and height, so the swap moves little. */
+@font-face {
+  font-family: "Funnel Stand-in";
+  src: local("Arial");
+  size-adjust: 104%;
+  ascent-override: 96%;
+  descent-override: 24%;
+  line-gap-override: 0%;
+}
+
+:root {
+  --font: "Funnel Sans", "Funnel Stand-in", Arial, sans-serif;
+  --font-display: "Funnel Display", "Funnel Stand-in", Arial, sans-serif;
+  --font-docs: var(--font);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --header: 68px;
+  /* What a notch, a camera, or a rounded corner takes from each side. */
+  --left: max(32px, env(safe-area-inset-left));
+  --right: max(32px, env(safe-area-inset-right));
+  --below: env(safe-area-inset-bottom, 0px);
+  --ease: cubic-bezier(.2, .7, .2, 1);
+
+  /* The brand keeps these in both themes. */
+  --red: #e3271b;
+  --red-deep: #c31d12;
+  --night: #2a0705;
+  --lamp: #ffdcae;
+  --action: var(--red);
+  --action-hover: var(--red-deep);
+
+  --bg: #fff;
+  --bg-pale: #fbf1ef;
+  --bg-code: #faf4f3;
+  --heading: #1b0d0c;
+  --text: #2c1c1a;
+  --text-soft: #6b5552;
+  --line: #ecdcd9;
+  --line-strong: #a58d89;
+  --link: #c31d12;
+  --link-hover: #8f120a;
+  --name: #a3170d;
+  --tint: #ffe1dc;
+  --hl-k: #a3170d; --hl-s: #6a4a00; --hl-c: #7a6461; --hl-n: #7b2a63; --hl-l: #6a4a00; --hl-t: #14566b;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #150c0b; --bg-pale: #211514; --bg-code: #211514;
+  --heading: #fff5f3; --text: #eadedc; --text-soft: #b9a3a0; --line: #3a2826; --line-strong: #85706d;
+  --link: #ff8a7f; --link-hover: #ffb9b1; --name: #ff9b91; --tint: #4a1712;
+  --hl-k: #ff9b91; --hl-s: #e6c07a; --hl-c: #b9a3a0; --hl-n: #e7a5cf; --hl-l: #e6c07a; --hl-t: #8fcadc;
+  color-scheme: dark;
+}
+
+*, ::before, ::after { box-sizing: border-box; }
+html { -webkit-tap-highlight-color: #e3271b26; scroll-padding-top: calc(var(--header) + 20px); -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16.5px/1.6 var(--font); }
+img, svg { display: block; }
+a { color: var(--link); text-decoration: none; }
+a:hover { color: var(--link-hover); text-decoration: underline; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+h1, h2, h3, h4, p { margin: 0; }
+code, pre { font-family: var(--font-mono); }
+
+.skip { position: absolute; left: -9999px; }
+a.skip:focus { left: 12px; top: 12px; z-index: 60; padding: 10px 16px; background: var(--bg); color: var(--link); }
+.wrap { width: 100%; max-width: 1304px; margin: 0 auto; padding: 0 var(--right) 0 var(--left); }
+
+.button {
+  display: inline-block; padding: 13px 24px; border: 1.5px solid transparent; border-radius: 999px;
+  font: 600 16px/20px var(--font); text-align: center;
+}
+.button:hover { text-decoration: none; }
+.button.is-solid { background: var(--action); color: #fff; }
+.button.is-solid:hover { background: var(--action-hover); color: #fff; }
+.button.is-outline { border-color: currentColor; background: none; color: inherit; }
+.button.is-outline:hover { background: color-mix(in srgb, currentColor 13%, transparent); color: inherit; }
+.button.is-quiet { border-color: var(--line-strong); color: var(--text); padding: 9px 18px; }
+.button.is-quiet:hover { background: var(--bg-pale); }
+.buttons { display: flex; flex-wrap: wrap; gap: 12px; }
+/* On red the strongest button is the white one. */
+:is(.hero, .is-red) .button.is-solid { background: #fff; color: var(--red-deep); }
+:is(.hero, .is-red) .button.is-solid:hover { background: #ffe1dc; color: var(--red-deep); }
+:is(.footer, .hero, .banner) :focus-visible { outline-color: #fff; }
+
+mark { background: none; color: var(--link); font-weight: 700; }
+::highlight(filter) { color: var(--link); text-decoration: underline; }
+kbd { display: inline-block; min-width: 24px; padding: 1px 6px; border-radius: 6px; background: var(--bg-pale); font: 13px/18px var(--font); text-align: center; }
+
+.to-top {
+  position: fixed; right: max(20px, env(safe-area-inset-right)); bottom: calc(20px + var(--below)); z-index: 30;
+  display: grid; place-items: center; width: 46px; height: 46px; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--bg); color: var(--text); visibility: hidden; opacity: 0;
+}
+.to-top.is-shown { visibility: visible; opacity: 1; }
+.to-top:hover { background: var(--action); border-color: var(--action); color: #fff; }
+.to-top svg { width: 18px; height: 18px; fill: currentColor; }
+
+/* The line along the top edge while the next page is on its way. */
+html::before { content: ""; position: fixed; top: 0; left: 0; z-index: 100; width: 100%; height: 3px; background: var(--red); transform: scaleX(0); transform-origin: left; pointer-events: none; }
+html[data-leaving]::before { transform: scaleX(.6); }
+
+@media (max-width: 760px) { :root { --left: max(20px, env(safe-area-inset-left)); --right: max(20px, env(safe-area-inset-right)); } }
+
+/* Motion is an addition: without it every page is complete and in its final place. */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition { navigation: auto; }
+  ::view-transition-group(*) { animation-duration: .22s; }
+  html { scroll-behavior: smooth; }
+  html[data-leaving]::before { transform: scaleX(.92); transition: transform 6s cubic-bezier(.05, .8, .2, 1); }
+  .masthead { view-transition-name: masthead; }
+  .button, .to-top, .tool, .find-open, .options label { transition: background-color .18s, border-color .18s, color .18s, opacity .2s, visibility .2s, transform .18s var(--ease); }
+  .button:active, .to-top:active { transform: scale(.97); }
+}

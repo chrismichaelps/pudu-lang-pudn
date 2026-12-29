@@ -1,0 +1,34 @@
+/** @Site.Constants — names and addresses more than one view uses */
+module Site.Constants
+
+export const SITE_NAME: Str = "PUDN Foundation"
+
+export const SITE_DESCRIPTION: Str = "Share a file with a link and play it while it arrives. PUDN is an open network that moves files straight between computers and checks every piece."
+
+export const ORGANIZATION_URL: Str = "https://github.com/chrismichaelps"
+
+/// The repository PUDN is developed in.
+export const REPOSITORY_URL: Str = "https://github.com/chrismichaelps/pudu-lang-pudn"
+
+export const LICENSE_URL: Str = "https://www.apache.org/licenses/LICENSE-2.0"
+
+/// The colour a browser gives its own frame: the one the home page opens with.
+export const THEME_COLOR: Str = "#E3271B"
+
+/// Icons keep their addresses for good: browsers and search engines ask for them without reading a page.
+export const FAVICON_PATH: Str = "/favicon.ico"
+export const ICON_PATH: Str = "/icon.svg"
+export const TOUCH_ICON_PATH: Str = "/apple-touch-icon.png"
+export const SMALL_ICON_PATH: Str = "/icon-192.png"
+export const LARGE_ICON_PATH: Str = "/icon-512.png"
+export const MANIFEST_PATH: Str = "/site.webmanifest"
+
+export const SOCIAL_IMAGE_PATH: Str = "/public/cover.png"
+export const SOCIAL_IMAGE_ALT: Str = "PUDN: share a file with a link, play it while it arrives. The words stand beside the PUDN eye, white on red"
+export const FONT_PATHS: Array[Str] = ["/public/fonts/funnel-display.woff2", "/public/fonts/funnel-sans.woff2"]
+export const FILM_PATH: Str = "/public/film.mp4"
+export const FILM_STILL_PATH: Str = "/public/film.webp"
+export const APP_PATH: Str = "/public/app.webp"
+
+/// Where the API explorer answers.
+export const EXPLORER_PATH: Str = "/explore"

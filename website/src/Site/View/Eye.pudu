@@ -1,0 +1,12 @@
+/** @Site.View.Eye — the mark drawn large, beside the words of the first page */
+
+module Site.View.Eye
+
+import Std.Html as H
+import Std.Html {Html}
+import Site.Brand.Mark as Mark
+
+/// The drawing. The words beside it say what it shows, so it is not read aloud.
+export fn drawing() -> Html {
+  H.trusted("<svg class=\"eye\" viewBox=\"0 0 440 480\" aria-hidden=\"true\">" + Mark.lids("#fff") + "<g fill=\"#fff\">" + Mark.IRIS + "</g></svg>")
+}

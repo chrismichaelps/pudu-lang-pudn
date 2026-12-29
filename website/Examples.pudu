@@ -1,0 +1,127 @@
+/** @Website.Examples — type-checks every program printed in the tutorials and the blog against the SDK in this repository
+ *
+ * Run it from the repository's root: `pudu run website/Examples.pudu`, or with the names of pages
+ * to check only those. A program is a fenced `pudu` block that declares a module. The programs open
+ * sessions and move files, so they are checked and not run.
+ */
+
+module Examples
+
+import Std.Env as Env
+import Std.Io as Io
+import Std.Process as Process
+
+/// Where pages with programs are kept, and the package the programs are written into.
+const FOLDERS: Array[Str] = ["website/docs/learn", "website/docs/blog"]
+const OUT: Str = "website/.build/examples"
+const FENCE: Str = "```"
+
+/// The package a reader would write: one dependency, the SDK.
+const MANIFEST: Str = "[package]\nname = \"pudn-examples\"\nversion = \"0.1.0\"\nlanguage = \">=0.1.6 <0.2.0\"\nsource = \"src\"\n\n[dependencies]\npudn = \{ path = \"../../../packages/sdk/src\" \}\n"
+
+/** @Website.Examples.Block — a fenced block */
+type Block = { language: Str, lines: Array[Str] }
+
+/** @Website.Examples.Program — a printed program and the page it is on */
+type Program = { page: Str, name: Str, source: Str }
+
+/// The fenced blocks of a page, in order.
+fn blocks(lines: &Array[Str]) -> Array[Block] {
+  var found: Array[Block] = []
+  var held: Array[Str] = []
+  var language = ""
+  var inside = false
+
+  for line in *lines {
+    if line.startsWith(FENCE) {
+      if inside { found = found.push(Block{language: language, lines: held}) } else {
+        language = line.drop(FENCE.length()).trim()
+        held = []
+      }
+
+      inside = !inside
+    } else if inside { held = held.push(line) }
+  }
+
+  found
+}
+
+/// The module a block declares, or nothing for a fragment.
+fn declared(block: &Block) -> Option[Str] {
+  let heads = block.lines.filter(|line: Str| line.startsWith("module "))
+
+  if block.language != "pudu" || heads.isEmpty() { None } else { Some(heads[0].drop(7).trim()) }
+}
+
+/// The programs of a page.
+fn programs(page: Str, lines: &Array[Str]) -> Array[Program] {
+  var found: Array[Program] = []
+
+  for held in blocks(lines) {
+    if let Some(name) = declared(&held) { found = found.push(Program{page: page, name: name, source: held.lines.join("\n") + "\n"}) }
+  }
+
+  found
+}
+
+/// Checks one program in the package of examples.
+fn verify(held: &Program) -> Result[(), Str] {
+  Io.write(OUT + "/src/" + held.name + ".pudu", held.source)?
+
+  let seen = Process.runIn(OUT, "pudu", &["check", "src/" + held.name + ".pudu"])?
+
+  if Process.isSuccess(&seen) { Ok(()) } else { Err(held.page + ": " + held.name + "\n" + seen.output + seen.errors) }
+}
+
+/// Checks the pages named, or every page, and answers how many programs were run.
+fn checked(only: &Array[Str]) -> Result[Int, Str] {
+  var count = 0
+
+  for folder in FOLDERS {
+    for page in Io.list(folder)?.filter(|name: Str| name.endsWith(".md") && (only.isEmpty() || only.contains(name.replace(".md", "")))) {
+      for held in programs(page, &Io.readLines(folder + "/" + page)?) {
+        verify(&held)?
+
+        let _ = Io.writeLine("ok " + page + " " + held.name)
+
+        count = count + 1
+      }
+    }
+  }
+
+  Ok(count)
+}
+
+/// Makes the package the programs are checked in, with the SDK resolved.
+fn prepare() -> Result[(), Str] {
+  for folder in ["website/.build", OUT, OUT + "/src"] {
+    if !Io.exists(folder) { Io.makeDirectory(folder)? }
+  }
+
+  Io.write(OUT + "/pudu.toml", MANIFEST)?
+
+  let ready = Process.runIn(OUT, "pudu", &["install"])?
+
+  if Process.isSuccess(&ready) { Ok(()) } else { Err(ready.output + ready.errors) }
+}
+
+fn run() -> Result[Int, Str] {
+  prepare()?
+
+  checked(&Env.all())
+}
+
+fn main() -> Int {
+  match run() {
+    case Ok(count) => {
+      let _ = Io.writeLine("checked " + count.toText() + " programs")
+
+      if count == 0 { 1 } else { 0 }
+    }
+    case Err(problem) => {
+      let _ = Io.writeErrorLine("Examples.pudu: " + problem)
+
+      1
+    }
+  }
+}

@@ -1,0 +1,145 @@
+/** @Site.Facts.Units — the layers and units of every package, read from their manifests */
+module Site.Facts.Units
+
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import Std.Toml.Read as TomlRead
+import Std.Toml as Toml
+import Site.Types {Table}
+
+/** @Site.Facts.Units.Stage — how far a unit has come */
+export type Stage = Running | Building derives Show, Ord
+
+/** @Site.Facts.Units.StageInfo — the key a manifest names a stage by, the word readers see, and what it means */
+export type StageInfo = { key: Str, label: Str, summary: Str }
+
+/// Every stage, the finished one first.
+export const STAGES: Array[Stage] = [Running, Building]
+
+/// The facts of each stage, prebuilt.
+const INFOS: Table[Stage, StageInfo] = mapOf([
+    (Running, StageInfo{key: "running", label: "Running", summary: "A PUDN session does this work today."}),
+    (Building, StageInfo{key: "building", label: "Being built", summary: "Written and tested as a library. No session uses it yet."})
+  ])
+
+/// The facts of a stage.
+export fn info(stage: Stage) -> StageInfo { Option.unwrapOr(INFOS.get(stage), StageInfo{key: "", label: "", summary: ""}) }
+
+/// Stages by the key a manifest names them by.
+const BY_KEY: Map[Str, Stage] = mapOf(STAGES.map(|stage: Stage| (info(stage).key, stage)))
+
+/** @Site.Facts.Units.Origin — what a manifest leaves unsaid: the folder its modules are read from, and its running units */
+export type Origin = { source: Str, running: Array[Str] }
+
+/** @Site.Facts.Units.Unit — one unit: its name, module prefix, layer, purpose, stage, where it is read from, and what it may import */
+export type Unit = { name: Str, prefix: Str, layer: Int, summary: Str, stage: Stage, source: Str, files: Array[Str], platform: Str, requires: Array[Str], tiers: Array[Str] }
+
+/** @Site.Facts.Units.Layer — a rank of the dependency order with the units that sit on it */
+export type Layer = { rank: Int, name: Str, units: Array[Unit] }
+
+/// The text at `key`, empty when absent.
+fn text(entry: &Toml.Toml, key: Str) -> Str {
+  let Some(found) = Toml.field(entry, key) else { return "" }
+
+  Option.unwrapOr(Toml.asText(&found), "")
+}
+
+/// The whole number at `key`, or -1.
+fn whole(entry: &Toml.Toml, key: Str) -> Int {
+  let Some(found) = Toml.field(entry, key) else { return -1 }
+
+  Option.unwrapOr(Toml.asWhole(&found), -1)
+}
+
+/// The entries of a list at `key`.
+fn listAt(document: &Toml.Toml, key: Str) -> Array[Toml.Toml] {
+  let Some(found) = Toml.field(document, key) else { return [] }
+
+  Option.unwrapOr(Toml.asList(&found), [])
+}
+
+/// The texts of a list at `key`.
+fn texts(entry: &Toml.Toml, key: Str) -> Array[Str] { listAt(entry, key).map(|held: Toml.Toml| Option.unwrapOr(Toml.asText(&held), "")) }
+
+/// The units a manifest names as running, for the manifest that lists them.
+export fn runningIn(source: Str) -> Array[Str] {
+  match TomlRead.read(source) {
+    case Ok(found) => texts(&found, "running")
+    case Err(_) => []
+  }
+}
+
+/// The stage of a unit: the one its entry names, or the one its place among the running units gives.
+fn stageOf(entry: &Toml.Toml, origin: &Origin) -> Stage {
+  match BY_KEY.get(text(entry, "stage")) {
+    case Some(found) => found
+    case None => if origin.running.contains(text(entry, "name")) { Running } else { Building }
+  }
+}
+
+/// The folder a unit is read from: its own, or the one of its manifest.
+fn sourceOf(entry: &Toml.Toml, origin: &Origin) -> Str {
+  let own = text(entry, "source")
+
+  if own.isEmpty() { origin.source } else { own }
+}
+
+/// The layers of a manifest, in its order, each holding its active units. An active unit on a
+/// layer that is not declared is refused, because no page would show it.
+export fn parse(source: Str, origin: &Origin) -> Result[Array[Layer], Str] {
+  let document = match TomlRead.read(source) {
+    case Ok(found) => found
+    case Err(problem) => { return Err("the unit manifest does not parse: " + problem.toText()) }
+  }
+
+  var units: Array[Unit] = []
+
+  for entry in listAt(&document, "unit") {
+    if text(&entry, "status") == "active" {
+      units = units.push(
+        Unit {
+          name: text(&entry, "name"),
+          prefix: text(&entry, "module"),
+          layer: whole(&entry, "layer"),
+          summary: text(&entry, "summary"),
+          stage: stageOf(&entry, origin),
+          source: sourceOf(&entry, origin),
+          files: texts(&entry, "files"),
+          platform: texts(&entry, "platform").join(", "),
+          requires: texts(&entry, "requires"),
+          tiers: texts(&entry, "tiers")
+        }
+      )
+    }
+  }
+
+  var layers: Array[Layer] = []
+
+  for entry in listAt(&document, "layer") {
+    let rank = whole(&entry, "rank")
+
+    layers = layers.push(Layer{rank: rank, name: text(&entry, "name"), units: units.filter(|unit: Unit| unit.layer == rank)})
+  }
+
+  if layers.isEmpty() { return Err("the unit manifest declares no layers") }
+
+  for unit in units { if layers.filter(|layer: Layer| layer.rank == unit.layer).isEmpty() { return Err("the unit " + unit.name + " is on a layer its manifest does not declare") } }
+
+  Ok(layers)
+}
+
+/// Every unit, in layer order.
+export fn all(layers: &Array[Layer]) -> Array[Unit] {
+  var units: Array[Unit] = []
+
+  for layer in *layers { units = units.concat(layer.units) }
+
+  units
+}
+
+/// The page a unit's module opens at, relative to the site root.
+export fn href(unit: &Unit) -> Str { folder(unit) + "/index.html" }
+
+/// The folder a unit's reference pages are published in.
+export fn folder(unit: &Unit) -> Str { "api/" + unit.name }

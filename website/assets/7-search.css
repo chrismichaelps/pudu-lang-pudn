@@ -1,0 +1,111 @@
+/* Search: the dialog, the explorer, and the tiles, kinds, and fields they share. */
+.find-icon { flex: none; color: var(--text-soft); }
+.find-open .find-icon { color: inherit; }
+.find-icon svg { width: 17px; height: 17px; fill: currentColor; }
+
+/* The kinds a search is narrowed to: buttons in the dialog, links in the explorer. */
+.scopes { display: flex; gap: 6px; }
+.scopes > * { flex: none; padding: 8px 15px; border: 0; border-radius: 999px; background: none; color: var(--text-soft); font-size: 15px; line-height: 20px; white-space: nowrap; }
+.scopes > :hover { background: var(--bg-pale); color: var(--text); text-decoration: none; }
+.scopes > :is([aria-pressed="true"], [aria-current]) { background: var(--night); color: #fff; font-weight: 600; }
+[data-theme="dark"] .scopes > :is([aria-pressed="true"], [aria-current]) { background: var(--red); }
+
+/* The dialog hangs from the masthead, as wide as a page's text, on the same ground. */
+.search { position: fixed; inset: 0 0 auto; width: min(860px, 100vw - 48px); max-width: none; max-height: min(720px, 100dvh - 40px); margin: 14px auto 0; padding: 0; border: 0; border-radius: 26px; background: var(--bg); color: var(--text); box-shadow: 0 40px 90px -30px #2a0705b3; overflow: hidden; }
+[data-theme="dark"] .search { box-shadow: 0 0 0 1px var(--line), 0 40px 90px -30px #000; }
+.search[open] { display: flex; flex-direction: column; }
+.search::backdrop { background: #7d120b8c; }
+html:has(.search[open]) { overflow: hidden; scrollbar-gutter: stable; }
+.search-form { display: flex; flex: none; align-items: center; gap: 16px; padding: 14px 20px 6px 36px; }
+.search-form .find-icon { color: var(--red); }
+.search-form .find-icon svg { width: 24px; height: 24px; }
+.search-form input { flex: 1; min-width: 0; height: 72px; padding: 0; border: 0; outline: 0; background: none; color: var(--heading); font: 600 clamp(21px, 2.6vw, 28px)/1.2 var(--font-display); letter-spacing: -.01em; }
+.search-form input::placeholder { color: var(--text-soft); opacity: 1; font-weight: 500; }
+.search-form input::-webkit-search-cancel-button { display: none; }
+.search-close { display: grid; place-items: center; min-width: 48px; height: 44px; padding: 0; border: 0; border-radius: 999px; background: none; color: var(--text-soft); }
+.search-close:hover { background: var(--bg-pale); color: var(--text); }
+.search-close span { display: none; }
+.search-close svg { width: 17px; height: 17px; fill: currentColor; }
+.search .scopes { flex: none; padding: 2px 24px 18px; overflow-x: auto; scrollbar-width: none; }
+.search-start, .search-answer { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 20px 24px; scroll-padding: 16px; scrollbar-width: thin; }
+.search h2, .told { padding: 8px 16px; color: var(--text-soft); font: 500 15px/22px var(--font); overflow-wrap: anywhere; }
+.search-start ul { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 16px; padding: 0 16px; list-style: none; }
+.search-start li a { display: grid; gap: 2px; height: 100%; padding: 18px 20px; border-radius: 16px; background: var(--bg-pale); color: var(--text); line-height: 23px; }
+.search-start li a:hover { background: var(--tint); text-decoration: none; }
+.search-start strong { color: var(--heading); font: 600 19px/25px var(--font-display); }
+.search-start li span { color: var(--text-soft); font-size: 15px; }
+.tries { display: flex; flex-wrap: wrap; gap: 4px 22px; padding: 0 16px; }
+.tries a { padding: 6px 0; font-weight: 500; text-decoration: underline; text-underline-offset: 4px; }
+
+.option { display: grid; grid-template-columns: minmax(0, 1fr) 18px; align-items: center; gap: 1px 14px; padding: 12px 18px 12px 16px; border-radius: 14px; color: var(--text); }
+.option:hover { color: var(--text); text-decoration: none; }
+.option-name, .option-text { grid-column: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.option-name { font: 600 17px/24px var(--font); }
+.option-text { color: var(--text-soft); font-size: 15px; line-height: 21px; }
+/* The option Enter opens has an arrow as well as a ground, so it does not rest on a faint colour. A
+   finger opens what it touches, and nothing is marked for it. */
+@media (hover: hover) { .option[aria-selected="true"] { background: var(--tint); } }
+.option[aria-selected="true"]::after { content: ""; grid-area: 1 / 2 / 3 / 3; width: 8px; height: 8px; border: solid var(--link); border-width: 2px 2px 0 0; transform: rotate(45deg); }
+.option.is-all { display: block; margin-top: 6px; padding: 13px 16px; color: var(--link); font-size: 16px; font-weight: 600; }
+.option.is-all::after { content: none; }
+@media (hover: none) { .option[aria-selected="true"]::after { content: none; } }
+.advice { padding: 0 16px; }
+.search-keys { flex: none; padding: 12px 36px 16px; color: var(--text-soft); font-size: 13px; }
+.search-keys kbd + kbd { margin-left: 4px; }
+.search-keys kbd:last-of-type { margin-left: 14px; }
+
+/* ---- Explorer ---- */
+.explorer-head { display: grid; justify-items: center; }
+.explorer .query { width: 100%; max-width: 760px; text-align: center; }
+.query label { display: block; margin-bottom: 20px; color: var(--heading); font: 600 clamp(30px, 4vw, 44px)/1.1 var(--font-display); letter-spacing: -.015em; text-wrap: balance; }
+.query-row { display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 24px; border-radius: 999px; background: var(--bg-pale); box-shadow: inset 0 0 0 1px var(--line-strong); }
+.query-row:focus-within { box-shadow: inset 0 0 0 2px var(--red); }
+.query-row .find-icon svg { width: 20px; height: 20px; }
+.query input[type="search"] { flex: 1; min-width: 0; height: 48px; padding: 0; border: 0; outline: 0; background: none; font-size: 18px; }
+.query input::placeholder { color: var(--text-soft); opacity: 1; }
+.explorer-head .scopes { flex-wrap: wrap; justify-content: center; margin-top: 20px; }
+.explorer-body { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 56px; margin-top: 36px; padding-top: 32px; border-top: 1px solid var(--line); }
+.facet h2 { margin-bottom: 8px; font-size: 15px; font-weight: 700; line-height: 24px; }
+.facet a { display: block; margin-left: -10px; padding: 5px 10px; border-radius: 6px; color: var(--text); font-size: 15px; line-height: 21px; }
+.facet a:hover { background: var(--bg-pale); text-decoration: none; }
+.facet a[aria-current] { background: var(--bg-pale); font-weight: 600; }
+.count { margin-bottom: 14px; color: var(--text-soft); font-size: 15px; }
+.result { display: grid; padding: 18px 0; border-top: 1px solid var(--line); }
+.result a { justify-self: start; font: 600 19px/26px var(--font); overflow-wrap: anywhere; color: var(--heading); }
+.result .place { color: var(--text-soft); font-size: 15px; line-height: 21px; overflow-wrap: anywhere; }
+.result p { max-width: 760px; margin-top: 5px; line-height: 25px; }
+.result code { font-size: .9em; }
+.correction { margin-bottom: 18px; padding: 12px 16px; border-radius: 8px; background: var(--bg-pale); overflow-wrap: anywhere; }
+
+@media (max-width: 760px) {
+  .query-row { gap: 10px; padding-left: 14px; }
+  .query-row .button { padding: 13px 18px; }
+  .explorer-body { grid-template-columns: minmax(0, 1fr); gap: 20px; margin-top: 18px; padding-top: 18px; }
+  /* Rows of choices run past the edge and scroll, so results stay near the top. */
+  .explorer-head .scopes, .facet div { display: flex; flex-wrap: nowrap; justify-content: flex-start; gap: 4px; margin: 0 calc(-1 * var(--right)) 0 calc(-1 * var(--left)); padding: 0 var(--right) 0 var(--left); overflow-x: auto; scrollbar-width: none; }
+  .explorer-head { grid-template-columns: minmax(0, 1fr); justify-items: stretch; }
+  .explorer-head .scopes { margin-top: 14px; }
+  .facet a { flex: none; margin: 0; padding: 12px; }
+}
+/* A small window gives the whole of itself to the dialog. */
+@media (max-width: 760px), (max-height: 480px) {
+  .search { inset: 0; width: 100vw; height: 100dvh; max-height: none; margin: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) var(--below) env(safe-area-inset-left); border: 0; border-radius: 0; }
+  .search-form { gap: 12px; padding: 6px 10px 0 20px; }
+  .search-form input { height: 60px; }
+  .search .scopes { padding: 0 12px 12px; }
+  .search-start, .search-answer { padding: 4px 4px 20px; }
+}
+@media (max-width: 340px) { .query-row .find-icon { display: none; } .query-row .button { padding: 13px 12px; } }
+@media (hover: none) {
+  .search-keys, .find-open kbd, .search-close kbd { display: none; }
+  .search-close span { display: block; }
+}
+@media (pointer: coarse) { .scopes > *, .tries a { padding-top: 10px; padding-bottom: 11px; } }
+@media (prefers-reduced-motion: no-preference) {
+  .search[open] { animation: dialog .2s var(--ease); }
+  .search[open]::backdrop { animation: veil .2s; }
+  .scopes > *, .tries a, .contents a { transition: background-color .15s, border-color .15s, color .15s; }
+}
+@keyframes dialog { from { opacity: 0; transform: translateY(-14px); } }
+@keyframes veil { from { opacity: 0; } }
+@media (max-width: 480px) { .search-start ul { grid-template-columns: minmax(0, 1fr); } .search-start li a { padding: 14px 18px; } }
