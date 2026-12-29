@@ -132,8 +132,20 @@ export fn root(digests: &Array[Str]) -> Str {
   level[0]
 }
 
-/// The descriptor of blocks of one size, in the form `pudn create` writes. Its names are lower-case addresses and need no escape.
-export fn descriptor(name: Str, size: Int, held: &Array[Block]) -> Str {
+/** @Site.Publish.Objects.Nature — what a program that opens a file is told it is */
+type Nature = { kind: Str, mime: Str, container: Str }
+
+/// A file nobody opens by itself.
+const PLAIN: Nature = Nature{kind: "binary", mime: "application/octet-stream", container: "binary"}
+
+/// A film, which a player opens.
+const VIDEO: Nature = Nature{kind: "video", mime: "video/mp4", container: "mp4"}
+
+/// The descriptor of blocks of one size, in the form `pudn create` writes.
+export fn descriptor(name: Str, size: Int, held: &Array[Block]) -> Str { formed(name, size, held, &PLAIN) }
+
+/// A descriptor with the nature of its file. Its names are plain words or lower-case addresses and need no escape.
+fn formed(name: Str, size: Int, held: &Array[Block], nature: &Nature) -> Str {
   let top = root(&held.map(|block: Block| block.digest))
   let total = (held.length() - 1) * size + held[held.length() - 1].content.length()
   var listed: Array[Str] = []
@@ -144,7 +156,7 @@ export fn descriptor(name: Str, size: Int, held: &Array[Block]) -> Str {
     listed = listed.push("\{\"index\":" + index.toText() + ",\"offset\":" + (index * size).toText() + ",\"length\":" + block.content.length().toText() + ",\"digestHex\":\"" + block.digest + "\"\}")
   }
 
-  "\{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:" + top + "\",\"merkleRoot\":\"" + top + "\",\"name\":\"" + name + "\",\"totalSize\":" + total.toText() + ",\"blockSize\":" + size.toText() + ",\"blockCount\":" + held.length().toText() + ",\"files\":[\{\"index\":0,\"path\":\"" + name + "\",\"offset\":0,\"length\":" + total.toText() + ",\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"\}],\"blocks\":[" + listed.join(",") + "]\}\n"
+  "\{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:" + top + "\",\"merkleRoot\":\"" + top + "\",\"name\":\"" + name + "\",\"totalSize\":" + total.toText() + ",\"blockSize\":" + size.toText() + ",\"blockCount\":" + held.length().toText() + ",\"files\":[\{\"index\":0,\"path\":\"" + name + "\",\"offset\":0,\"length\":" + total.toText() + ",\"kind\":\"" + nature.kind + "\",\"mimeType\":\"" + nature.mime + "\",\"container\":\"" + nature.container + "\"\}],\"blocks\":[" + listed.join(",") + "]\}\n"
 }
 
 /// What a returning reader is sent: the descriptor, the places of the blocks that follow, and those blocks.
@@ -200,14 +212,32 @@ export fn publish(documents: &Array[Docgen.Artifact], apart: &Array[Str]) -> Pub
   Published{documents: pages, resources: files}
 }
 
-/// Files that are no pages, as objects: the descriptor of each, and every block once.
-export fn fileObjects(published: &Array[Docgen.Resource]) -> Array[Docgen.Resource] {
+/** @Site.Publish.Objects.Offer — a file other programs can take from this site: its blocks, its descriptor beside it, and a link to it */
+export type Offer = { path: Str, blocks: Array[Block], descriptor: Docgen.Resource, link: Str }
+
+/// A film offered under a name. The link says where the site is, so it is empty while that is not known.
+export fn offer(film: &Docgen.Resource, name: Str, address: Str) -> Offer {
+  let held = cut(&film.content, LONG_BLOCK, true)
+  let top = root(&held.map(|block: Block| block.digest))
+  let place = (address + "/" + film.path).split(":").join("%3A").split("/").join("%2F")
+
+  Offer {
+    path: film.path,
+    blocks: held,
+    descriptor: Docgen.Resource{path: film.path + ".pudn", content: Bytes.fromText(formed(name, LONG_BLOCK, &held, &VIDEO))},
+    link: if address.isEmpty() { "" } else { "pudn://v1/pudn:obj:v1:sha256-v1:" + top + "?root=" + top + "&name=" + name.split(" ").join("%20") + "&web=" + place }
+  }
+}
+
+/// Files that are no pages, as objects: the descriptor of each, and every block once. An offered file is cut already.
+export fn fileObjects(published: &Array[Docgen.Resource], offers: &Array[Offer]) -> Array[Docgen.Resource] {
   var found: Array[Docgen.Resource] = []
   var kept: Map[Str, Bool] = mapOf([])
 
   for file in *published {
     let size = if file.content.length() > LONG { LONG_BLOCK } else { FILE_BLOCK }
-    let held = cut(&file.content, size, true)
+    let known = offers.filter(|each: Offer| each.path == file.path)
+    let held = if known.isEmpty() { cut(&file.content, size, true) } else { known[0].blocks }
 
     found = found.push(Docgen.Resource{path: PAGES + file.path + ".pudn", content: Bytes.fromText(descriptor(file.path.split("/").join("-"), size, &held))})
 

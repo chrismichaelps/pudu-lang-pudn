@@ -13,8 +13,9 @@
     // without starting the program.
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none",
-    // The shells are never served with an empty slot.
-    "run_worker_first": ["/explore", "/404"]
+    // The shells are never served with an empty slot, and a player asks for a film by its parts,
+    // which published files are not answered by.
+    "run_worker_first": ["/explore", "/404", "/public/*.mp4"]
   },
   "rules": [{ "type": "Data", "globs": ["**/*.tsv"], "fallthrough": true }]
 }

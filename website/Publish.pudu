@@ -167,7 +167,12 @@ fn planned(built: &Build.Built, pages: &Array[Docgen.Page], posts: &Array[Post],
   let theme = Io.read(THEME)?.trim()
   let loaded = searching()?
   let bundle = Assets.Bundle{style: "/assets/site." + Assets.nameOf(style) + ".css", script: "/assets/site." + Assets.nameOf(script) + ".js", theme: theme, version: version, home: "/" + home[0].path, search: loaded.map(|held: Docgen.Resource| "/" + held.path)}
-  let library = Documents.Library{site: Layout.Site{url: setting.address, year: setting.year, verification: setting.verification, assets: bundle}, shelves: Shelves.shelves(&built.books, units), posts: *posts, lessons: *lessons}
+  let films = built.plan.resources.filter(|held: Docgen.Resource| "/" + held.path == Constants.FILM_PATH)
+
+  if films.isEmpty() { return Err(Constants.FILM_PATH + " is not published") }
+
+  let film = Objects.offer(&films[0], Constants.FILM_NAME, setting.address)
+  let library = Documents.Library{site: Layout.Site{url: setting.address, year: setting.year, verification: setting.verification, assets: bundle}, shelves: Shelves.shelves(&built.books, units), posts: *posts, lessons: *lessons, film: film.link}
   let objects = Objects.publish(&pages.map(|page: Docgen.Page| Documents.document(&page, &library)), &[Documents.MISSING])
   let files = [
     Docgen.Artifact{path: bundle.style.drop(1), content: style},
@@ -183,7 +188,7 @@ fn planned(built: &Build.Built, pages: &Array[Docgen.Page], posts: &Array[Post],
   let written = files.concat(addressed(setting.address, pages, posts)).concat(kept)
   let served = written.filter(|file: Docgen.Artifact| file.path != "_headers").map(|file: Docgen.Artifact| Docgen.Resource{path: file.path, content: Bytes.fromText(file.content)})
 
-  Ok(Docgen.Plan{..built.plan, artifacts: objects.documents.concat(written), resources: resources.concat(objects.resources).concat(Objects.fileObjects(&resources.concat(served)))})
+  Ok(Docgen.Plan{..built.plan, artifacts: objects.documents.concat(written), resources: resources.concat([film.descriptor]).concat(objects.resources).concat(Objects.fileObjects(&resources.concat(served), &[film]))})
 }
 
 /// The catalogue entries of the published guides and posts.

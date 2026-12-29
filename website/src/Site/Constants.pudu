@@ -27,6 +27,10 @@ export const SOCIAL_IMAGE_PATH: Str = "/public/cover.png"
 export const SOCIAL_IMAGE_ALT: Str = "PUDN: share a file with a link, play it while it arrives. The words stand beside the PUDN eye, white on red"
 export const FONT_PATHS: Array[Str] = ["/public/fonts/funnel-display.woff2", "/public/fonts/funnel-sans.woff2"]
 export const FILM_PATH: Str = "/public/film.mp4"
+
+/// What the film is called where it is opened.
+export const FILM_NAME: Str = "PUDN film.mp4"
+
 export const FILM_STILL_PATH: Str = "/public/film.webp"
 export const APP_PATH: Str = "/public/app.webp"
 

@@ -18,6 +18,9 @@ type PageFacts = { bare: Str, whole: Str, starts: Array[Bool], shared: Array[Boo
 /** @Site.ObjectsTest.FileFacts — two files with the same content, published as objects */
 type FileFacts = { paths: Array[Str], sizes: Array[Int] }
 
+/** @Site.ObjectsTest.OfferFacts — a film other programs can take from the site */
+type OfferFacts = { beside: Str, described: Str, link: Str, unplaced: Str, published: Array[Str] }
+
 /// What `pudn create --block-size 2048` answers for four blocks of `x` and the word `end`.
 const KNOWN: Str = "75dd21627b48ede55bb83ce969500556a05de36168c2464abe4714e523dec128"
 
@@ -55,13 +58,39 @@ fn pageFacts() -> PageFacts {
 
 fn fileFacts() -> FileFacts {
   let content = Bytes.fromText((0..20000).toArray().map(|_place: Int| "y").join(""))
-  let found = Objects.fileObjects(&[Docgen.Resource{path: "assets/a.css", content: content}, Docgen.Resource{path: "assets/b.css", content: content}])
+  let found = Objects.fileObjects(&[Docgen.Resource{path: "assets/a.css", content: content}, Docgen.Resource{path: "assets/b.css", content: content}], &[])
   let blocks = found.filter(|file: Docgen.Resource| file.path.startsWith("blocks/"))
 
   FileFacts {
     paths: found.filter(|file: Docgen.Resource| file.path.startsWith("pages/")).map(|file: Docgen.Resource| file.path),
     sizes: blocks.map(|file: Docgen.Resource| file.content.length())
   }
+}
+
+fn offerFacts() -> OfferFacts {
+  let film = Docgen.Resource{path: "public/a.mp4", content: Bytes.fromText("a film")}
+  let offer = Objects.offer(&film, "A film.mp4", "https://example.org")
+
+  OfferFacts {
+    beside: offer.descriptor.path,
+    described: match Bytes.toText(&offer.descriptor.content) {
+      case Ok(text) => text
+      case Err(_) => ""
+    },
+    link: offer.link,
+    unplaced: Objects.offer(&film, "A film.mp4", "").link,
+    published: Objects.fileObjects(&[film], &[offer]).map(|file: Docgen.Resource| file.path.take(7))
+  }
+}
+
+fn offerSchema() -> Validator.Validator[OfferFacts] {
+  Rules.schema([
+      Rules.check("beside", |f: OfferFacts| f.beside, |v: Str| v == "public/a.mp4.pudn", "OfferBeside", "The descriptor stands where programs look for it."),
+      Rules.check("described", |f: OfferFacts| f.described, |v: Str| v.contains("\"path\":\"A film.mp4\"") && v.contains("\"mimeType\":\"video/mp4\""), "OfferDescribed", "A program is told the name of the film and that it is one."),
+      Rules.check("link", |f: OfferFacts| f.link, |v: Str| v.startsWith("pudn://v1/pudn:obj:v1:sha256-v1:") && v.endsWith("&name=A%20film.mp4&web=https%3A%2F%2Fexample.org%2Fpublic%2Fa.mp4"), "OfferLink", "The link names the film and the site it is taken from."),
+      Rules.check("unplaced", |f: OfferFacts| f.unplaced, |v: Str| v.isEmpty(), "OfferUnplaced", "There is no link while the address of the site is not known."),
+      Rules.check("published", |f: OfferFacts| f.published, |v: Array[Str]| v == ["pages/p", "blocks/"], "OfferPublished", "An offered film is published by its blocks as every file is.")
+    ])
 }
 
 fn fileSchema() -> Validator.Validator[FileFacts] {
@@ -92,6 +121,7 @@ fn main() -> Int {
   Rules.report(&Test.suite("Objects", &[
         Test.that("a root agrees with every peer", Rules.holds(&rootSchema(), rootFacts())),
         Test.that("pages share the blocks of their frame", Rules.holds(&pageSchema(), pageFacts())),
-        Test.that("files are published by their blocks", Rules.holds(&fileSchema(), fileFacts()))
+        Test.that("files are published by their blocks", Rules.holds(&fileSchema(), fileFacts())),
+        Test.that("a film is offered to other programs", Rules.holds(&offerSchema(), offerFacts()))
       ]))
 }

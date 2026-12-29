@@ -62,7 +62,7 @@ export fn completed(page: Docgen.Page, bodies: &Map[Str, Str]) -> Docgen.Page {
 }
 
 /** @Site.Publish.Documents.Library — what the document of a page is drawn from */
-export type Library = { site: Layout.Site, shelves: Map[Str, Contents], posts: Array[Post], lessons: Array[Lesson] }
+export type Library = { site: Layout.Site, shelves: Map[Str, Contents], posts: Array[Post], lessons: Array[Lesson], film: Str }
 
 /** @Site.Publish.Documents.Placed — a page in its frame, with what search engines are told of its place */
 type Placed = { frame: Layout.Frame, content: Html, structured: Json }
@@ -95,7 +95,7 @@ fn shelved(page: &Docgen.Page, contents: &Contents, library: &Library, descripti
     heading: contents.heading,
     entries: contents.entries,
     trail: trail,
-    body: if lesson.isEmpty() { Layout.cleaned(page.body) } else if addressOf(page) == Film.PAGE { H.render(&Film.player(site.assets.version)) + lesson[0].body } else { lesson[0].body },
+    body: if lesson.isEmpty() { Layout.cleaned(page.body) } else if addressOf(page) == Film.PAGE { H.render(&Film.player(site.assets.version, library.film)) + lesson[0].body } else { lesson[0].body },
     sections: sectionsOf(page),
     editUrl: editUrl(page),
     previous: Shelves.neighbour(previous),
