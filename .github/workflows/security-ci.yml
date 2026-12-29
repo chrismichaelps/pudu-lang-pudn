@@ -184,6 +184,9 @@ jobs:
       - name: Check the desktop app's page
         run: node --test packages/desktop/test/frontend/page.test.mjs
 
+      - name: Check how the website answers for its film
+        run: node --test website/test/edge/film.test.mjs
+
       - name: Run Multi-Node Chaos, Resume & Self-Healing Stress Suite
         run: bash packages/player/native/pudn_player/bench/stress_nodes.sh
 

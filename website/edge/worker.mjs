@@ -89,7 +89,8 @@ async function parts(env, url, request) {
 /** Addresses the program answers; any other that reaches it names no published file. */
 const ROUTES = new Map([["/explore", explore]]);
 
-const FILMS = /^\/public\/[^/]+\.mp4$/;
+/** Only plain names: a film is kept by its address, and an escaped letter would be one more address of the same film. */
+const FILMS = /^\/public\/[\w.-]+\.mp4$/;
 
 /** Files a browser asks for on its own. Nobody reads an answer that says they are missing. */
 const PARTS = /^\/(blocks|pages)\//;
