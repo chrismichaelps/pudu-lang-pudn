@@ -28,9 +28,16 @@ if (object && "serviceWorker" in navigator) {
     one(".pieces", object).replaceChildren(...data.kept.map((kept) => Object.assign(document.createElement("i"), { className: kept ? "is-kept" : "" })));
   };
   /* Files that came before the worker did are taken in too, once the page has them all. */
-  const early = () => performance.getEntriesByType("resource").filter(({ workerStart }) => workerStart === 0).map(({ name }) => name);
+  const early = (entries) => entries.filter(({ workerStart }) => workerStart === 0).map(({ name }) => name);
   const settled = new Promise((resolve) => (document.readyState === "complete" ? resolve() : addEventListener("load", resolve, { once: true })));
-  Promise.all([navigator.serviceWorker.ready, settled]).then(([{ active }]) => active.postMessage({ files: early() }, [port2]));
+  Promise.all([navigator.serviceWorker.ready, settled]).then(([{ active }]) => {
+    active.postMessage({ files: early(performance.getEntriesByType("resource")) }, [port2]);
+    /* The browser asks for some files, such as the manifest, when it has time, and that may be later. */
+    new PerformanceObserver((list) => {
+      const files = early(list.getEntries());
+      if (files.length > 0) active.postMessage({ files });
+    }).observe({ type: "resource" });
+  });
 }
 
 /* The pages behind the links in view or one screen below are kept ahead of a click, those of the text and its contents

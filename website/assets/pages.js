@@ -524,6 +524,7 @@ self.addEventListener("message", (event) => {
     return;
   }
   if (Array.isArray(data?.files)) event.waitUntil(filesTakenIn(event, source, data.files).catch(() => {}));
+  if (!port) return; /* Files that came later. The page itself was asked about before */
   const answer = Promise.resolve(opened.get(source.id) ?? takenIn(event, source)).catch(() => null);
   event.waitUntil(answer.then((told) => {
     port?.postMessage(told || null);

@@ -110,7 +110,8 @@ test("the program tells developer tools of each block, also of those before they
   assert.ok([first, ...blocks].every(({ after }) => after >= 0), "the times are those of the page");
   await page.run('void fetch("/public/film.mp4", { headers: { Range: "bytes=65536-196607" } }).then((answer) => answer.arrayBuffer())');
   const film = await told("/public/film.mp4", 3);
-  assert.deepEqual(film.map(({ part, index, kept }) => part ?? [index, kept]), [true, [1, false], [2, false]]);
+  const [part, ...pieces] = film.map(({ part, index, kept }) => part ?? [index, kept]);
+  assert.deepEqual([part, ...pieces.sort(([one], [other]) => one - other)], [true, [1, false], [2, false]], "its blocks are asked for side by side, and end in any order");
 });
 
 /* Each file the open page asked for, and whether this device has its descriptor and every block of it. */
@@ -130,11 +131,10 @@ test("every file of a page is an object, on a first visit and on later ones", as
   await page.run(`(async () => { for (const held of await navigator.serviceWorker.getRegistrations()) await held.unregister(); for (const name of await caches.keys()) await caches.delete(name); })()`);
   await open("/learn/c");
   assert.equal(await page.run("performance.getEntriesByType('navigation')[0].workerStart"), 0, "the first page came before the program");
-  const whole = `${FILES}.then((files) => files.length > 4 && files.every(([, isHere]) => isHere))`;
+  const whole = `${FILES}.then((files) => files.some(([name]) => name === "/site.webmanifest") && files.every(([, isHere]) => isHere))`; /* The manifest comes last, and at no fixed time */
   await until(whole, "the first files are taken in").catch(async () => assert.fail(JSON.stringify(await page.run(FILES))));
   await open("/learn/links");
   await until(whole, "the later files are objects").catch(async () => assert.fail(JSON.stringify(await page.run(FILES))));
-  assert.ok((await page.run(FILES)).some(([name]) => name === "/site.webmanifest"), "the manifest is among them");
   for (const [path, type] of [["/links.json", "application/speculationrules+json"], ["/icon.svg", "image/svg+xml"], ["/robots.txt", "text/plain"]]) {
     const [status, found, kept] = await page.run(`fetch("${path}").then(async (answer) => [answer.status, answer.headers.get("Content-Type"), Boolean(await caches.match("/pages${path}.pudn"))])`);
     assert.deepEqual([status, found.startsWith(type), kept], [200, true, true], path);
