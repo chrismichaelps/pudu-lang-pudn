@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Chris M. Perez Santiago
-// Takes the picture the website shows of these tools: a real download from five sources that two
+// Takes the picture the website shows of these tools: a real download from four sources that two
 // other pages take from in turn. Only the names of the computers are made up; all of them are this one.
 //
 //   node picture.mjs out.png [flow|blocks|peers|profiler] [dark]
@@ -18,7 +18,7 @@ const world = await makeWorld(1_000_000);
 const created = await createDescriptor([{ path: FILM, blob: new Blob([film]) }], { blockSize: 262144 });
 const stored = (path) => ({ [`/${encodeURIComponent(FILM)}`]: film, [`/${encodeURIComponent(FILM)}.pudn`]: Buffer.from(created.text) })[path];
 
-const HOSTS = { 'films.example': 60, 'mirror.lisbon.example': 95, 'mirror.osaka.example': 140, 'archive.example': 210, 'cdn.quito.example': 170 };
+const HOSTS = { 'films.example': 60, 'mirror.lisbon.example': 95, 'mirror.osaka.example': 140, 'archive.example': 210 };
 const rules = [];
 for (const [host, wait] of Object.entries(HOSTS)) rules.push(`MAP ${host}:${PORT} 127.0.0.1:${await world.listen(world.serveFiles(stored, { wait }))}`);
 rules.push(`MAP relay.example:${PORT} ${world.relay}`);
@@ -26,7 +26,7 @@ const sources = Object.keys(HOSTS).map((host) => `http://${host}/${encodeURIComp
 const link = (hints) => formatLink({ merkleRoot: created.descriptor.merkleRoot, meta: null, name: FILM, peers: [], relays: [], sources: [], ...hints });
 const pageOf = (script) => `<!DOCTYPE html><title>Film</title><link rel="icon" href="data:,"><script type="module">import { openLink } from '/sdk/src/peer/index.js'; ${script}</script>`;
 const relay = `ws://relay.example:${PORT}/`;
-world.pages['/film.html'] = pageOf(`const object = await openLink(${JSON.stringify(link({ sources: sources.slice(0, 4) }))}); const all = object.download(); await object.share(['${relay}']); document.title = 'Shared'; await all;`);
+world.pages['/film.html'] = pageOf(`const object = await openLink(${JSON.stringify(link({ sources: sources }))}); const all = object.download(); await object.share(['${relay}']); document.title = 'Shared'; await all;`);
 world.pages['/taker.html'] = pageOf(`const object = await openLink(${JSON.stringify(link({}))}, { relays: ['${relay}'] }); await object.download();`);
 
 const browser = await browse(world.folder, { more: [`--host-resolver-rules=${rules.join(',')}`, '--force-device-scale-factor=2'] });

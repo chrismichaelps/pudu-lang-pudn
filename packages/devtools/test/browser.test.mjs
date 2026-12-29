@@ -114,11 +114,22 @@ test('a thousand objects, a million blocks and a thousand answers a second stay 
   }
 });
 
-test('for a reader who wants no motion the pictures change without moving', { skip }, async () => {
+test('nothing is saved against the policy, and nothing moves for a reader who wants no motion', { skip }, async () => {
   const page = await browser.open(`${world.site}/many.html`);
   const { panel } = await browser.openPanel(page);
   await panel.say('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
   await until(async () => /1,001 objects/.test(await textOf(panel)));
+  const buttons = "['save', 'save-redacted'].map((id) => document.getElementById(id).hidden).join()";
+  assert.equal(await panel.run(buttons), 'false,false');
+  assert.equal(await panel.run(`(async () => {
+    const make = URL.createObjectURL; let saved = 0;
+    URL.createObjectURL = (blob) => { saved += 1; return make(blob); };
+    chrome.storage.managed.get = async () => { throw new Error('unreadable'); };
+    document.getElementById('save').click();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return saved;
+  })()`), 0, 'a policy that cannot be read lets nothing be saved');
+  assert.equal(await panel.run(buttons), 'true,true');
   const drawn = await panel.run(`(async () => {
     const context = document.querySelector('canvas').getContext('2d');
     const clear = context.clearRect; let count = 0;

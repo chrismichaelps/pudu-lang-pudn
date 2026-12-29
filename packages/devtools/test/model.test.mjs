@@ -142,11 +142,19 @@ test('a recording without names holds none, and still adds up', () => {
   assert.equal(newest(ledger).progress, 0.5);
 });
 
-test('the policy of an organisation is followed, and without one all is allowed', async () => {
-  assert.deepEqual(await readPolicy(), { recordings: 'full' });
-  globalThis.chrome = { storage: { managed: { get: async (usual) => ({ ...usual, recordings: 'redacted' }) } } };
-  assert.deepEqual(await readPolicy(), { recordings: 'redacted' });
-  delete globalThis.chrome;
+test('the policy of an organisation is followed, and one that cannot be read allows nothing', async () => {
+  const under = async (get) => {
+    globalThis.chrome = { storage: { managed: { get } } };
+    const policy = await readPolicy();
+    delete globalThis.chrome;
+    return policy;
+  };
+  const [all, some, none] = [{ full: true, redacted: true }, { full: false, redacted: true }, { full: false, redacted: false }];
+  assert.deepEqual(await readPolicy(), all);
+  assert.deepEqual(await under(async () => ({})), all);
+  assert.deepEqual(await under(async () => ({ recordings: 'redacted' })), some);
+  for (const recordings of ['off', 'nonsense', 'constructor', null]) assert.deepEqual(await under(async () => ({ recordings })), none);
+  assert.deepEqual(await under(async () => { throw new Error('unreadable'); }), none);
 });
 
 test('a million blocks, a thousand objects and a reader that falls behind', () => {

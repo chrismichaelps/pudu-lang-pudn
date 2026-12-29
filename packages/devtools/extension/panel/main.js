@@ -15,6 +15,7 @@ import { createView, titleOf, viewKinds } from './views/index.js';
 
 const DRAW_MS = 250;
 const MANY = 8;
+const PREPARE = { full: (whole) => whole, redacted: redact };
 const element = (id) => document.getElementById(id);
 
 const NOTHING = {
@@ -56,8 +57,8 @@ class Panel {
     element('reload').addEventListener('click', () => chrome.devtools.inspectedWindow.reload({}));
     element('open').addEventListener('click', () => element('file').click());
     element('file').addEventListener('change', () => void this.#open());
-    element('save').addEventListener('click', () => void this.#save((whole) => whole));
-    element('save-redacted').addEventListener('click', () => void this.#save(redact));
+    element('save').addEventListener('click', () => void this.#save('full'));
+    element('save-redacted').addEventListener('click', () => void this.#save('redacted'));
     element('find').addEventListener('input', () => this.#draw());
     element('live').addEventListener('click', () => this.follow('page'));
     this.#turnTo(this.#kind);
@@ -67,9 +68,9 @@ class Panel {
   }
 
   /** Show only the ways to save that the policy leaves open. */
-  obey({ recordings }) {
-    element('save').hidden = recordings !== 'full';
-    element('save-redacted').hidden = recordings === 'off';
+  obey({ full, redacted }) {
+    element('save').hidden = !full;
+    element('save-redacted').hidden = !redacted;
   }
 
   #clock() { return this.#ledger.clock(this.#isLive) - (this.#isLive ? BEHIND_MS : 0); }
@@ -109,10 +110,13 @@ class Panel {
     }
   }
 
-  async #save(prepare) {
+  async #save(kind) {
+    const policy = await readPolicy(); /* It may have changed since the panel opened */
+    this.obey(policy);
+    if (!policy[kind]) return;
     let text;
     try {
-      text = saveRecording(prepare(await this.#feed.snapshot()));
+      text = saveRecording(PREPARE[kind](await this.#feed.snapshot()));
     } catch (error) {
       this.#complain(`Nothing was saved. ${error.message}`);
       return;
