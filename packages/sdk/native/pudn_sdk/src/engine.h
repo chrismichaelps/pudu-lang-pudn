@@ -78,6 +78,7 @@ typedef struct sdk_object {
   uint32_t block_size;
   uint8_t *have;
   uint8_t *in_flight;               /* How many workers asked for each block */
+  uint64_t *asked_at;               /* When each block was last asked for */
   uint8_t *want;                    /* 0 for blocks only unselected files use */
   uint32_t done_blocks;
   uint64_t done_bytes;

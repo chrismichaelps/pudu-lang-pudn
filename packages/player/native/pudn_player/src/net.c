@@ -26,6 +26,8 @@
 #include "pudn_player.h"
 
 #define NET_PACED_CHUNK_BYTES 16384u
+#define NET_ANSWER_WAIT_MS 20000u
+#define NET_SLOWEST_BYTES_PER_SEC 4096u /* A peer slower than this is as good as gone */
 #define V4_MAPPED_PREFIX "::ffff:"
 
 #ifndef MSG_NOSIGNAL
@@ -335,14 +337,6 @@ int32_t pudn_net_address(int32_t fd, int32_t remote, pudn_endpoint *out) {
   return PUDN_PLAYER_OK;
 }
 
-static _Thread_local pudn_net_pacer_fn t_pacer = NULL;
-static _Thread_local void *t_pacer_user = NULL;
-
-void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user) {
-  t_pacer = pacer;
-  t_pacer_user = user;
-}
-
 static _Thread_local uint64_t t_until_ms = 0u;
 static _Thread_local pudn_net_stop_fn t_stop = NULL;
 static _Thread_local void *t_stop_user = NULL;
@@ -368,8 +362,33 @@ void pudn_net_set_deadline(uint32_t wait_ms, pudn_net_stop_fn stop, void *user) 
   t_stop_user = user;
 }
 
-static int is_expired(void) {
+int32_t pudn_net_is_expired(void) {
   return t_until_ms != 0u && (now_ms() > t_until_ms || (t_stop != NULL && t_stop(t_stop_user)));
+}
+
+/* How long an answer of this size may take from the slowest peer worth keeping */
+uint32_t pudn_net_wait_ms(size_t bytes) {
+  uint64_t wait = NET_ANSWER_WAIT_MS + (uint64_t)bytes * 1000u / NET_SLOWEST_BYTES_PER_SEC;
+  return wait < UINT32_MAX ? (uint32_t)wait : UINT32_MAX;
+}
+
+uint64_t pudn_net_shorten_deadline(uint32_t wait_ms) {
+  uint64_t before = t_until_ms;
+  uint64_t until = now_ms() + wait_ms;
+  t_until_ms = before != 0u && before < until ? before : until;
+  return before;
+}
+
+void pudn_net_restore_deadline(uint64_t until_ms) {
+  t_until_ms = until_ms;
+}
+
+static _Thread_local pudn_net_pacer_fn t_pacer = NULL;
+static _Thread_local void *t_pacer_user = NULL;
+
+void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user) {
+  t_pacer = pacer;
+  t_pacer_user = user;
 }
 
 static size_t paced(int32_t sending, size_t len) {
@@ -377,7 +396,11 @@ static size_t paced(int32_t sending, size_t len) {
     return len;
   }
   size_t take = len < NET_PACED_CHUNK_BYTES ? len : NET_PACED_CHUNK_BYTES;
+  uint64_t from = t_until_ms != 0u ? now_ms() : 0u;
   t_pacer(t_pacer_user, sending, take);
+  if (t_until_ms != 0u) {
+    t_until_ms += now_ms() - from; /* Our own speed limit is not the peer's fault */
+  }
   return take;
 }
 
@@ -400,7 +423,7 @@ int32_t pudn_net_send_all(int32_t fd, const void *buf, size_t len) {
 int32_t pudn_net_recv_all(int32_t fd, void *buf, size_t len) {
   uint8_t *p = (uint8_t *)buf;
   while (len > 0u) {
-    if (is_expired()) {
+    if (pudn_net_is_expired()) {
       return PUDN_PLAYER_ERR_NET;
     }
     ssize_t n = recv(fd, p, paced(0, len), 0);

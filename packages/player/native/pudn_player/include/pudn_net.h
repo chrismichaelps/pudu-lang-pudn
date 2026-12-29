@@ -45,6 +45,11 @@ void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user);
 /* Returns nonzero to end a receive early */
 typedef int32_t (*pudn_net_stop_fn)(void *user);
 void pudn_net_set_deadline(uint32_t wait_ms, pudn_net_stop_fn stop, void *user);
+int32_t pudn_net_is_expired(void);
+uint32_t pudn_net_wait_ms(size_t bytes);
+/* Tighten the deadline for one step, then hand back what this returned */
+uint64_t pudn_net_shorten_deadline(uint32_t wait_ms);
+void pudn_net_restore_deadline(uint64_t until_ms);
 int32_t pudn_net_send_all(int32_t fd, const void *buf, size_t len);
 int32_t pudn_net_recv_all(int32_t fd, void *buf, size_t len);
 

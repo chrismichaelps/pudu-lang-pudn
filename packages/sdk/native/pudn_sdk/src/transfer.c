@@ -20,6 +20,7 @@
 #define WORKER_MAP_MS 1000u
 #define WORKER_MIN_FRAME_BYTES 16384u
 #define DUPLICATE_AFTER_MS 2000u    /* Ask a second peer for a block a reader waits on */
+#define STALE_AFTER_MS 5000u        /* Ask a second peer once nothing else is left */
 #define RETRY_BASE_MS 1000u
 #define RETRY_MAX_SHIFT 6u
 #define VERIFY_ROUNDS 3
@@ -50,6 +51,15 @@ static int is_wanted(const sdk_object *o, const uint8_t *map, uint32_t b) {
   return !o->have[b] && map[b];
 }
 
+static int is_ours(const uint32_t *window, uint32_t open, uint32_t block) {
+  for (uint32_t i = 0u; i < open; ++i) {
+    if (window[i] == block) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /*
  * NAME
  *      pick_block - choose the next block to request from one peer
@@ -58,9 +68,10 @@ static int is_wanted(const sdk_object *o, const uint8_t *map, uint32_t b) {
  *      Blocks just ahead of a reader come first, and the very one it waits for
  *      may be asked of a second peer when the first is slow. Otherwise a random
  *      starting point keeps peers downloading together from all holding the
- *      same blocks.
+ *      same blocks. Once every block is asked for, the ones that are late are
+ *      asked of a second peer, so a slow one cannot hold up the end.
  */
-static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, uint32_t *out) {
+static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const uint32_t *window, uint32_t open, uint32_t *out) {
   uint64_t now = sdk_now_ms();
   uint32_t total = o->desc->block_count;
   int found = 0;
@@ -79,8 +90,16 @@ static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, uint32_
       found = 1;
     }
   }
+  for (uint32_t i = 0u; !found && i < total; ++i) {
+    uint32_t b = (start + i) % total;
+    if (is_wanted(o, map, b) && o->want[b] && o->in_flight[b] == 1u && now - o->asked_at[b] > STALE_AFTER_MS && !is_ours(window, open, b)) {
+      *out = b;
+      found = 1;
+    }
+  }
   if (found) {
     o->in_flight[*out]++;
+    o->asked_at[*out] = now;
   }
   pthread_mutex_unlock(&o->lock);
   return found;
@@ -104,6 +123,12 @@ static int is_complete(sdk_object *o) {
   int complete = o->done_blocks == o->desc->block_count;
   pthread_mutex_unlock(&o->lock);
   return complete;
+}
+
+/* Nothing is left to receive, so a slow peer is not waited for */
+static int32_t is_over(void *object) {
+  sdk_object *o = (sdk_object *)object;
+  return sdk_object_stopped(o) || is_complete(o);
 }
 
 /* Verify, store, and account for one answer; INTEGRITY means the peer lied */
@@ -137,7 +162,8 @@ static int32_t pull_blocks(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, 
   uint64_t mapped_at = useful_at;
   int32_t rc = PUDN_SDK_OK;
   while (rc == PUDN_SDK_OK && !sdk_object_stopped(o)) {
-    while (rc == PUDN_SDK_OK && open < WORKER_WINDOW && pick_block(o, map, &seed, &window[open])) {
+    pudn_net_set_deadline(pudn_net_wait_ms(cap), is_over, o);
+    while (rc == PUDN_SDK_OK && open < WORKER_WINDOW && pick_block(o, map, &seed, window, open, &window[open])) {
       ++open;
       if (pudn_secure_send_frame(conn, PUDN_WIRE_GETB, (const uint8_t *)o->desc->digests[window[open - 1u]], 64u) != PUDN_PLAYER_OK) {
         rc = PUDN_SDK_ERR_NET;
@@ -207,6 +233,7 @@ static void *worker_main(void *arg) {
   int32_t rc = data != NULL && map != NULL ? sdk_peer_dial(o, &peer, &conn) : PUDN_SDK_ERR_OOM;
   if (rc == PUDN_SDK_OK) {
     pudn_net_set_pacer(sdk_peer_pace, s);
+    pudn_net_set_deadline(pudn_net_wait_ms(o->desc->block_count), is_over, o);
     rc = sdk_peer_map(o, &conn, map, o->desc->block_count);
     if (rc == PUDN_SDK_OK && peer.kind == PEER_DIRECT) {
       rc = sdk_peer_exchange(o, &conn);
@@ -214,6 +241,7 @@ static void *worker_main(void *arg) {
     if (rc == PUDN_SDK_OK) {
       rc = pull_blocks(o, &conn, map, data, cap, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u));
     }
+    pudn_net_set_deadline(0u, NULL, NULL);
     pudn_net_set_pacer(NULL, NULL);
     (void)pudn_secure_send_frame(&conn, PUDN_WIRE_BYE, NULL, 0u);
     close(conn.fd);

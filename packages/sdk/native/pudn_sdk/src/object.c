@@ -60,6 +60,7 @@ void sdk_object_free(sdk_object *o) {
   free(o->download_dir);
   free(o->have);
   free(o->in_flight);
+  free(o->asked_at);
   free(o->want);
   pthread_cond_destroy(&o->changed);
   pthread_mutex_destroy(&o->lock);
@@ -135,12 +136,14 @@ int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *js
   digest_slot *index = (digest_slot *)malloc((size_t)desc->block_count * sizeof(*index));
   uint8_t *have = (uint8_t *)calloc(desc->block_count, 1u);
   uint8_t *in_flight = (uint8_t *)calloc(desc->block_count, 1u);
+  uint64_t *asked_at = (uint64_t *)calloc(desc->block_count, sizeof(*asked_at));
   uint8_t *want = (uint8_t *)malloc(desc->block_count);
   pudn_parsed_uri uri;
-  if (index == NULL || have == NULL || in_flight == NULL || want == NULL || pudn_publish_link(desc, json, len, &uri) != PUDN_PLAYER_OK) {
+  if (index == NULL || have == NULL || in_flight == NULL || asked_at == NULL || want == NULL || pudn_publish_link(desc, json, len, &uri) != PUDN_PLAYER_OK) {
     free(index);
     free(have);
     free(in_flight);
+    free(asked_at);
     free(want);
     free(json);
     pudn_descriptor_free(desc);
@@ -160,6 +163,7 @@ int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *js
   o->index = index;
   o->have = have;
   o->in_flight = in_flight;
+  o->asked_at = asked_at;
   memset(want, 1, desc->block_count);
   o->want = want;
   o->json = json;

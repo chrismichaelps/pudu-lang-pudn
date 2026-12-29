@@ -695,7 +695,30 @@ typedef struct {
   int fd;
   _Atomic int served;
   int endless;
+  int dripping;
 } liar;
+
+/* A real encrypted answer, sent so slowly that no single read ever times out */
+static void drip_block(pudn_secure_conn *conn, const uint8_t *data, size_t len) {
+  int pair[2];
+  uint8_t byte;
+  int fd = conn->fd;
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
+    return; /* Not a check: this runs beside the thread that counts them */
+  }
+  int room = 65536;
+  (void)setsockopt(pair[0], SOL_SOCKET, SO_SNDBUF, &room, sizeof(room));
+  (void)setsockopt(pair[1], SOL_SOCKET, SO_RCVBUF, &room, sizeof(room));
+  pudn_net_no_sigpipe(fd);
+  conn->fd = pair[0];
+  int32_t rc = pudn_secure_send_frame(conn, PUDN_WIRE_BLOCK, data, len);
+  conn->fd = fd;
+  close(pair[0]);
+  while (rc == PUDN_PLAYER_OK && read(pair[1], &byte, 1u) == 1 && pudn_net_send_all(fd, &byte, 1u) == PUDN_PLAYER_OK) {
+    usleep(100000);
+  }
+  close(pair[1]);
+}
 
 /* Speaks the protocol correctly but sends made-up blocks */
 static void *liar_main(void *arg) {
@@ -716,6 +739,11 @@ static void *liar_main(void *arg) {
         while (l->endless && kind == PUDN_WIRE_DESC && pudn_secure_send_frame(&conn, kind, &MORE, 1u) == PUDN_PLAYER_OK) {
           atomic_fetch_add(&l->served, 1);
         }
+        if (l->dripping && kind == PUDN_WIRE_GETB) {
+          atomic_fetch_add(&l->served, 1);
+          drip_block(&conn, junk, 16384u);
+          break;
+        }
         size_t size = kind == PUDN_WIRE_GETB ? sizeof(junk) : 0u;
         atomic_fetch_add(&l->served, size > 0u ? 1 : 0);
         (void)pudn_secure_send_frame(&conn, kind == PUDN_WIRE_GETB ? PUDN_WIRE_BLOCK : kind, junk, size);
@@ -733,6 +761,7 @@ static void test_endless_descriptor(void) {
   pthread_t thread;
   l.fd = pudn_peer_listen(0u, &port);
   l.endless = 1;
+  l.dripping = 0;
   atomic_init(&l.served, 0);
   CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
   pudn_session *a = start("ia", 0u, NULL);
@@ -760,6 +789,34 @@ static void test_endless_descriptor(void) {
   pthread_join(thread, NULL);
 }
 
+/* Blocks held by a peer that barely sends must be fetched from another */
+static void test_dripping_peer(void) {
+  char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
+  uint16_t port = 0u;
+  liar l;
+  pthread_t thread;
+  l.fd = pudn_peer_listen(0u, &port);
+  l.endless = 0;
+  l.dripping = 1;
+  atomic_init(&l.served, 0);
+  CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
+  pudn_session *a = start("da", 200000u, NULL);
+  char *link = share(a, "folder/small.mp4", seed_id);
+  pudn_session *b = start("db", 0u, NULL);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)port);
+  CHECK(pudn_session_add_peer(b, id, address) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "folder/small.mp4", "");
+  CHECK(atomic_load(&l.served) > 0);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  (void)shutdown(l.fd, SHUT_RDWR);
+  close(l.fd);
+  pthread_join(thread, NULL);
+}
+
 static void test_hostile_peers_and_files(void) {
   char id[PUDN_SDK_ID_BYTES], seed_id[PUDN_SDK_ID_BYTES], address[64];
   uint16_t port = 0u;
@@ -767,6 +824,7 @@ static void test_hostile_peers_and_files(void) {
   pthread_t thread;
   l.fd = pudn_peer_listen(0u, &port);
   l.endless = 0;
+  l.dripping = 0;
   atomic_init(&l.served, 0);
   CHECK(l.fd >= 0 && pthread_create(&thread, NULL, liar_main, &l) == 0);
   pudn_session *a = start("ha", 1000000u, NULL);
@@ -907,6 +965,7 @@ int main(int argc, char **argv) {
     { "both kinds of home router", test_router },
     { "lying peer, changed and damaged files", test_hostile_peers_and_files },
     { "a descriptor that never ends", test_endless_descriptor },
+    { "a peer that barely sends", test_dripping_peer },
     { "empty objects, bad input, dead links", test_edges },
     { "flat calls", test_flat_calls }
   };

@@ -39,7 +39,7 @@ typedef struct {
   int connected;
   pudn_secure_conn conn;
   uint32_t blocks_served;
-  uint32_t failures;
+  _Atomic uint32_t failures; /* Peers with the fewest are asked first */
   pthread_mutex_t io_lock;
 } peer_endpoint;
 
@@ -445,6 +445,11 @@ static void *node_accept_loop(void *arg) {
   return NULL;
 }
 
+static int32_t is_stopping(void *user) {
+  (void)user;
+  return g_stop != 0;
+}
+
 static int ensure_peer_connected(peer_endpoint *ep, uint16_t self_port) {
   if (ep->connected) {
     return PUDN_PLAYER_OK;
@@ -472,7 +477,9 @@ static int ensure_peer_connected(peer_endpoint *ep, uint16_t self_port) {
     uint8_t ack_type = 0u, ack_buf[8];
     size_t ack_len = 0u;
     if (pudn_secure_send_frame(&ep->conn, PUDN_WIRE_REG, (const uint8_t *)self_addr, slen) == PUDN_PLAYER_OK) {
+      pudn_net_set_deadline(pudn_net_wait_ms(sizeof(ack_buf)), is_stopping, NULL);
       (void)pudn_secure_recv_frame(&ep->conn, &ack_type, ack_buf, sizeof(ack_buf), &ack_len);
+      pudn_net_set_deadline(0u, NULL, NULL);
     }
   }
   return PUDN_PLAYER_OK;
@@ -548,6 +555,73 @@ static void discover_on_lan(
   }
 }
 
+typedef enum { ASK_STORED, ASK_ABSENT, ASK_FAILED, ASK_POISONED } ask_result;
+
+/*
+ * NAME
+ *      ask_peer - fetch one block from one peer and store it once verified
+ *
+ * DESCRIPTION
+ *      A peer closes a connection that was quiet for a few seconds, so a failure
+ *      on one we had open before earns a fresh connection. A peer that ran out
+ *      the time limit is not asked again here.
+ */
+static ask_result ask_peer(
+  peer_endpoint *ep,
+  uint16_t self_port,
+  const char *blocks_dir,
+  const char digest_hex[65],
+  uint8_t *buf,
+  size_t cap,
+  size_t *got
+) {
+  int reused, expired;
+  do {
+    uint8_t mtype = 0u;
+    reused = ep->connected;
+    if (ensure_peer_connected(ep, self_port) != PUDN_PLAYER_OK) {
+      break;
+    }
+    pudn_net_set_deadline(pudn_net_wait_ms(cap), is_stopping, NULL);
+    int32_t rc = pudn_secure_send_frame(&ep->conn, PUDN_WIRE_GETB, (const uint8_t *)digest_hex, 64u);
+    if (rc == PUDN_PLAYER_OK) {
+      rc = pudn_secure_recv_frame(&ep->conn, &mtype, buf, cap, got);
+    }
+    expired = pudn_net_is_expired();
+    pudn_net_set_deadline(0u, NULL, NULL);
+    if (rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK) {
+      if (*got == 0u) {
+        return ASK_ABSENT; /* Healthy, but does not hold this block yet */
+      }
+      if (store_verified_block(blocks_dir, digest_hex, buf, *got) == PUDN_PLAYER_OK) {
+        ep->blocks_served++;
+        return ASK_STORED;
+      }
+      disconnect_peer(ep);
+      atomic_fetch_add(&ep->failures, 1u);
+      return ASK_POISONED;
+    }
+    disconnect_peer(ep);
+  } while (reused && !expired);
+  atomic_fetch_add(&ep->failures, 1u);
+  return ASK_FAILED;
+}
+
+/* The untried peer that failed least, counting round from start; -1 when none is left */
+static int32_t next_peer(peer_endpoint *peers, uint32_t count, uint32_t start, uint32_t tried) {
+  int32_t best = -1;
+  uint32_t least = 0u;
+  for (uint32_t i = 0u; i < count; ++i) {
+    uint32_t at = (start + i) % count;
+    uint32_t failures = atomic_load(&peers[at].failures);
+    if ((tried & (1u << at)) == 0u && (best < 0 || failures < least)) {
+      best = (int32_t)at;
+      least = failures;
+    }
+  }
+  return best;
+}
+
 static void discover_via_pex(
   peer_endpoint peers[NODE_MAX_PEERS],
   uint32_t *peer_count,
@@ -565,7 +639,10 @@ static void discover_via_pex(
     uint8_t mtype = 0u;
     uint8_t csv_buf[1024];
     size_t clen = 0u;
-    if (pudn_secure_recv_frame(&peers[i].conn, &mtype, csv_buf, sizeof(csv_buf) - 1u, &clen) != PUDN_PLAYER_OK) {
+    pudn_net_set_deadline(pudn_net_wait_ms(sizeof(csv_buf)), is_stopping, NULL);
+    int32_t rc = pudn_secure_recv_frame(&peers[i].conn, &mtype, csv_buf, sizeof(csv_buf) - 1u, &clen);
+    pudn_net_set_deadline(0u, NULL, NULL);
+    if (rc != PUDN_PLAYER_OK) {
       disconnect_peer(&peers[i]);
       continue;
     }
@@ -679,73 +756,63 @@ static int32_t fetch_block_from_peers(
   }
   uint32_t start_idx = block_index % pcount;
 
-  for (uint32_t attempt = 0; attempt < pcount; ++attempt) {
-    uint32_t pidx = (start_idx + attempt) % pcount;
+  uint32_t tried = 0u, busy = 0u;
+  for (;;) {
+    int32_t pidx = next_peer(st->peers, pcount, start_idx, tried | busy);
+    int waits = pidx < 0;
+    if (waits) {
+      pidx = busy != 0u ? next_peer(st->peers, pcount, start_idx, ~busy) : -1;
+    }
+    if (pidx < 0) {
+      break;
+    }
+    /* A peer answering somebody else may be the slow one, so it is waited for last */
     peer_endpoint *ep = &st->peers[pidx];
-    pthread_mutex_lock(&ep->io_lock);
-
-    if (ensure_peer_connected(ep, st->srv->self_port) != PUDN_PLAYER_OK) {
-      ep->failures++;
-      pthread_mutex_unlock(&ep->io_lock);
-      atomic_fetch_add(&st->failovers, 1u);
+    if (waits) {
+      pthread_mutex_lock(&ep->io_lock);
+    } else if (pthread_mutex_trylock(&ep->io_lock) != 0) {
+      busy |= 1u << pidx;
       continue;
     }
-    if (pudn_secure_send_frame(&ep->conn, PUDN_WIRE_GETB, (const uint8_t *)digest_hex, 64u) != PUDN_PLAYER_OK) {
-      disconnect_peer(ep);
-      ep->failures++;
-      pthread_mutex_unlock(&ep->io_lock);
-      atomic_fetch_add(&st->failovers, 1u);
-      continue;
-    }
-    uint8_t mtype = 0u;
+    busy = 0u;
+    tried |= 1u << pidx;
     size_t got = 0u;
-    int32_t r_rc = pudn_secure_recv_frame(&ep->conn, &mtype, out_buf, max_len, &got);
-    if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got > 0u) {
-      if (store_verified_block(st->srv->blocks_dir, digest_hex, out_buf, got) == PUDN_PLAYER_OK) {
-        ep->blocks_served++;
-        pthread_mutex_unlock(&ep->io_lock);
-        release_block_claim(st, block_index);
-        *out_len = got;
-        if (is_demand) {
-          atomic_fetch_add(&st->demand_fetches, 1u);
-          if (pudn_player_dev_mode()) {
-            fprintf(stderr, "[DEV][P2P] DEMAND block=%u/%u digest=%.12s bytes=%zu via %s:%u (SHA-256 OK)\n",
-                    block_index, st->block_count, digest_hex, got, ep->host, (unsigned)ep->port);
-            fflush(stderr);
-          }
-        } else {
-          uint32_t pf = atomic_fetch_add(&st->prefetch_fetches, 1u) + 1u;
-          if (pudn_player_dev_mode() && (pf <= 4u || (pf % 50u) == 0u || block_index + 1u == st->block_count)) {
-            fprintf(stderr, "[DEV][P2P] PREFETCH block=%u/%u (total_prefetched=%u) bytes=%zu via %s:%u (SHA-256 OK)\n",
-                    block_index, st->block_count, pf, got, ep->host, (unsigned)ep->port);
-            fflush(stderr);
-          }
-        }
-        (void)pudn_stream_mark_block_verified(st->stream, block_index);
-        return PUDN_PLAYER_OK;
-      }
-      /* Poisoned block from peer: reject, drop socket, and fail over */
-      disconnect_peer(ep);
-      ep->failures++;
-      pthread_mutex_unlock(&ep->io_lock);
-      atomic_fetch_add(&st->bad_blocks_rejected, 1u);
+    ask_result result = ask_peer(ep, st->srv->self_port, st->srv->blocks_dir, digest_hex, out_buf, max_len, &got);
+    pthread_mutex_unlock(&ep->io_lock);
+    if (result == ASK_ABSENT) {
+      continue;
+    }
+    if (result != ASK_STORED) {
       atomic_fetch_add(&st->failovers, 1u);
+      if (result == ASK_POISONED) {
+        atomic_fetch_add(&st->bad_blocks_rejected, 1u);
+        if (pudn_player_dev_mode()) {
+          fprintf(stderr, "[DEV][P2P] POISONED block=%u from %s:%u REJECTED (failover)\n",
+                  block_index, ep->host, (unsigned)ep->port);
+          fflush(stderr);
+        }
+      }
+      continue;
+    }
+    release_block_claim(st, block_index);
+    *out_len = got;
+    if (is_demand) {
+      atomic_fetch_add(&st->demand_fetches, 1u);
       if (pudn_player_dev_mode()) {
-        fprintf(stderr, "[DEV][P2P] POISONED block=%u from %s:%u REJECTED (failover)\n",
-                block_index, ep->host, (unsigned)ep->port);
+        fprintf(stderr, "[DEV][P2P] DEMAND block=%u/%u digest=%.12s bytes=%zu via %s:%u (SHA-256 OK)\n",
+                block_index, st->block_count, digest_hex, got, ep->host, (unsigned)ep->port);
         fflush(stderr);
       }
-      continue;
+    } else {
+      uint32_t pf = atomic_fetch_add(&st->prefetch_fetches, 1u) + 1u;
+      if (pudn_player_dev_mode() && (pf <= 4u || (pf % 50u) == 0u || block_index + 1u == st->block_count)) {
+        fprintf(stderr, "[DEV][P2P] PREFETCH block=%u/%u (total_prefetched=%u) bytes=%zu via %s:%u (SHA-256 OK)\n",
+                block_index, st->block_count, pf, got, ep->host, (unsigned)ep->port);
+        fflush(stderr);
+      }
     }
-    if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got == 0u) {
-      /* Peer lacks this block; remain connected and try next peer */
-      pthread_mutex_unlock(&ep->io_lock);
-      continue;
-    }
-    disconnect_peer(ep);
-    ep->failures++;
-    pthread_mutex_unlock(&ep->io_lock);
-    atomic_fetch_add(&st->failovers, 1u);
+    (void)pudn_stream_mark_block_verified(st->stream, block_index);
+    return PUDN_PLAYER_OK;
   }
   release_block_claim(st, block_index);
   return PUDN_PLAYER_ERR_NET;
@@ -902,11 +969,6 @@ static void *stream_prefetch_worker(void *arg) {
   }
   free(buf);
   return NULL;
-}
-
-static int32_t is_stopping(void *user) {
-  (void)user;
-  return g_stop != 0;
 }
 
 static int32_t fetch_and_verify_descriptor(
@@ -1211,40 +1273,15 @@ int main(int argc, char **argv) {
         continue;
       }
       int fetched = 0;
-      for (uint32_t attempt = 0; attempt < peer_count; ++attempt) {
-        uint32_t pidx = (i + attempt) % peer_count;
-        if (ensure_peer_connected(&peers[pidx], bound) != PUDN_PLAYER_OK) {
-          peers[pidx].failures++;
-          ++failovers;
-          continue;
-        }
-        if (pudn_secure_send_frame(&peers[pidx].conn, PUDN_WIRE_GETB, (const uint8_t *)desc->digests[i], 64u) != PUDN_PLAYER_OK) {
-          disconnect_peer(&peers[pidx]);
-          peers[pidx].failures++;
-          ++failovers;
-          continue;
-        }
-        uint8_t mtype = 0u;
+      uint32_t tried = 0u;
+      int32_t pidx;
+      while (!fetched && (pidx = next_peer(peers, peer_count, i, tried)) >= 0) {
         size_t got = 0u;
-        int32_t r_rc = pudn_secure_recv_frame(&peers[pidx].conn, &mtype, buf, sync_bsz, &got);
-        if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got > 0u) {
-          if (store_verified_block(srv.blocks_dir, desc->digests[i], buf, got) == PUDN_PLAYER_OK) {
-            peers[pidx].blocks_served++;
-            ++downloaded;
-            fetched = 1;
-            break;
-          }
-          disconnect_peer(&peers[pidx]);
-          peers[pidx].failures++;
-          ++failovers;
-        } else if (r_rc == PUDN_PLAYER_OK && mtype == PUDN_WIRE_BLOCK && got == 0u) {
-          /* Peer is healthy but does not hold this block yet; try next peer */
-          continue;
-        } else {
-          disconnect_peer(&peers[pidx]);
-          peers[pidx].failures++;
-          ++failovers;
-        }
+        tried |= 1u << pidx;
+        ask_result result = ask_peer(&peers[pidx], bound, srv.blocks_dir, desc->digests[i], buf, sync_bsz, &got);
+        fetched = result == ASK_STORED;
+        downloaded += fetched ? 1u : 0u;
+        failovers += result == ASK_FAILED || result == ASK_POISONED ? 1u : 0u;
       }
       if (!fetched) {
         fprintf(stderr, "[NODE:%u] Failed fetching block %u from any peer.\n", (unsigned)bound, i);

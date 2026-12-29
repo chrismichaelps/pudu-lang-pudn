@@ -24,6 +24,7 @@
 #define SECURE_LZ_MIN_BYTES 128u
 #define SECURE_LZ_ENTROPY_THRESHOLD 650
 #define SECURE_IO_TIMEOUT_SEC 3 /* Slowloris & orbital blackout guard */
+#define SECURE_HANDSHAKE_WAIT_MS 10000u
 
 /* Serialize staging-arena calls inside libpudn_accel across concurrent peer threads */
 static pthread_mutex_t g_accel_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -157,7 +158,7 @@ static int hkdf_derive_key(
   return PUDN_PLAYER_OK;
 }
 
-static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_secure_conn *out) {
+static int exchange_keys(int fd, uint32_t local_caps, int is_client, pudn_secure_conn *out) {
   if (fd < 0 || out == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
@@ -240,6 +241,14 @@ static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_se
   secure_wipe(c2s, sizeof(c2s));
   secure_wipe(s2c, sizeof(s2c));
   return PUDN_PLAYER_OK;
+}
+
+/* The whole handshake has a limit, so sending it byte by byte gains nothing */
+static int perform_handshake(int fd, uint32_t local_caps, int is_client, pudn_secure_conn *out) {
+  uint64_t before = pudn_net_shorten_deadline(SECURE_HANDSHAKE_WAIT_MS);
+  int rc = exchange_keys(fd, local_caps, is_client, out);
+  pudn_net_restore_deadline(before);
+  return rc;
 }
 
 /*
