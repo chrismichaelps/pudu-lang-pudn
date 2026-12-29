@@ -207,7 +207,6 @@ test('the toolbar opens the live view of a page in a window of its own', { skip 
   await until(() => popup.run("document.querySelector('#watch')?.hidden === false"));
   if (pictures) writeFileSync(join(pictures, 'popup.png'), await popup.shoot());
   const panels = async () => (await browser.targets()).filter(({ type, url }) => type === 'page' && url.endsWith(`/panel/index.html?tab=${id}`));
-  await popup.run("document.querySelector('#watch').click()");
   const [target] = await until(async () => { const open = await panels(); return open.length > 0 && open; });
   const panel = await browser.attach(target.targetId);
   await until(async () => /film\.bin[^]*Complete/.test(await textOf(panel)));
@@ -215,7 +214,7 @@ test('the toolbar opens the live view of a page in a window of its own', { skip 
   assert.match(await choose(panel, 'overview'), /False blocks refused\s+1\b/);
   await popup.run("document.querySelector('#watch').click()");
   await new Promise((resolve) => setTimeout(resolve, 500));
-  assert.equal((await panels()).length, 1, 'a second click brings the same window forward');
+  assert.equal((await panels()).length, 1, 'one click opens it, and another brings the same window forward');
   await page.say('Page.navigate', { url: `${world.site}/plain.html` });
   await until(async () => /No PUDN activity on this page/.test(await textOf(panel)));
   await browser.ask('Target.closeTarget', { targetId: page.targetId });

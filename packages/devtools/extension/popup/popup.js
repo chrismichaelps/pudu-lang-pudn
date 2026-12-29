@@ -34,9 +34,14 @@ async function watch(tab) {
 const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 element('#watch').addEventListener('click', () => void watch(tab));
 
+let found = null;
 try {
-  show(await lookAt(tab));
+  found = await lookAt(tab);
+  show(found);
 } catch {
   element('h1').textContent = 'This page cannot be read';
   element('#signs').textContent = 'The browser keeps extensions away from its own pages. A page that was open before the extension was installed has to be loaded again.';
 }
+
+/* Where objects move, the live view is what a reader came for. Links alone move nothing yet. */
+if (found?.programs || found?.site) await watch(tab);
