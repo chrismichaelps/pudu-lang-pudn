@@ -8,7 +8,7 @@ The extension runs in a Chromium-based browser, version 111 or later. Open the e
 
 After an update of the source, press the reload arrow on the extension's card on the extensions page, and load the open pages again.
 
-When a page uses PUDN, the toolbar icon takes its coloured form, and its popup says why the page was recognised. The popup has the button Watch live, which is the quickest way in: it opens the views in a window of its own, starting with the Live view, and the window follows the browser tab. Pressing the button again brings the same window forward. The developer tools do not have to be open, and the extension asks for no further permission. If the tab is closed, the window says that the page is not followed.
+When a page uses PUDN, the toolbar icon takes its coloured form, and its popup says why the page was recognised. On a page where a program moves objects, or whose site publishes itself as objects, one click on the toolbar icon opens the Live view at once, in a window of its own that follows the browser tab. On a page that only holds PUDN links, the popup stays and says so, and its button Watch live opens the same window. Another click brings the same window forward. The developer tools do not have to be open, and the extension asks for no further permission. If the tab is closed, the window says that the page is not followed.
 
 The second way is the panel in the developer tools of the browser, under the tab named PUDN.
 
@@ -26,7 +26,7 @@ The button asks `page/lookout.js`, the part of the extension that runs beside th
 
 ## Places and reports
 
-The same panel runs in three places: the browser's developer tools, a window of its own opened by Watch live, and the desktop application. The file `panel/bridge/place.js` is the factory of those places, and `panel/bridge/way.js` is the factory of the ways of reading a page. There are three ways: `tools`, used inside the developer tools; `tab`, used by a window of its own, which asks the browser tab for each batch of reports; and `app`, which asks the desktop application that holds the panel. The work kind `engine` is an object of an engine that reports every block. Two report kinds were added: `rest`, when a source has nothing more to do for now, and `dropped`, when a block that was held turned out damaged and is asked for again.
+The same panel runs in three places: the browser's developer tools, a window of its own opened by the toolbar icon or by Watch live, and the desktop application. The file `panel/bridge/place.js` is the factory of those places, and `panel/bridge/way.js` is the factory of the ways of reading a page. There are three ways: `tools`, used inside the developer tools; `tab`, used by a window of its own, which asks the browser tab for each batch of reports; and `app`, which asks the desktop application that holds the panel. The work kind `engine` is an object of an engine that reports every block. Two report kinds were added: `rest`, when a source has nothing more to do for now, and `dropped`, when a block that was held turned out damaged and is asked for again.
 
 ## Saving and opening
 
