@@ -27,7 +27,7 @@ function spread(runs, List, most) {
 
 export const BLOCK = Object.freeze({ missing: 0, asked: 1, here: 2 });
 
-/** One download, share, session object or site object, as the reports so far describe it. */
+/** One download, share or other object, as the reports so far describe it. */
 export class Work {
   root = '';
   link = '';
@@ -64,10 +64,14 @@ export class Work {
     this.name = String(name || this.root.slice(0, 12) || 'Unnamed object');
   }
 
-  describe({ name, size, signed, blocks, held, files }) {
+  describe({ name, size, signed, blocks, held, files, root, link }) {
     this.isReady = true;
     this.name = String(name || this.name);
+    this.root ||= String(root ?? '');
+    this.link ||= String(link ?? '');
     this.size = Number(size) || 0;
+    this.here = 0;
+    this.hereBytes = 0;
     this.signed = signed ? String(signed) : null;
     this.blocks = spread(blocks, Uint32Array, MAX_BLOCKS);
     this.files = files.map(({ path, offset, length }) => ({ path: String(path), offset: Number(offset), length: Number(length) }));
@@ -75,6 +79,9 @@ export class Work {
     this.origins = new Uint32Array(this.blocks.length);
     for (const [first, times] of held) for (let index = first; index < first + times && index < this.blocks.length; index++) this.keep(index, 0);
   }
+
+  /** Whether sums from before can be taken in with this report. */
+  recallsAt(event) { return event === 'ready'; }
 
   /** Take in who brought each block, as runs of source numbers with 0 for a block that is not here. */
   recall(origins) {
@@ -88,6 +95,16 @@ export class Work {
     this.here += 1;
     this.hereBytes += this.blocks[index];
     if (at > 0) this.changes.push({ at, index });
+  }
+
+  /** A block that was here and turned out damaged is asked for again. */
+  drop(index, at) {
+    if (this.states[index] !== BLOCK.here) return;
+    this.states[index] = BLOCK.missing;
+    this.origins[index] = 0;
+    this.here -= 1;
+    this.hereBytes -= this.blocks[index];
+    this.changes.push({ at, index });
   }
 
   source(number) {
@@ -172,6 +189,8 @@ export class Work {
   }
 
   get connected() { return [...this.sources.values()].filter(({ state }) => state === 'connected').length; }
+  /** Whether each request for a block is reported. */
+  get asks() { return this.kind === 'download'; }
   get openCount() { return this.#open.size; }
   get isWhole() { return this.isReady && this.here === this.blocks.length; }
   get progress() { return this.size > 0 ? this.hereBytes / this.size : this.isWhole ? 1 : 0; }

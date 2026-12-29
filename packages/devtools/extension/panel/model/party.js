@@ -31,6 +31,9 @@ export class Source {
     this.address = String(address);
   }
 
+  /** A source tells what it has once, but may go on to get more; what it gave, it had. */
+  tellHas(has) { this.has = has === null ? null : Math.max(has, this.answers - this.forged); }
+
   /** The lowest line of the timeline that is free, so requests under way at once lie apart. */
   takeSlot() {
     let slot = 0;
@@ -51,7 +54,7 @@ export class Source {
   delay(part = 0.5) { return middle([...this.#times].sort((a, b) => a - b), part); }
 }
 
-/** One peer that takes blocks from this page. */
+/** One peer that takes blocks from here. */
 export class Caller {
   blocks = 0;
   left = false;

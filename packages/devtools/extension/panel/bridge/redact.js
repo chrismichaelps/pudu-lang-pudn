@@ -11,6 +11,8 @@ const REDACTIONS = {
     files: detail.files.map(({ offset, length }, at) => ({ path: `File ${at + 1}`, offset, length }))
   }),
   state: ({ info }, work) => ({ info: redactInfo(info, work) }),
+  rest: ({ source }) => ({ source }),
+  dropped: ({ index }) => ({ index }),
   dial: ({ source }) => ({ source }),
   connect: ({ source, others, has }) => ({ source, others, has }),
   ask: ({ source, index, window }) => ({ source, index, window }),

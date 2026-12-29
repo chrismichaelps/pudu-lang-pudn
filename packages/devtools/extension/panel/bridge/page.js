@@ -6,7 +6,7 @@ const HIDDEN_MS = 1000;
 const MAX_TRIES = 5;
 const LOOK_EVERY = 12;
 
-/** The page that is looked at. What it answers is data, whoever wrote the page. */
+/** The page or the app that is looked at. What it answers is data, whoever wrote it. */
 export class Page {
   #way;
   #timer = null;
@@ -37,7 +37,7 @@ export class Page {
     void turn();
   }
 
-  /** Everything the page still knows, read anew, so a recording is whole however long this panel was open. */
+  /** Everything that is still known, read anew, so a recording is whole however long this panel was open. */
   async snapshot() {
     for (let tries = 0; tries < MAX_TRIES; tries++) {
       let batch = await this.#way.read(0, '');
@@ -50,7 +50,7 @@ export class Page {
       }
       if (batch && !batch.more && (batch === whole || !batch.fresh)) return { ...whole, now: batch.now };
     }
-    throw new Error('The page did not answer.');
+    throw new Error('There was no answer.');
   }
 
   stop() {

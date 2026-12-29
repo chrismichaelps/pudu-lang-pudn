@@ -9,13 +9,17 @@ const CHANGES = {
 
   connect(work, { source, others, has }) {
     const place = work.source(source);
-    Object.assign(place, { state: 'connected', reason: '', others: Number(others) || 0, has: has ?? null });
+    Object.assign(place, { state: 'connected', reason: '', others: Number(others) || 0 });
+    place.tellHas(has ?? null);
   },
 
   lost(work, { source, reason, last }) {
     const place = work.source(source);
     Object.assign(place, { state: last ? 'refused' : 'lost', reason: String(reason), open: 0 });
   },
+
+  /* It has nothing more to give or to do for now */
+  rest(work, { source }) { Object.assign(work.source(source), { state: 'closed', open: 0 }); },
 
   ready: (work, detail) => work.describe(detail),
 
@@ -35,12 +39,15 @@ const CHANGES = {
     work.flows.push({ at, source, bytes, result });
     if (result === 'kept') work.keep(index, source, at);
     else place[result === 'forged' ? 'forged' : 'spare'] += 1;
+    place.tellHas(place.has);
   },
 
   unanswered(work, { source, index }, at) {
     work.source(source).failed += 1;
     work.settle(source, index, at, 'failed');
   },
+
+  dropped: (work, { index }, at) => work.drop(index, at),
 
   wait: (work, { index, waited }, at) => work.wait(index, at - waited, at),
 

@@ -41,7 +41,24 @@ class TabWay {
   reload() { void chrome.tabs.reload(this.#tab).catch(() => {}); }
 }
 
-const WAYS = { tools: () => new ToolsWay(), tab: (tab) => new TabWay(tab) };
+/** In the app, whose page asks the engine. The engine is always ready to answer. */
+class AppWay {
+  #host;
 
-/** Make the way to a page. All kinds have `look()`, `read(since, epoch)` and `reload()`. */
-export const createWay = (kind, tab) => WAYS[kind](tab);
+  constructor(host) { this.#host = host; }
+
+  look() {}
+  async read(since, epoch) {
+    try {
+      return JSON.parse(await this.#host.read(Number(since), String(epoch)));
+    } catch {
+      return null;
+    }
+  }
+  reload() {}
+}
+
+const WAYS = { tools: () => new ToolsWay(), tab: (tab) => new TabWay(tab), app: (host) => new AppWay(host) };
+
+/** Make the way to what is followed, which `target` tells apart where there are several. All kinds have `look()`, `read(since, epoch)` and `reload()`. */
+export const createWay = (kind, target) => WAYS[kind](target);

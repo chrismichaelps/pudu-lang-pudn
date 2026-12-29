@@ -55,7 +55,7 @@ export class Profiler {
     this.#figures, this.#picture.element,
     this.#hint,
     el('h2', { text: 'Slowest answers' }), this.#slowest.element);
-  #empty = el('p', { className: 'empty', text: 'Only a program that downloads by itself reports each request. This object has none.' });
+  #empty = el('p', { className: 'empty', text: 'Requests are timed only for what is downloaded here. This object has none.' });
 
   constructor() {
     this.element = el('div', { className: 'profiler' }, this.#empty, this.#body);
@@ -150,9 +150,9 @@ export class Profiler {
 
   show(work, now) {
     this.#take(work, now);
-    this.#empty.hidden = work.kind === 'download';
-    this.#body.hidden = work.kind !== 'download';
-    if (work.kind !== 'download') return;
+    this.#empty.hidden = work.asks;
+    this.#body.hidden = !work.asks;
+    if (!work.asks) return;
     const { from, to } = this.#range;
     this.#sumUp(work.requestsIn(from, to), work.waits.filter((wait) => wait.from <= to && wait.to >= from), from, to);
     const left = work.sources.size - MOST_LANES;
@@ -163,7 +163,7 @@ export class Profiler {
 
   frame(work, now) {
     this.#take(work, now);
-    if (work.kind !== 'download' || this.#picture.width === 0) return;
+    if (!work.asks || this.#picture.width === 0) return;
     const { from, to } = this.#range;
     const busiest = [...work.sources.values()].sort((a, b) => b.answers - a.answers || a.number - b.number).slice(0, MOST_LANES).sort((a, b) => a.number - b.number);
     let top = TOP + READER;

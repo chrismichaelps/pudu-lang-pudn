@@ -41,7 +41,7 @@ export class Flow {
   #now = 0;
   #places = [];
   #speed = new Speed();
-  #picture = new Picture('Blocks moving between this page and its peers. The Peers tab holds the same as a table.', (x, y) => this.#describe(x, y));
+  #picture = new Picture('Blocks moving between this end and its peers. The Peers tab holds the same as a table.', (x, y) => this.#describe(x, y));
 
   constructor() {
     this.element = el('div', { className: 'flow' },

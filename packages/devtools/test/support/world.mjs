@@ -14,7 +14,7 @@ import { createDescriptor, formatLink } from '../../../sdk/js/src/format/index.j
 const here = dirname(fileURLToPath(import.meta.url));
 const sdk = join(here, '../../../sdk');
 export const BLOCK_BYTES = 65536;
-const TYPES = { js: 'text/javascript', html: 'text/html' };
+const TYPES = { js: 'text/javascript', html: 'text/html', css: 'text/css', png: 'image/png' };
 
 const pageOf = (script) => `<!DOCTYPE html><title>A page</title><a href="pudn://v1/x">A link</a><script type="module">
   import { openLink, shareObject } from '/sdk/src/peer/index.js';
@@ -92,10 +92,36 @@ export async function makeWorld(size = 6_000_000) {
       }
     }, 20);
   </script>`;
+  /* An app's page, which holds the panel in a frame and does for it what only an app may do */
+  pages['/app.html'] = `<!DOCTYPE html><title>App</title><script>
+    const told = (since) => JSON.stringify({ version: 1, epoch: 'e', fresh: since === 0, now: 9, last: 9, more: false, before: {}, events: since > 0 ? [] : [1, 2].flatMap((work) => [
+      { at: 0, work, event: 'begin', detail: { kind: 'engine', root: 'root' + work, link: '', name: 'object ' + work } },
+      { at: 0, work, event: 'source', detail: { source: 1, kind: 'peer', address: '10.0.0.7:47700' } },
+      { at: 0, work, event: 'ready', detail: { name: 'object ' + work, root: 'root' + work, link: 'pudn://v1/x', size: 20, signed: null, held: [], files: [{ path: 'film.mp4', offset: 0, length: 20 }], blocks: [[10, 2]] } },
+      { at: 0, work, event: 'state', detail: { info: { state: 'downloading', error: '', downloaded: true } } },
+      { at: 1, work, event: 'connect', detail: { source: 1, others: 0, has: 2 } },
+      { at: 2, work, event: 'ask', detail: { source: 1, index: 0, window: 4 } },
+      { at: 8, work, event: 'answer', detail: { source: 1, index: 0, bytes: 10, checking: 0.1, result: 'kept' } }]) });
+    window.pudnTools = { wanted: 'root2', read: async (since) => told(since), save: async (text) => { window.saved = text; }, pick: async () => window.saved ?? '', leave: () => { window.left = true; } };
+  </script><iframe src="/extension/panel/index.html?in=app" width="900" height="600"></iframe>`;
+  /* The page of the desktop app itself, with a program behind it that only answers */
+  const told = `<script>
+    const items = [1, 2].map((n) => ({ id: 'i' + n, objectId: 'pudn:obj:v1:sha256-v1:root' + n, state: 'downloading', name: 'object ' + n, link: 'pudn://v1/x', error: '', signed: false, downloaded: true,
+      totalBytes: 20, doneBytes: 10, blockCount: 2, doneBlocks: 1, fileCount: 1, peers: 1, downloadRate: 0, uploadRate: 0 }));
+    const answers = { library: () => ({ items, problem: '' }), files: () => [], poster: () => '', activity: ({ since }) => told(since) };
+    window.heard = {};
+    window.__pudu = { invoke: async (name, args) => answers[name]?.(args) ?? null, listen: (name, handler) => { heard[name] = handler; }, os: { writeClipboard: async () => {} }, window: { state: async () => ({}) } };
+  </script>`;
+  const [, engine] = /(const told = [^]*?)\n    window\.pudnTools/.exec(pages['/app.html']);
+  const desktop = (name) => readFileSync(join(here, '../../../desktop/frontend', name));
+  pages['/desktop/index.html'] = String(desktop('index.html')).replace('<head>', `<head><script>${engine}</script>${told}`);
   const read = (path) => {
     if (pages[path]) return Buffer.from(pages[path]);
     try {
-      return path.startsWith('/sdk/') && !path.includes('..') ? readFileSync(join(sdk, 'js', path.slice(5))) : null;
+      if (path.includes('..')) return null;
+      if (path.startsWith('/desktop/')) return desktop(path.slice(9));
+      if (path.startsWith('/extension/')) return readFileSync(join(here, '../..', path));
+      return path.startsWith('/sdk/') ? readFileSync(join(sdk, 'js', path.slice(5))) : null;
     } catch {
       return null;
     }

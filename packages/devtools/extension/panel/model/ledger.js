@@ -2,14 +2,15 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 
 import { createChange, recall } from './changes.js';
+import { EngineWork } from './engine.js';
 import { SessionWork } from './session.js';
 import { Work } from './work.js';
 
-const WORKS = { download: Work, share: Work, site: Work, session: SessionWork };
+const WORKS = { download: Work, share: Work, site: Work, session: SessionWork, engine: EngineWork };
 
 const createWork = (id, { kind, ...facts }, at) => new (Object.hasOwn(WORKS, kind) ? WORKS[kind] : Work)(id, String(kind), facts, at);
 
-/** The works that the reports of one page add up to. */
+/** The works that the reports of one page or app add up to. */
 export class Ledger {
   works = new Map();
   now = 0;
@@ -40,13 +41,13 @@ export class Ledger {
     const before = waiting.get(String(entry.work));
     /* Sums are kept by block, so they wait until the blocks are described. A session has none. */
     const isSession = work.kind === 'session';
-    const recalls = before && (isSession || entry.event === 'ready');
+    const recalls = before && work.recallsAt(entry.event);
     if (recalls) waiting.delete(String(entry.work));
     if (recalls && isSession) recall(work, before, entry.at);
     createChange(entry)?.(work);
     if (recalls && !isSession) recall(work, before, entry.at);
   }
 
-  /** The page's clock now, for a page that is still followed. */
+  /** The followed clock now, for what is still followed. */
   clock(isLive) { return isLive ? Math.max(this.now, performance.now() + this.#ahead) : this.now; }
 }

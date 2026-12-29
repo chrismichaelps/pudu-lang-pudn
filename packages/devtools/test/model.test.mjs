@@ -106,6 +106,33 @@ test('a session object reports without the address that opens its file', () => {
   assert.ok(newest(readAll().ledger).isClosed);
 });
 
+test('an engine tells its blocks, what it is busy with, and which blocks it lost again', () => {
+  const at = (number, event, detail) => ({ number, at: number, work: 1, event, detail });
+  const start = [
+    at(0, 'begin', { kind: 'engine', root: '', link: '', name: 'film' }),
+    at(0, 'source', { source: 1, kind: 'peer', address: '10.0.0.7:1' }),
+    at(0, 'ready', { name: 'film', root: 'abc', link: 'pudn://v1/abc', size: 40, signed: null, blocks: [[10, 4]], held: [[0, 1]], files: [] }),
+    at(0, 'state', { info: { state: 'downloading', error: '', downloaded: true } })
+  ];
+  const before = { 1: { origins: [[0, 1], [1, 1], [0, 2]], sources: { 1: { answers: 1, bytes: 10, spare: 0, forged: 0, failed: 0, checking: 1 } }, states: { 1: ['connect', { source: 1, others: 0, has: 0 }] }, callers: {}, gone: null, info: null } };
+  const ledger = new Ledger();
+  ledger.add({ now: 5, before, events: start });
+  const work = newest(ledger);
+  assert.deepEqual([work.root, work.link, work.here, work.hereBytes, work.down.total, work.connected], ['abc', 'pudn://v1/abc', 2, 20, 10, 1]);
+  assert.equal(createStatus(work).name, 'Downloading');
+  ledger.add({ now: 9, events: [at(6, 'ask', { source: 1, index: 2, window: 4 }), at(7, 'answer', { source: 1, index: 2, bytes: 10, checking: 0.1, result: 'kept' }), at(8, 'dropped', { index: 0 }), at(9, 'rest', { source: 1 })] });
+  assert.deepEqual([work.here, work.hereBytes, work.sources.get(1).state], [2, 20, 'closed']);
+  ledger.add({ now: 12, events: [start[2], at(12, 'state', { info: { state: 'seeding', error: '', downloaded: true } })] });
+  assert.equal(work.here, 1, 'a new description starts the count over');
+  assert.equal(createStatus(work).name, 'Sharing');
+  assert.ok(work.asks);
+  assert.equal(work.sources.get(1).has, 2, 'a source has at least what it gave');
+  assert.equal(work.requestsIn(0, 12).length, 1);
+  const text = saveRecording(redact({ now: 12, before, events: [...start, at(8, 'dropped', { index: 0 }), at(9, 'rest', { source: 1 })] }));
+  assert.doesNotMatch(text, /film|abc|10\.0/);
+  assert.match(text, /dropped/);
+});
+
 test('a long download keeps its totals after its first reports are let go', () => {
   const COUNT = 30_000;
   const report = inspector().begin('download', { root: 'r', name: 'long' });

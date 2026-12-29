@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 
 import { createFeed } from './bridge/index.js';
+import { createPlace } from './bridge/place.js';
 import { readPolicy } from './bridge/policy.js';
 import { redact } from './bridge/redact.js';
-import { createWay } from './bridge/way.js';
 import { saveRecording } from './bridge/recording.js';
 import { Ledger } from './model/ledger.js';
 import { createStatus } from './model/status.js';
@@ -18,11 +18,6 @@ const DRAW_MS = 250;
 const MANY = 8;
 const PREPARE = { full: (whole) => whole, redacted: redact };
 const element = (id) => document.getElementById(id);
-
-const NOTHING = {
-  missing: ['The page is not followed yet', 'It was closed, it was open before these tools were ready, or it is a page of the browser itself.', true],
-  quiet: ['No PUDN activity on this page', 'Objects appear here as soon as the page downloads or shares one, or when the site keeps its own pages as objects.', false]
-};
 
 /** Holds what is shown: a feed, what it reported, and what the reader chose. */
 class Panel {
@@ -47,10 +42,12 @@ class Panel {
     { title: 'Takers', number: true, hint: 'Peers that take blocks from here', value: ({ listeners }) => count(listeners) }
   ], { onSelect: (id) => this.#select(id), empty: 'No object has this in its name or root.' });
 
-  #way;
+  #place;
+  #wanted;
 
-  constructor(way) {
-    this.#way = way;
+  constructor(place) {
+    this.#place = place;
+    this.#wanted = place.wanted;
     element('works').append(this.#table.element);
     for (const kind of viewKinds) {
       const tab = el('button', { type: 'button', role: 'tab', id: `tab-${kind}`, text: titleOf(kind), 'aria-controls': 'view', on: { click: () => this.#turnTo(kind) } });
@@ -58,9 +55,8 @@ class Panel {
       element('tabs').append(tab);
     }
     element('tabs').addEventListener('keydown', (event) => this.#step(event));
-    element('reload').addEventListener('click', () => this.#way.reload());
-    element('open').addEventListener('click', () => element('file').click());
-    element('file').addEventListener('change', () => void this.#open());
+    element('reload').addEventListener('click', () => this.#place.way.reload());
+    element('open').addEventListener('click', () => void this.#open());
     element('save').addEventListener('click', () => void this.#save('full'));
     element('save-redacted').addEventListener('click', () => void this.#save('redacted'));
     element('find').addEventListener('input', () => this.#draw());
@@ -79,8 +75,8 @@ class Panel {
 
   #clock() { return this.#ledger.clock(this.#isLive) - (this.#isLive ? BEHIND_MS : 0); }
 
-  /** Follow the page itself. */
-  watch() { this.follow('page', this.#way); }
+  /** Follow what happens now. */
+  watch() { this.follow('page', this.#place.way); }
 
   follow(kind, source) {
     const feed = createFeed(kind, source);
@@ -107,11 +103,9 @@ class Panel {
   }
 
   async #open() {
-    const [file] = element('file').files;
-    element('file').value = '';
-    if (!file) return;
     try {
-      this.follow('recording', await file.text());
+      const text = await this.#place.pick();
+      if (text) this.follow('recording', text);
     } catch (error) {
       this.#complain(error instanceof SyntaxError ? 'This file is not a PUDN recording.' : error.message);
     }
@@ -121,16 +115,11 @@ class Panel {
     const policy = await readPolicy(); /* It may have changed since the panel opened */
     this.obey(policy);
     if (!policy[kind]) return;
-    let text;
     try {
-      text = saveRecording(PREPARE[kind](await this.#feed.snapshot()));
+      await this.#place.save(saveRecording(PREPARE[kind](await this.#feed.snapshot())));
     } catch (error) {
       this.#complain(`Nothing was saved. ${error.message}`);
-      return;
     }
-    const address = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    el('a', { href: address, download: 'pudn-recording.json' }).click();
-    setTimeout(() => URL.revokeObjectURL(address), 1000);
   }
 
   #progress(cell, work) {
@@ -180,7 +169,7 @@ class Panel {
     if (works.length === 0) {
       this.#shown = null;
       write(element('summary'), 'PUDN');
-      const [title, text, reload] = NOTHING[this.#isMissing ? 'missing' : 'quiet'];
+      const [title, text, reload] = this.#place.words[this.#isMissing ? 'missing' : 'quiet'];
       write(element('nothing').querySelector('h2'), title);
       write(element('nothing').querySelector('p'), text);
       element('reload').hidden = !reload;
@@ -188,6 +177,11 @@ class Panel {
     }
     const sum = (meter) => speed(works.reduce((total, work) => total + work[meter].rate(this.#now), 0));
     write(element('summary'), `${works.length === 1 ? 'One object' : `${count(works.length)} objects`}, down ${sum('down')}, up ${sum('up')}`);
+    const wantedFirst = this.#wanted && works.find(({ root }) => root === this.#wanted);
+    if (wantedFirst) {
+      this.#selected = wantedFirst.id;
+      this.#wanted = '';
+    }
     if (!this.#ledger.works.has(this.#selected)) this.#selected = works[0].id;
     this.#shown = this.#ledger.works.get(this.#selected);
     const wanted = works.length > MANY ? element('find').value.trim().toLowerCase() : '';
@@ -196,18 +190,8 @@ class Panel {
   }
 }
 
-const matchTheme = (theme) => { document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light'; };
-const tab = Number(new URLSearchParams(location.search).get('tab'));
-if (tab) {
-  const dark = matchMedia('(prefers-color-scheme: dark)');
-  const match = () => matchTheme(dark.matches ? 'dark' : 'light');
-  dark.addEventListener('change', match);
-  match();
-} else {
-  matchTheme(chrome.devtools?.panels.themeName);
-  chrome.devtools?.panels.setThemeChangeHandler?.(matchTheme);
-}
-
-const panel = new Panel(tab ? createWay('tab', tab) : createWay('tools'));
+const place = createPlace(location.search);
+place.dress();
+const panel = new Panel(place);
 panel.obey(await readPolicy());
 panel.watch();

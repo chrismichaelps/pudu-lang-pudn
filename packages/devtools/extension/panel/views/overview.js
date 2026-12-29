@@ -5,6 +5,8 @@ import { el, write } from '../parts/dom.js';
 import { bytes, count, delay, orNothing, percent, span, speed } from '../parts/format.js';
 import { createStatus } from '../model/status.js';
 
+const nameKind = (work) => (work.kind === 'engine' ? `${work.info?.downloaded ? 'Downloaded' : 'Shared'} by an app` : KINDS[work.kind] ?? work.kind);
+
 const KINDS = {
   download: 'Downloaded by this page', share: 'Shared by this page',
   session: 'Held by a session on a computer', site: 'Published by this site'
@@ -15,7 +17,8 @@ const received = (work) => work.sum('answers');
 
 const FACTS = [
   ['State', (work) => createStatus(work).name],
-  ['Kind', (work) => KINDS[work.kind] ?? work.kind],
+  ['Problem', (work) => work.info?.error || null],
+  ['Kind', nameKind],
   ['Here', (work) => (work.isReady ? `${bytes(work.hereBytes)} of ${bytes(work.size)}, ${percent(work.progress)}` : 'The descriptor has not arrived')],
   ['Blocks', (work) => (work.isReady ? `${count(work.here)} of ${count(work.info?.blockCount ?? work.blocks.length)}` : null)],
   ['Download', (work, now) => speed(work.down.rate(now))],

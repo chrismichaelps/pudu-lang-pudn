@@ -21,6 +21,7 @@ export class SessionWork extends Work {
     this.up.add(at, Math.max(0, Number(info.uploadedBytes) - Number(before.uploadedBytes)));
   }
 
+  recallsAt() { return true; }
   get connected() { return Number(this.info?.peersActive) || 0; }
   get isWhole() { return this.isReady && this.here === Number(this.info.blockCount); }
 }

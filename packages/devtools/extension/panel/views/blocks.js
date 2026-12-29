@@ -47,7 +47,7 @@ export class Blocks {
     const total = work.blocks.length;
     this.#empty.hidden = total > 0;
     this.#map.hidden = total === 0;
-    write(this.#empty, work.info ? 'A session reports how many blocks it has, not which.' : 'The blocks are known once the descriptor has arrived.');
+    write(this.#empty, work.kind === 'session' ? 'A session reports how many blocks it has, not which.' : 'The blocks are known once the descriptor has arrived.');
     if (total === 0) return;
     write(this.#count, `${count(work.here)} of ${count(total)} blocks are here.${this.#each > 1 ? ` One cell stands for ${count(this.#each)} blocks.` : ''}`);
     this.#picture.tell();

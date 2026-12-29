@@ -66,7 +66,7 @@ test('a download from an honest, a slow and a lying server', { skip }, async () 
   })()`);
   await panel.run(`(() => {
     const files = new DataTransfer(); files.items.add(new File([${JSON.stringify(saved)}], 'r.json'));
-    const input = document.getElementById('file'); input.files = files.files; input.dispatchEvent(new Event('change'));
+    const input = document.getElementById('file'); input.click = () => {}; document.getElementById('open').click(); input.files = files.files; input.dispatchEvent(new Event('change'));
   })()`);
   await until(() => panel.run("!document.getElementById('live').hidden && document.body.innerText.includes('Complete')"));
   assert.equal(await answers(), all, 'a recording shows what was seen');
@@ -205,4 +205,44 @@ test('the toolbar opens the live view of a page in a window of its own', { skip 
 
 /* The browser's own tools say this when a page leaves while they ask it something. */
 const LEFT = /uniqueContextId not found/;
+test('an app shows the same panel in its own window, and saves and opens for it', { skip }, async () => {
+  const page = await browser.open(`${world.site}/app.html`);
+  const inside = (code) => page.run(`(() => { const { document } = frames[0]; ${code} })()`);
+  const text = () => inside('return document.body?.innerText ?? ""');
+  await until(async () => /Downloading/.test(await text()));
+  assert.match(await inside("return document.querySelector('#works tr[aria-selected=true]').innerText"), /object 2/);
+  assert.equal(await inside('return document.documentElement.dataset.place'), 'app');
+  await inside("document.getElementById('tab-overview').click()");
+  assert.match(await text(), /Downloaded by an app[\s\S]*1 of 2/);
+  await inside("document.getElementById('tab-profiler').click()");
+  await until(async () => /10\.0\.0\.7/.test(await text()));
+  await inside("document.getElementById('save-redacted').click()");
+  await until(() => page.run('Boolean(window.saved)'));
+  assert.doesNotMatch(await page.run('saved'), /10\.0\.0\.7|film|root/);
+  await inside("document.getElementById('open').click()");
+  await until(async () => /Object 1/.test(await text()));
+  await inside("document.getElementById('live').click()");
+  await until(async () => /object 2/.test(await text()));
+  await page.run("frames[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+  assert.ok(await page.run('window.left'));
+});
+
+test('the desktop app opens the panel on the object of a row, from its menu, and closes it again', { skip }, async () => {
+  const page = await browser.open(`${world.site}/desktop/index.html`);
+  await until(() => page.run("document.querySelectorAll('.row').length === 2"));
+  const isOpen = () => page.run("!document.getElementById('tools').hidden");
+  const chosen = () => page.run("frames[0]?.document.querySelector('#works tr[aria-selected=true]')?.innerText ?? ''");
+  await page.run("[...document.querySelectorAll('.row')].find((row) => row.innerText.includes('object 2')).querySelector('[aria-label=More]').click()");
+  await page.run("[...document.querySelectorAll('.menu button, .menu [role=menuitem]')].find((entry) => entry.innerText.includes('Watch blocks')).click()");
+  assert.ok(await isOpen());
+  await until(async () => /object 2/.test(await chosen()));
+  assert.ok(await page.run("document.getElementById('library').inert && !document.getElementById('go-back').disabled"));
+  await page.run("frames[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+  assert.ok(!await isOpen() && await page.run("frames.length === 0 && !document.getElementById('library').inert"));
+  await page.run("heard.menu({ payload: 'tools' })");
+  await until(async () => /object 1|object 2/.test(await chosen()));
+  await page.run("document.getElementById('go-back').click()");
+  assert.ok(!await isOpen());
+});
+
 test('nothing failed quietly', { skip }, () => assert.deepEqual(browser.problems.filter((text) => !LEFT.test(text)), []));
