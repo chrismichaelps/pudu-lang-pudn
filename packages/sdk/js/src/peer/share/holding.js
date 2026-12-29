@@ -27,6 +27,8 @@ export async function createHolding(kind, options) {
   const places = new Map(descriptor.blocks.map((b) => [b.digestHex, b.index]));
   return {
     root: descriptor.merkleRoot, meta: await sha256Hex(bytes), bytes, count: descriptor.blocks.length,
+    size: descriptor.totalSize, lengths: descriptor.blocks.map(({ length }) => length),
+    files: descriptor.files.map(({ path, offset, length }) => ({ path, offset, length })),
     has, read, indexOf: (digest) => places.get(digest)
   };
 }

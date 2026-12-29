@@ -4,11 +4,16 @@
 import { Emitter } from '../content/emitter.js';
 import { PudnFile } from './file.js';
 import { PudnError } from '../content/problem.js';
+import { watched } from '../content/watch.js';
 import { createState } from './state.js';
+
+/** What a tool may see: not the addresses that open the files, nor where they lie on this computer. */
+const shown = ({ streamUrl, path, ...info }) => info;
 
 /** One shared or downloading object. Properties refresh as the session reports changes. */
 export class PudnObject extends Emitter {
   #state;
+  #report;
 
   constructor(client, info) {
     super();
@@ -16,6 +21,9 @@ export class PudnObject extends Emitter {
     this.info = info;
     this.#state = createState(info.state);
     this.removed = false;
+    this.#report = watched('session', { link: info.link, name: info.name });
+    this.on('removed', () => this.#report?.('close'));
+    this.#report?.('state', { info: shown(info) });
   }
 
   get id() { return this.info.id; }
@@ -40,6 +48,7 @@ export class PudnObject extends Emitter {
     const wasReady = this.isReady;
     const was = this.#state;
     this.info = info;
+    this.#report?.('state', { info: shown(info) });
     this.#state = createState(info.state);
     this.emit('update', this);
     if (!wasReady && this.isReady) this.emit('metadata', this);

@@ -39,9 +39,11 @@ export class Swarm extends Emitter {
   #closing = new AbortController();
   #schedule = null;
   #wakers = new Set();
+  #report;
 
-  constructor(link, runtime, store, { nearby = false } = {}) {
+  constructor(link, runtime, store, { nearby = false, report = null } = {}) {
     super();
+    this.#report = report;
     this.#nearby = nearby;
     this.#link = link;
     this.#runtime = runtime;
@@ -61,23 +63,28 @@ export class Swarm extends Emitter {
   #learn(kind, address) {
     const key = `${kind} ${address}`;
     if (this.#known.has(key) || this.#known.size >= MAX_KNOWN) return;
+    const source = this.#known.size + 1;
     this.#known.set(key, { kind, address });
-    void this.#keep(kind, address);
+    this.#report?.('source', { source, kind, address });
+    void this.#keep(kind, address, source);
   }
 
   /** Stay connected to one address until it proves false or the swarm closes. */
-  async #keep(kind, address) {
+  async #keep(kind, address, number) {
     const { signal } = this.#closing;
     let wait = RETRY_MIN_MS;
     while (!signal.aborted) {
       if (this.#active.size < MAX_SOURCES) {
         const began = performance.now();
         try {
-          await this.#use(kind, address);
+          this.#report?.('dial', { source: number });
+          await this.#use(kind, address, number);
         } catch (error) {
           if (signal.aborted) return;
+          const last = error instanceof ForgedBlock && kind !== 'relay';
+          this.#report?.('lost', { source: number, reason: String(error.message), last });
           this.emit('disconnect', error);
-          if (error instanceof ForgedBlock && kind !== 'relay') return; /* A relay brings someone else next time */
+          if (last) return; /* A relay brings someone else next time */
         }
         wait = performance.now() - began > RETRY_MAX_MS ? RETRY_MIN_MS : Math.min(wait * 2, RETRY_MAX_MS);
       }
@@ -85,7 +92,7 @@ export class Swarm extends Emitter {
     }
   }
 
-  async #use(kind, address) {
+  async #use(kind, address, number) {
     const place = {};
     this.#active.add(place);
     let source;
@@ -100,14 +107,17 @@ export class Swarm extends Emitter {
       for (const answer of greeting) answer.catch(() => {});
       const [, others, has] = await Promise.all(greeting);
       for (const other of others) this.#learn('peer', other);
+      this.#report?.('connect', { source: number, others: others.length, has: this.#countOf(has) });
       this.emit('connect', { kind, address });
-      await this.#pull(source, has);
+      await this.#pull(source, has, number);
     } finally {
       this.#active.delete(place);
       source?.close();
       this.#changed();
     }
   }
+
+  #countOf(has) { return this.descriptor.blocks.reduce((sum, { index }) => sum + (has(index) ? 1 : 0), 0); }
 
   async #describe(source) {
     if (this.descriptor) return;
@@ -117,11 +127,16 @@ export class Swarm extends Emitter {
     this.descriptorBytes = bytes;
     this.#schedule = new Schedule(descriptor.blocks.length, this.#store);
     this.descriptor = descriptor;
+    this.#report?.('ready', {
+      name: descriptor.name, size: descriptor.totalSize, signed: descriptor.publisherKey ?? null,
+      blocks: descriptor.blocks.map(({ length }) => length), held: descriptor.blocks.filter(({ index }) => this.#store.has(index)).map(({ index }) => index),
+      files: descriptor.files.map(({ path, offset, length }) => ({ path, offset, length }))
+    });
     this.emit('ready', descriptor);
   }
 
   /** Keep as many questions open as the window allows, until the source fails. */
-  async #pull(source, has) {
+  async #pull(source, has, number) {
     const { blocks } = this.descriptor;
     const window = new Window(blocks.reduce((most, block) => Math.max(most, block.length), 1));
     const open = new Set();
@@ -130,8 +145,10 @@ export class Swarm extends Emitter {
       const index = open.size < window.size ? this.#schedule.next(source, has) : -1;
       if (index >= 0) {
         const asked = performance.now();
-        const job = this.#fetch(source, blocks[index]).then((bytes) => window.answered(bytes, performance.now() - asked), (error) => {
+        this.#report?.('ask', { source: number, index, window: window.size });
+        const job = this.#fetch(source, blocks[index], number).then((bytes) => window.answered(bytes, performance.now() - asked), (error) => {
           failure ??= error;
+          if (!(error instanceof ForgedBlock)) this.#report?.('unanswered', { source: number, index });
         }).finally(() => {
           this.#schedule.release(index, source);
           open.delete(job);
@@ -148,11 +165,17 @@ export class Swarm extends Emitter {
     if (failure) throw failure;
   }
 
-  async #fetch(source, block) {
+  async #fetch(source, block, number) {
     const bytes = await source.block(block);
+    const arrived = performance.now();
     if (bytes.length === 0 && block.length > 0) throw new PudnError('the peer no longer has a block it listed');
-    if (bytes.length !== block.length || await sha256Hex(bytes) !== block.digestHex) throw new ForgedBlock('a peer sent a false block');
-    if (!this.#store.has(block.index)) {
+    const sound = bytes.length === block.length && await sha256Hex(bytes) === block.digestHex;
+    const isNew = !this.#store.has(block.index);
+    this.#report?.('answer', {
+      source: number, index: block.index, bytes: bytes.length, checking: performance.now() - arrived, result: !sound ? 'forged' : isNew ? 'kept' : 'spare'
+    });
+    if (!sound) throw new ForgedBlock('a peer sent a false block');
+    if (isNew) {
       await this.#store.write(block.index, bytes);
       this.emit('block', block);
       this.#changed();
@@ -180,6 +203,7 @@ export class Swarm extends Emitter {
   /** One verified block, asked for ahead of everything else when it is not here. */
   async read(index, signal) {
     if (!this.#store.has(index)) {
+      const began = performance.now();
       this.#schedule.want(index);
       this.#changed();
       try {
@@ -190,6 +214,7 @@ export class Swarm extends Emitter {
         }
       } finally {
         this.#schedule.unwant(index);
+        this.#report?.('wait', { index, waited: performance.now() - began });
       }
     }
     return this.#store.read(index);
@@ -208,6 +233,7 @@ export class Swarm extends Emitter {
   }
 
   close() {
+    if (!this.#closing.signal.aborted) this.#report?.('close');
     this.#closing.abort(new PudnError('the object was closed'));
     this.#changed();
   }

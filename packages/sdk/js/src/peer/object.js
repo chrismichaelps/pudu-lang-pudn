@@ -4,6 +4,7 @@
 import { ContentFile } from '../content/file.js';
 import { Emitter } from '../content/emitter.js';
 import { PudnError } from '../content/problem.js';
+import { watched } from '../content/watch.js';
 import { formatLink } from '../format/link/format.js';
 import { parseLink } from '../format/link/parse.js';
 import { MemoryStore } from './exchange/store.js';
@@ -116,7 +117,7 @@ export class RemoteObject extends Emitter {
     if (relays.length === 0) throw new PudnError('sharing needs a relay');
     this.#host ??= new Host(await createHolding('download', {
       descriptor: this.#swarm.descriptor, bytes: this.#swarm.descriptorBytes, store: this.#store
-    }), this.#swarm.runtime, relays);
+    }), this.#swarm.runtime, relays, { link: this.link, name: this.name });
     return offered(this.#host);
   }
 
@@ -130,7 +131,7 @@ export class RemoteObject extends Emitter {
 export async function openRemote(runtime, link, { relays = [], store = new MemoryStore(), nearby, signal } = {}) {
   const parsed = parseLink(link);
   parsed.relays = [...new Set([...relays, ...parsed.relays])];
-  const swarm = new Swarm(parsed, runtime, store, { nearby });
+  const swarm = new Swarm(parsed, runtime, store, { nearby, report: watched('download', { link, root: parsed.merkleRoot, name: parsed.name }) });
   try {
     await new Promise((resolve, reject) => {
       const stop = () => reject(signal.reason);
@@ -153,8 +154,9 @@ export async function openRemote(runtime, link, { relays = [], store = new Memor
 export async function hostCreated(runtime, created, relays) {
   if (!relays?.length) throw new PudnError('sharing needs a relay');
   const holding = await createHolding('files', created);
-  const host = new Host(holding, runtime, relays);
   const { name } = created.descriptor;
-  host.link = formatLink({ merkleRoot: holding.root, meta: holding.meta, name, relays: relays.filter((r) => !r.includes('/')) });
+  const link = formatLink({ merkleRoot: holding.root, meta: holding.meta, name, relays: relays.filter((r) => !r.includes('/')) });
+  const host = new Host(holding, runtime, relays, { link, name });
+  host.link = link;
   return offered(host);
 }

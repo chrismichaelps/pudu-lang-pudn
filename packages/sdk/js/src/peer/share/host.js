@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 
 import { Emitter } from '../../content/emitter.js';
+import { watched } from '../../content/watch.js';
 import { attend } from '../relay.js';
 import { acceptChannel } from '../wire/channel.js';
 import { createAnswer } from './answers.js';
@@ -15,50 +16,77 @@ export class Host extends Emitter {
   #runtime;
   #closing = new AbortController();
   #callers = new Set();
+  #met = 0;
+  #report;
 
-  constructor(holding, runtime, relays) {
+  constructor(holding, runtime, relays, { link, name } = {}) {
     super();
     this.#holding = holding;
     this.#runtime = runtime;
+    this.#report = watched('share', { link, root: holding.root, name });
+    this.#report?.('ready', { name, size: holding.size, blocks: holding.lengths, held: holding.lengths.map((_, i) => i).filter((i) => holding.has(i)), files: holding.files });
     /** Resolves once one relay lists the object, and rejects when none could be reached. */
-    this.ready = Promise.any(relays.map((relay) => new Promise((resolve, reject) => void this.#offer(relay, resolve, reject))));
+    this.ready = Promise.any(relays.map((relay, at) => new Promise((resolve, reject) => void this.#offer(relay, at + 1, resolve, reject))));
     this.ready.catch(() => {});
   }
 
   get callers() { return this.#callers.size; }
 
-  async #offer(relay, onOffered, onFailed) {
+  async #offer(relay, number, onOffered, onFailed) {
     const { signal } = this.#closing;
+    this.#report?.('source', { source: number, kind: 'relay', address: relay });
     while (!signal.aborted) {
       try {
+        this.#report?.('dial', { source: number });
         await attend((s) => this.#runtime.dialRelay(relay, s), this.#holding.root, signal, {
-          onOffered, onCaller: (carrier) => void this.#serve(carrier)
+          onOffered: () => {
+            this.#report?.('connect', { source: number });
+            onOffered();
+          },
+          onCaller: (carrier) => void this.#serve(carrier)
         });
       } catch (error) {
         onFailed(error);
+        if (!signal.aborted) this.#report?.('lost', { source: number, reason: String(error.message), last: false });
         if (!signal.aborted) this.emit('disconnect', error);
       }
       if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
     }
   }
 
+  /** The holding, noting what this caller takes when somebody watches. */
+  #seen(caller) {
+    if (!this.#report) return this.#holding;
+    const read = async (index) => {
+      const bytes = await this.#holding.read(index);
+      this.#report('sent', { caller, index, bytes: bytes.length });
+      return bytes;
+    };
+    return { ...this.#holding, read };
+  }
+
   async #serve(carrier) {
     if (this.#closing.signal.aborted || this.#callers.size >= MAX_CALLERS) return carrier.close();
     this.#callers.add(carrier);
+    const caller = ++this.#met;
+    const holding = this.#seen(caller);
+    this.#report?.('caller', { caller });
     try {
       const channel = await acceptChannel(carrier, this.#holding.root, this.#runtime.aead);
       for (let answer = createAnswer(await channel.receive()); answer; answer = createAnswer(await channel.receive())) {
-        await answer(channel, this.#holding);
+        await answer(channel, holding);
       }
     } catch {
       /* A caller that breaks off or breaks the rules only ends its own session */
     } finally {
       this.#callers.delete(carrier);
+      this.#report?.('left', { caller });
       carrier.close();
     }
   }
 
   close() {
+    if (!this.#closing.signal.aborted) this.#report?.('close');
     this.#closing.abort();
     for (const carrier of this.#callers) carrier.close();
   }
