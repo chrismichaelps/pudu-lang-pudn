@@ -1,0 +1,219 @@
+{
+ "version": 1,
+ "links": {
+  "only the root": {
+   "text": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab",
+   "parsed": {
+    "root": "abababababababababababababababababababababababababababababababab",
+    "meta": "",
+    "name": "",
+    "peers": [],
+    "relays": [],
+    "sources": []
+   },
+   "exact": true
+  },
+  "every parameter": {
+   "text": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab&meta=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd&name=%C3%91and%C3%BA%20%26%20co&peer=192.0.2.7:47700&peer=[2001:db8::7]:47700&relay=relay.example:443&web=https%3A%2F%2Ffiles.example%2Fa%2520b%2F",
+   "exact": true,
+   "parsed": {
+    "root": "abababababababababababababababababababababababababababababababab",
+    "meta": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+    "name": "Ñandú & co",
+    "peers": [
+     "192.0.2.7:47700",
+     "[2001:db8::7]:47700"
+    ],
+    "relays": [
+     "relay.example:443"
+    ],
+    "sources": [
+     "https://files.example/a%20b/"
+    ]
+   }
+  },
+  "unknown parameters are ignored": {
+   "text": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?new=1&root=abababababababababababababababababababababababababababababababab&later",
+   "parsed": {
+    "root": "abababababababababababababababababababababababababababababababab",
+    "meta": "",
+    "name": "",
+    "peers": [],
+    "relays": [],
+    "sources": []
+   },
+   "exact": false
+  },
+  "bad hints are ignored": {
+   "text": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab&peer=nowhere&peer=192.0.2.7:0&relay=x&name=a%2Fb&web=ftp%3A%2F%2Fx%2F&web=https%3A%2F%2Fu%40x%2F",
+   "parsed": {
+    "root": "abababababababababababababababababababababababababababababababab",
+    "meta": "",
+    "name": "",
+    "peers": [],
+    "relays": [],
+    "sources": []
+   },
+   "exact": false
+  },
+  "at most eight peers": {
+   "text": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab&peer=192.0.2.1:1&peer=192.0.2.2:1&peer=192.0.2.3:1&peer=192.0.2.4:1&peer=192.0.2.5:1&peer=192.0.2.6:1&peer=192.0.2.7:1&peer=192.0.2.8:1&peer=192.0.2.9:1&peer=192.0.2.10:1",
+   "parsed": {
+    "root": "abababababababababababababababababababababababababababababababab",
+    "meta": "",
+    "name": "",
+    "peers": [
+     "192.0.2.1:1",
+     "192.0.2.2:1",
+     "192.0.2.3:1",
+     "192.0.2.4:1",
+     "192.0.2.5:1",
+     "192.0.2.6:1",
+     "192.0.2.7:1",
+     "192.0.2.8:1"
+    ],
+    "relays": [],
+    "sources": []
+   },
+   "exact": false
+  }
+ },
+ "badLinks": {
+  "another scheme": "http://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab",
+  "another version": "pudn://v2/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab",
+  "no root": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?meta=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "a root that disagrees": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "a root twice": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab&root=abababababababababababababababababababababababababababababababab",
+  "a digest in capitals": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab&meta=CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD",
+  "a digest twice": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab&meta=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd&meta=cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "a short digest": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab?root=abababababababababababababababababababababababababababababababab&meta=cd",
+  "no parameters": "pudn://v1/pudn:obj:v1:sha256-v1:abababababababababababababababababababababababababababababababab"
+ },
+ "descriptors": {
+  "1 blocks": {
+   "content": "6c696e65203030300a6c696e65203030",
+   "text": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:dcd77ec0e34ec8a91129828b114827b38bd01b408fb1836a513815f19f864585\",\"merkleRoot\":\"dcd77ec0e34ec8a91129828b114827b38bd01b408fb1836a513815f19f864585\",\"name\":\"note.txt\",\"totalSize\":16,\"blockSize\":16,\"blockCount\":1,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":16,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"}]}"
+  },
+  "2 blocks": {
+   "content": "6c696e65203030300a6c696e65203030310a6c696e65203030320a6c696e6520",
+   "text": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"note.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}"
+  },
+  "3 blocks": {
+   "content": "6c696e65203030300a6c696e65203030310a6c696e65203030320a6c696e65203030330a6c696e65203030340a6c696e",
+   "text": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:7dc0edb4fd8421f6e687f04dfe109b9ceedbabb225f47b1fd2333c38b27017d1\",\"merkleRoot\":\"7dc0edb4fd8421f6e687f04dfe109b9ceedbabb225f47b1fd2333c38b27017d1\",\"name\":\"note.txt\",\"totalSize\":48,\"blockSize\":16,\"blockCount\":3,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":48,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"},{\"index\":2,\"offset\":32,\"length\":16,\"digestHex\":\"eb3b7f1344c84d59d5827cf9e286eae23ff33bf27658a353525a701e9d4671cc\"}]}"
+  },
+  "4 blocks": {
+   "content": "6c696e65203030300a6c696e65203030310a6c696e65203030320a6c696e65203030330a6c696e65203030340a6c696e65203030350a6c696e65203030360a6c",
+   "text": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:addbd23486a657d62f5b7fbe756f7ad27ed0b35baf5bc383fdffe75ade552c6f\",\"merkleRoot\":\"addbd23486a657d62f5b7fbe756f7ad27ed0b35baf5bc383fdffe75ade552c6f\",\"name\":\"note.txt\",\"totalSize\":64,\"blockSize\":16,\"blockCount\":4,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":64,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"},{\"index\":2,\"offset\":32,\"length\":16,\"digestHex\":\"eb3b7f1344c84d59d5827cf9e286eae23ff33bf27658a353525a701e9d4671cc\"},{\"index\":3,\"offset\":48,\"length\":16,\"digestHex\":\"7158de108462eecfee05694fe84f466a5cffae023ebfad40e17d54112331e51c\"}]}"
+  },
+  "5 blocks, the last one short": {
+   "content": "6c696e65203030300a6c696e65203030310a6c696e65203030320a6c696e65203030330a6c696e65203030340a6c696e65203030350a6c696e65203030360a6c696e65203030",
+   "text": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:1dc2eec97bf879f07ef652ec9cb9c855db1ef1daad1e68e069628715c31f5396\",\"merkleRoot\":\"1dc2eec97bf879f07ef652ec9cb9c855db1ef1daad1e68e069628715c31f5396\",\"name\":\"note.txt\",\"totalSize\":70,\"blockSize\":16,\"blockCount\":5,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":70,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"},{\"index\":2,\"offset\":32,\"length\":16,\"digestHex\":\"eb3b7f1344c84d59d5827cf9e286eae23ff33bf27658a353525a701e9d4671cc\"},{\"index\":3,\"offset\":48,\"length\":16,\"digestHex\":\"7158de108462eecfee05694fe84f466a5cffae023ebfad40e17d54112331e51c\"},{\"index\":4,\"offset\":64,\"length\":6,\"digestHex\":\"20d31fa617fd2edef21e770f356e2d9d8dce1788283f0219f93144c34850521a\"}]}"
+  },
+  "nothing at all": {
+   "content": "",
+   "text": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:778ec5600c1a9d292b30dd06d3c180376857b38d02bc3ac66f10b70881007804\",\"merkleRoot\":\"778ec5600c1a9d292b30dd06d3c180376857b38d02bc3ac66f10b70881007804\",\"name\":\"empty.txt\",\"totalSize\":0,\"blockSize\":16384,\"blockCount\":1,\"files\":[{\"index\":0,\"path\":\"empty.txt\",\"offset\":0,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":0,\"digestHex\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"}]}"
+  },
+  "a folder, signed": {
+   "content": "6669727374000102",
+   "signedText": "PUDN-SIG-V1|portable-v1|name=7:Ñandú|size=8|block=4|root=abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874|files=3;0,5,9:a/one.txt,8:document,25:text/plain; charset=utf-8,4:text;5,0,9:a/two.txt,8:document,25:text/plain; charset=utf-8,4:text;5,3,9:três.bin,6:binary,24:application/octet-stream,6:binary|pub=03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+   "text": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"Ñandú\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"a/one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":1,\"path\":\"a/two.txt\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":3,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"signatureHex\":\"762b1223fcf9edfed43f9f5d8a8f59a42c0d269fe3d582c7027153575ccb8bc9eeb5c23b7f1012212e7da24914296275c808417ab00f768c3ecab235ac80f606\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}"
+  }
+ },
+ "badDescriptors": {
+  "another root": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"name\":\"note.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}",
+  "a block digest that does not add up": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"note.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"0000000000000000000000000000000000000000000000000000000000000000\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}",
+  "a gap between blocks": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"note.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":17,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}",
+  "a size that is not the sum": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"note.txt\",\"totalSize\":33,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}",
+  "blocks out of order": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"note.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":0,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}",
+  "no blocks": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"note.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[]}",
+  "an unknown format": "{\"formatVersion\":2,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"note.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}",
+  "a path out of the folder": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"Ñandú\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"../one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":1,\"path\":\"a/two.txt\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":3,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"signatureHex\":\"762b1223fcf9edfed43f9f5d8a8f59a42c0d269fe3d582c7027153575ccb8bc9eeb5c23b7f1012212e7da24914296275c808417ab00f768c3ecab235ac80f606\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}",
+  "a path that is a folder of another": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"Ñandú\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"a/one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":1,\"path\":\"a\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":3,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"signatureHex\":\"762b1223fcf9edfed43f9f5d8a8f59a42c0d269fe3d582c7027153575ccb8bc9eeb5c23b7f1012212e7da24914296275c808417ab00f768c3ecab235ac80f606\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}",
+  "the same path twice": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"Ñandú\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"a/one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":1,\"path\":\"a/one.txt\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":3,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"signatureHex\":\"762b1223fcf9edfed43f9f5d8a8f59a42c0d269fe3d582c7027153575ccb8bc9eeb5c23b7f1012212e7da24914296275c808417ab00f768c3ecab235ac80f606\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}",
+  "files that do not cover the content": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"Ñandú\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"a/one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":1,\"path\":\"a/two.txt\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":2,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"signatureHex\":\"762b1223fcf9edfed43f9f5d8a8f59a42c0d269fe3d582c7027153575ccb8bc9eeb5c23b7f1012212e7da24914296275c808417ab00f768c3ecab235ac80f606\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}",
+  "a name with a slash": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"merkleRoot\":\"f560c5808ed3e1ab193008b14e335d3b4029be9af7d7b641b1c5b5bcfbfc848b\",\"name\":\"a/b.txt\",\"totalSize\":32,\"blockSize\":16,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":32,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"},{\"index\":1,\"offset\":16,\"length\":16,\"digestHex\":\"5d0cb4ca0da436e881283633c3b2a86af550e948a71f5777f619d662ee858b52\"}]}",
+  "a signature over another name": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"other\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"a/one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":1,\"path\":\"a/two.txt\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":3,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"signatureHex\":\"762b1223fcf9edfed43f9f5d8a8f59a42c0d269fe3d582c7027153575ccb8bc9eeb5c23b7f1012212e7da24914296275c808417ab00f768c3ecab235ac80f606\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}",
+  "a signature over another type": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"Ñandú\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"a/one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/html\",\"container\":\"text\"},{\"index\":1,\"path\":\"a/two.txt\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":3,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"signatureHex\":\"762b1223fcf9edfed43f9f5d8a8f59a42c0d269fe3d582c7027153575ccb8bc9eeb5c23b7f1012212e7da24914296275c808417ab00f768c3ecab235ac80f606\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}",
+  "a key without a signature": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"merkleRoot\":\"abcfa537c42b19fc46e0ff2d008e34ccf91bddecce43211badb5300bc2307874\",\"name\":\"Ñandú\",\"totalSize\":8,\"blockSize\":4,\"blockCount\":2,\"files\":[{\"index\":0,\"path\":\"a/one.txt\",\"offset\":0,\"length\":5,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":1,\"path\":\"a/two.txt\",\"offset\":5,\"length\":0,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"},{\"index\":2,\"path\":\"três.bin\",\"offset\":5,\"length\":3,\"kind\":\"binary\",\"mimeType\":\"application/octet-stream\",\"container\":\"binary\"}],\"publisherKeyHex\":\"03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8\",\"blocks\":[{\"index\":0,\"offset\":0,\"length\":4,\"digestHex\":\"316d977e2a4f503d1657fad2102b119f03be8dec32044886c4b916294ac364ad\"},{\"index\":1,\"offset\":4,\"length\":4,\"digestHex\":\"4f2ff0c85c67af89529a3f232fbc2733b7be95c4975ef5458f12d1fa75e49dda\"}]}",
+  "a member twice": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:dcd77ec0e34ec8a91129828b114827b38bd01b408fb1836a513815f19f864585\",\"merkleRoot\":\"dcd77ec0e34ec8a91129828b114827b38bd01b408fb1836a513815f19f864585\",\"name\":\"x\",\"name\":\"note.txt\",\"totalSize\":16,\"blockSize\":16,\"blockCount\":1,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":16,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"}]}",
+  "text after the end": "{\"formatVersion\":1,\"protocolVersion\":1,\"objectId\":\"pudn:obj:v1:sha256-v1:dcd77ec0e34ec8a91129828b114827b38bd01b408fb1836a513815f19f864585\",\"merkleRoot\":\"dcd77ec0e34ec8a91129828b114827b38bd01b408fb1836a513815f19f864585\",\"name\":\"note.txt\",\"totalSize\":16,\"blockSize\":16,\"blockCount\":1,\"files\":[{\"index\":0,\"path\":\"note.txt\",\"offset\":0,\"length\":16,\"kind\":\"document\",\"mimeType\":\"text/plain; charset=utf-8\",\"container\":\"text\"}],\"blocks\":[{\"index\":0,\"offset\":0,\"length\":16,\"digestHex\":\"f733cf1eba71406ba7a3f39cde9048d67b76771def4dc57635af8308155bd70d\"}]}{}"
+ },
+ "publisherSeed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "session": {
+  "root": "abababababababababababababababababababababababababababababababab",
+  "clientSecret": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "serverSecret": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+  "clientHello": "505357320000002907a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7cb9c7abaaf7f084cca73e88925a6d972dd447d351639f0b34b040de8289bfc5b8",
+  "serverHello": "50535732000000295869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67bd11d3878363ef9cdda174dceedc6bbe5d3815bc2330b23dd7c793f61aa99b63d",
+  "shared": "a84dc7c3c8f058b1b2dc4cd1e9b5dc0a7987f88b6a9564cde3391fc421159e77",
+  "clientToServerKey": "3b7d94937890b97f2465f567ac863ea597bb008d118510a8fe484ccaf20cddce",
+  "serverToClientKey": "e90846bd929cd709dd530c15848360db1d438d65a9cb36eaa73f08a51fbb38a7",
+  "frames": [
+   {
+    "from": "client",
+    "count": 0,
+    "kind": 7,
+    "body": "6162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616261626162616263646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364636463646364",
+    "frame": "00000090070000000080130469a1f6fa56d5ddf26b729f0eb0e453b005df2b7a3affd21612e4b680cc9095cb8f45bc52b7185692bf334243751be5df4190e61566bfad1d9792e022b853767e2b2284ec7340095dc43c44e839390bd9108864f209e9a3023e50d031611abe85b787d00ef8a57ebf63883f0821172cb3bc3933282071539d1bb2c1a8ce5ef18937afa2446fbda43a1197b3fef939"
+   },
+   {
+    "from": "client",
+    "count": 1,
+    "kind": 2,
+    "body": "30303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030",
+    "frame": "000000500200000000401b703cf3efc1aac262276c4bc39dfbfead0c7c1e2ef2ac00df2c8c58c34d34c301849ae0de3b65b9db4536d060316924ee6ab596ed6a1eaed030671adab303ab981bedea53bc91d470c3a468716151ec"
+   },
+   {
+    "from": "client",
+    "count": 4294967297,
+    "kind": 6,
+    "body": "",
+    "frame": "00000010060000000000a92ddc245477af2f4856a36bbc598f17"
+   },
+   {
+    "from": "server",
+    "count": 0,
+    "kind": 3,
+    "body": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7",
+    "frame": "000000d80300000000c8d1afccf10190de9b754ec4d3f2fe6239e35c749bb4006083b8fd74699cfaf07e0fa555df2626fea263ef3bfe8efe088497b18d3f0e2efcf4e1ae40c6c077ef18a0c1523609496e7f9d28b7384a9ac1ed53888f56064d9332cdf9bd105b70320ef3297569b56a9a1014038aa652d600471f3def367d27e9b66cddfeedecc103c35778daa6f6512d116bc79521e1fb6577fce3217fefa392ed847516d0fc2ec75c069a2e2f53ef1f02364154bffec519bbc1362d52d28042cd5ce6777712c878438788ab252f78c7cb1984a7193f9afce218301f56a8a32e4d"
+   }
+  ],
+  "compressedFrames": [
+   {
+    "from": "server",
+    "count": 1,
+    "kind": 3,
+    "body": "68656c6c6f",
+    "frame": "0000001a030100000005015261f38c1ab4330bf3e7ecdf3d92c1dadfb6585a4a76243ee7"
+   },
+   {
+    "from": "server",
+    "count": 2,
+    "kind": 3,
+    "body": "7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e7075646e",
+    "frame": "0000001f0301000000c8b077b3717514ae1620bd32d11104b0c49e37c5cb0431ae7d397b7db0ef03a5"
+   }
+  ]
+ },
+ "meeting": {
+  "root": "abababababababababababababababababababababababababababababababab",
+  "meetingId": "204b9828deea59c3755489762292946a018b48da5b2718acccc0c50d0b80423f",
+  "relay": {
+   "offer": "50524c32430000000000000000000000000000000000000000000000000000000000000000",
+   "add": "2b204b9828deea59c3755489762292946a018b48da5b2718acccc0c50d0b80423f",
+   "remove": "2d204b9828deea59c3755489762292946a018b48da5b2718acccc0c50d0b80423f",
+   "keepAlive": "500000000000000000000000000000000000000000000000000000000000000000",
+   "get": "50524c3247204b9828deea59c3755489762292946a018b48da5b2718acccc0c50d0b80423f",
+   "call": "44204b9828deea59c3755489762292946a018b48da5b2718acccc0c50d0b80423f000102030405060708090a0b0c0d0e0f",
+   "answer": "50524c3241000102030405060708090a0b0c0d0e0f00000000000000000000000000000000"
+  },
+  "directory": {
+   "key": "056495bfd92e0f12694b764744cb70c7ad90d320453da58da616ec2e438e5749",
+   "find": "504452314600010203040506071111111111111111111111111111111111111111111111111111111111111111056495bfd92e0f12694b764744cb70c7ad90d320453da58da616ec2e438e5749000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+   "announce": "504452314100010203040506071111111111111111111111111111111111111111111111111111111111111111056495bfd92e0f12694b764744cb70c7ad90d320453da58da616ec2e438e5749222222222222222201baae",
+   "emptyReply": "50445231520001020304050607111111111111111111111111111111111111111111111111111111111111111100000000000000000000ffffc0000207ba5422222222222222220000"
+  },
+  "lan": "PUDN2 089f7a07d556a76d27bd0978c56586c6129db4fc0fdea08524715d03f51adceb 47700 47780"
+ }
+}

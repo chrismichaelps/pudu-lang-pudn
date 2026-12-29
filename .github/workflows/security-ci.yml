@@ -165,6 +165,9 @@ jobs:
       - name: Run JavaScript client tests against the native tools
         run: cd packages/sdk/js && npm test
 
+      - name: Hold the engine and the JavaScript SDK to the published vectors
+        run: bash packages/conformance/run.sh
+
       - name: Check the desktop app's page
         run: node --test packages/desktop/test/frontend/page.test.mjs
 
