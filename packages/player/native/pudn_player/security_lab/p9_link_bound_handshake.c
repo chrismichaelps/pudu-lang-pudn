@@ -11,6 +11,11 @@
  *     play a relay that interferes, and expect every attempt to end the
  *     connection before a request or a block crosses it.
  */
+#define _DEFAULT_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE
+#endif
 #include <assert.h>
 #include <pthread.h>
 #include <signal.h>
