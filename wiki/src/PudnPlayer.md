@@ -17,7 +17,7 @@ Mirror of `packages/player/src/PudnPlayer.pudu` and its C11 native engine (`pack
 - Peer listeners bind IPv4. `--lan` binds peer sockets to `0.0.0.0`; `--advertise <host>` sets the host used in share links.
 - Automated P0–P6 Security, Reliability & Live-Streaming Lab (`security_lab/`).
 - Native libraries are bound without a file extension, so one binding works on macOS and Linux.
-- Every handshake and awaited answer has a total time limit (`pudn_net_set_deadline`, 20 s plus the block size at 4 KiB/s; time spent on our own speed limit does not count). `pudn_node` asks the peers that failed least first and reconnects when a peer closed an idle connection, instead of counting it as failed. Covered by `P8-NODE-04`.
+- Every handshake and awaited answer has a total time limit (`pudn_net_set_deadline`, 20 s plus the block size at 4 KiB/s; waiting for our own speed limit moves the limit only by the share of the chunk the peer really sent). `pudn_node` asks the peers that failed least first and reconnects when a peer closed an idle connection, instead of counting it as failed. Covered by `P8-NODE-04`.
 
 The SDK that builds on this engine is described in [[src/PudnSdk]].
 
