@@ -18,7 +18,7 @@ The Live view opens first. It draws the blocks as they move from the sources int
 
 The other views are Overview, which summarises the selected object; Peers, which lists the sources with their states and the requests each has open; Blocks, which draws one cell for each block, or several blocks in one cell for a large object; Files, which lists the files with their progress; and Profiler, which shows when each block was asked for and answered by each source. The wheel looks closer, dragging moves the picture, Pause stops it, Clear starts from the current moment, and Show all fits the whole time into the picture.
 
-When the system asks for reduced motion, the pictures are renewed four times a second and nothing moves between them. The Live view also plays a quiet object again once by itself, slowed down or sped up so that it can be followed, and writes the pace under it. The button Play again plays it once more. A reader who has asked for less motion sees no replay. The list of objects can be sorted. When there are more than eight objects, it can be searched by name or by root. Only the rows in view exist in the page, so a long list stays responsive.
+When the system asks for reduced motion, the pictures are renewed four times a second and nothing moves between them. The Live view also plays a quiet object again once by itself, slowed down or sped up so that it can be followed, and writes the pace under it. The button Play again plays it once more. A reader who has asked for less motion sees no replay. The list of objects can be sorted. Each object has a column, PUDN object, with the first ten letters of its root, and the Overview shows the whole name. For a site, one line above the list says whether all files of the page are objects, and otherwise names those that are not. The Overview of a site also shows Came from, with how much came from each place. When there are more than eight objects, it can be searched by name or by root. Only the rows in view exist in the page, so a long list stays responsive.
 
 ## Watch live
 
@@ -30,7 +30,7 @@ The same panel runs in three places: the browser's developer tools, a window of 
 
 ## Saving and opening
 
-Save writes a recording with the names, links and addresses. Save without names writes the timings and sizes only, and that copy is the one to give to somebody else. A recording is a JSON file that holds links and source addresses, so it should be shared with the same care as the links themselves. Open a recording shows a saved recording again.
+Save writes a recording with the names, links and addresses. Save without names writes the timings and sizes only, and that copy is the one to give to somebody else. Its count of files that are not objects is kept, but their names are left out. A recording is a JSON file that holds links and source addresses, so it should be shared with the same care as the links themselves. Open a recording shows a saved recording again.
 
 The file `extension/policy.json` is the schema of the managed policy. Its key `recordings` takes the values `full`, `redacted` or `off`. An organisation sets the value through the management of its browsers, and the value limits what may be saved.
 
