@@ -57,7 +57,7 @@ The full example is in [`examples/ShareAndPlay.pudu`](examples/ShareAndPlay.pudu
 - `PudnSdk.share(session, path, millis)` shares a file or folder and waits up to `millis` for it to finish. The result's `link` works while the session is open.
 - `PudnSdk.fetch(session, link, millis)` downloads a `pudn://` link and waits for it to finish.
 - `PudnSdk.Session` has every call: `open`, `close`, `share`, `addLink`, `addDescriptor`, `list`, `get`, `files`, `descriptor`, `read`, `pause`, `resume`, `select`, `addPeer`, `addSource`, `remove`, `setLimits`, `awaitReady`, `awaitDone`, `peerPort`, `gatewayPort`, and `network`.
-- `PudnSdk.Relay.open(port, reach, &directory)`, `port`, and `close`. `PudnSdk.Reach` (`Announced`, `Quiet`, `ThisMachine`) sets how far a session or relay reaches.
+- `PudnSdk.Relay.open(port, reach, &directory)`, `port`, and `close`. `PudnSdk.Reach` (`Announced`, `Quiet`, `ThisMachine`) sets how far a session or relay reaches. The function `secure` in `src/PudnSdk/Relay.pudu` gives a relay its certificate and key, as PEM files, on Linux. The command `relay` takes the same files as `--certificate` and `--key`.
 - Errors are `SdkError = { reason: Problem.Reason, message }` in `PudnSdk.Problem`. Share and fetch options and their defaults are in `PudnSdk.Model`.
 
 Rules:
@@ -163,7 +163,7 @@ export PATH="$PWD/packages/sdk/native/pudn_sdk:$PATH"
 | `verify <file.pudn> <file-or-folder>` | Check files against a descriptor |
 | `daemon [--relay H:P] [--advertise H:P] [--directory H:P,...] [--no-discovery]` | Run the session in the foreground |
 | `stop` | Stop the background session |
-| `relay [--port N] [--directory H:P,...] [--no-discovery]` | Run a meeting point for peers behind NAT, and a directory entry point |
+| `relay [--port N] [--certificate F --key F] [--directory H:P,...] [--no-discovery]` | Run a meeting point for peers behind NAT, and a directory entry point |
 
 A background session starts when a command needs one. Its state is kept in `$PUDN_HOME` (default `~/.pudn`).
 
@@ -221,3 +221,21 @@ The entry point `@chrismichaelps/pudn/peer` offers `openLink` and `shareObject`,
 ## Tests of the protocol
 
 The folder `packages/conformance` holds `vectors.json`, the script `vectors.py` that derives the vectors from the rules, the independent Python peer `peer.py`, `check_engine.c`, and `run.sh`. The engine, the JavaScript SDK, and the Python peer are held to the vectors and exchange objects. The continuous integration runs this suite.
+
+## Benchmark
+
+`native/pudn_sdk/bench/distance.sh` times downloads over long and lossy lines, beside plain HTTP on the same line. It runs `native/pudn_sdk/bench/distance.py` in a throwaway Linux container, so it needs Docker and can run on any system that has it. Its options are passed on to `distance.py`. `--lines` takes a comma-separated list of lines, each given as its round trip in milliseconds, optionally followed by a colon and its loss in percent; the default is `0,50,150,300,1000,150:0.1`. `--rounds` sets how many times each transfer is timed, and the default is 3. `--megabytes` sets the size of the large file, with a default of 16. `--megabits` sets the speed of each line, with a default of 100. `--json` prints the results as JSON instead of a table.
+
+```bash
+bash native/pudn_sdk/bench/distance.sh --lines 0,300:0.5 --rounds 5
+```
+
+The table gives the median seconds of three runs on one computer on 2026-12-29, over a simulated line of 100 Mbit/s. Small is 40 kB and large is 16 MiB. Plain HTTP is faster at the start, because a session needs more round trips.
+
+| Round trip | Loss | Small HTTP | Small direct | Small relay | Large HTTP | Large ranges | Large direct | Large relay |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 ms | 0% | 0.01 | 0.02 | 0.07 | 1.41 | 1.41 | 1.64 | 1.62 |
+| 50 ms | 0% | 0.16 | 0.27 | 0.35 | 1.75 | 1.63 | 2.10 | 2.09 |
+| 150 ms | 0% | 0.46 | 0.79 | 0.93 | 2.61 | 2.69 | 3.20 | 3.47 |
+| 300 ms | 0% | 0.91 | 1.52 | 1.84 | 4.44 | 5.07 | 5.08 | 5.70 |
+| 1000 ms | 0% | 3.03 | 5.05 | 6.04 | 13.50 | 14.32 | 15.57 | 18.29 |

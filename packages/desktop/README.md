@@ -16,7 +16,7 @@ The app is signed for this computer only. To sign for other computers, set `SIGN
 
 ## Use
 
-- **Add:** press the + button and paste a `pudn://` link, or choose files or a folder. You can also drop files on the window, or open a `pudn://` link from the system. On macOS, double-clicking a `.pudn` file does not open it. Drop it on the window instead.
+- **Add:** press the + button and paste a `pudn://` link, or choose files or a folder. You can also drop files on the window, or open a `pudn://` link or a `.pudn` file from the system. On macOS, double-clicking a `.pudn` file opens it in the app, whether the app is closed or already running, and the files show the red PUDN eye as their icon.
 - **Library:** each item is a row with its name, a checkbox that pauses or resumes it, its state, progress, sizes, peers, and speeds. Buttons on the row are Copy link, More, Play, and Remove. A row expands to its files. A single file can be skipped or downloaded from there.
 - **Player:** plays while the file downloads. It has seeking, speed, volume, full screen, and next and previous file. Subtitles come from `.srt` or `.vtt` files shared with the video.
 - **Keyboard:** see Help > Keyboard Shortcuts.
@@ -32,6 +32,10 @@ Run these from `packages/desktop`. The engine variable `PUDN_ENGINE` names the e
 - `src/Main.pudu` starts the app. The modules are in `src/PudnDesktop/`. The page is in `frontend/`.
 - `pudu-desktop.toml` sets the app name, identifier, version, and URL scheme (`pudn`).
 
+## Other platforms and editors
+
+On Linux, `packages/desktop/linux/install-file-type.sh` teaches the desktop what a `.pudn` file is and how it looks, for the current user only. Run it with `--remove` to undo it. The script installs the file type defined in `pudn.xml` in the same folder. The editor extension in `packages/editors/vscode` gives `.pudn` files a language and the PUDN icon in Visual Studio Code. Windows is not packaged, so no installer exists for it.
+
 ## Tests
 
 ```bash
@@ -44,9 +48,8 @@ The first command runs the Pudu tests in `test/PudnDesktop/`. The second checks 
 ## Limits
 
 - The macOS bundle is the only packaged build. `bundle.sh` does not run on other systems.
-- The app has not been tried on Linux or Windows.
+- Windows is not packaged, and the app has not been tried on Windows or Linux.
 - Other people's Macs warn about the app unless it is signed with `SIGN_IDENTITY`.
 - Network and relay settings apply at the next start, not at once.
-- Double-clicking a `.pudn` file does not open it on macOS. Drop the file on the window.
 - Files from others open only when they are media or documents.
 - `src/PudnDesktop.pudu`, `src/PudnDesktop/Native/Bridge/WebView.pudu`, and `native/pudn_webview/` are an earlier WebView shell. The app does not use them.

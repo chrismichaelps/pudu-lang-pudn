@@ -85,7 +85,7 @@ The announcement is sent over UDP to the multicast group 239.255.77.77, port 477
 
 ## Request window
 
-A downloader starts with 4 open requests per peer. The number doubles while throughput rises by more than a tenth, up to 64 requests or 32 MiB. Neighbouring blocks from a web server are requested together, up to 4 MiB.
+A downloader starts with 4 open requests per peer, or as many as make 256 KiB, whichever is more. It then keeps twice what the line carries in the shortest measured answer time, and never more than 256 requests or 32 MiB. This is a choice of each implementation and is not visible on the wire. Neighbouring blocks from a web server are requested together, up to 4 MiB. The greeting's MAP, REG and PEX requests need not be awaited one by one: they may be sent together with the first block requests, and the answers come in the order of the questions.
 
 ## Signed text
 
