@@ -62,7 +62,7 @@ export async function makeWorld(size = 6_000_000) {
   const link = (hints) => formatLink({ merkleRoot: created.descriptor.merkleRoot, meta: null, name: 'film.bin', peers: [], relays: [], sources: [], ...hints });
 
   const pages = {
-    '/plain.html': '<!DOCTYPE html><title>Plain</title><p>Nothing here.',
+    '/plain.html': '<!DOCTYPE html><title>Plain</title><link rel="icon" href="data:,"><p>Nothing here.',
     '/link.html': '<!DOCTYPE html><title>Links</title><a href="pudn://v1/x">One</a>',
     '/share.html': pageOf(`const blob = new Blob([crypto.getRandomValues(new Uint8Array(60000)), new Uint8Array(3000000)]);
       window.host = await shareObject(await createDescriptor([{ path: 'shared.bin', blob }]), { relays: ['${relay}'] }); document.title = 'Shared';`),
@@ -93,7 +93,8 @@ export async function makeWorld(size = 6_000_000) {
     }, 20);
   </script>`;
   /* A site whose worker tells what it did with each block: three before anyone asked, and one a moment later */
-  pages['/told.html'] = `<!DOCTYPE html><title>A site</title><script>
+  pages['/told.html'] = `<!DOCTYPE html><title>A site</title><link rel="icon" href="data:,"><script>
+    fetch('/link.html').then((answer) => answer.text());
     caches.open('pudn-pages-2').then(() => navigator.serviceWorker.register('/told.js', { scope: '/told' }));
   </script>`;
   pages['/told.js'] = `

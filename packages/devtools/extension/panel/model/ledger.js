@@ -14,10 +14,12 @@ const createWork = (id, { kind, ...facts }, at) => new (Object.hasOwn(WORKS, kin
 export class Ledger {
   works = new Map();
   now = 0;
+  cover = null;
   #ahead = -Infinity;
 
   /** Take in a batch. One that cannot be read is left out and does not stop the others. */
-  add({ events, before, now }) {
+  add({ events, before, now, cover }) {
+    if (cover && Array.isArray(cover.plain)) this.cover = { files: Number(cover.files) || 0, plain: cover.plain.map(String) };
     this.now = Number(now) || 0;
     /* The answer that took least time on its way tells best how far the two clocks are apart */
     this.#ahead = Math.max(this.#ahead, this.now - performance.now());

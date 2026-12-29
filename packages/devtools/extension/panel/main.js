@@ -16,6 +16,7 @@ import { createView, titleOf, viewKinds } from './views/index.js';
 
 const DRAW_MS = 250;
 const MANY = 8;
+const NAMED = 6;
 const PREPARE = { full: (whole) => whole, redacted: redact };
 const element = (id) => document.getElementById(id);
 
@@ -34,6 +35,7 @@ class Panel {
   #shown = null;
   #table = new Table('Objects', [
     { title: 'Name', value: ({ name }) => name, by: ({ name }) => name.toLowerCase(), wide: true },
+    { title: 'PUDN object', code: true, hint: 'The start of the root, the digest that names the object. The Overview has the whole name.', value: ({ root }) => root.slice(0, 10) || '\u2013', by: ({ root }) => root },
     { title: 'Size', number: true, value: ({ size, isReady }) => (isReady ? bytes(size) : '\u2013'), by: ({ size }) => size },
     { title: 'Here', number: true, fill: (cell, work) => this.#progress(cell, work), by: ({ progress }) => progress },
     { title: 'State', fill: (cell, work) => this.#status(cell, work), by: (work) => createStatus(work).name },
@@ -162,6 +164,19 @@ class Panel {
     this.#draw();
   }
 
+  /* Of a site it is known which files came as objects, and which the ordinary way. */
+  #tellCover(cover) {
+    const line = element('cover');
+    line.hidden = !cover;
+    if (!cover) return;
+    const { files, plain } = cover;
+    line.classList.toggle('is-whole', plain.length === 0);
+    const named = plain.slice(0, NAMED).join(', ') + (plain.length > NAMED ? ` and ${count(plain.length - NAMED)} more` : '');
+    write(line, plain.length === 0
+      ? `All of this page is PUDN: ${files === 1 ? 'its one file is an object' : `its ${count(files)} files are objects`}, checked block by block.`
+      : `${count(files - plain.length)} of the ${count(files)} files of this page are PUDN objects. Not from an object: ${named}.`);
+  }
+
   #draw() {
     this.#now = this.#clock();
     const works = [...this.#ledger.works.values()];
@@ -169,6 +184,7 @@ class Panel {
     element('nothing').hidden = works.length > 0 || !this.#hasAnswer;
     element('save').disabled = element('save-redacted').disabled = works.length === 0;
     element('find').hidden = works.length <= MANY;
+    this.#tellCover(this.#ledger.cover);
     if (works.length === 0) {
       this.#shown = null;
       write(element('summary'), 'PUDN');

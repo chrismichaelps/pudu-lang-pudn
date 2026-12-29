@@ -35,6 +35,9 @@ button:disabled { opacity: .5; }
 #nothing button { margin-top: 14px; }
 
 #content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+#cover { flex: none; padding: 5px 12px; border-bottom: 1px solid var(--line); color: var(--soft); overflow-wrap: anywhere; }
+#cover::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 7px; border-radius: 50%; background: var(--spare); }
+#cover.is-whole::before { background: var(--good); }
 #works { flex: none; max-height: 36%; overflow: auto; border-bottom: 1px solid var(--line); }
 #detail { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 #tabs { display: flex; flex: none; overflow-x: auto; padding: 0 6px; border-bottom: 1px solid var(--line); }
@@ -56,6 +59,7 @@ tr.space td { padding: 0; border: 0; }
 tbody tr:not(.space) { height: 27px; }
 td { border-top: 1px solid var(--line); }
 .number { text-align: right; }
+.code { font-family: ui-monospace, monospace; color: var(--soft); }
 .wide { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 #works tr[tabindex] { cursor: default; }
 #works tbody tr:hover { background: var(--pale); }

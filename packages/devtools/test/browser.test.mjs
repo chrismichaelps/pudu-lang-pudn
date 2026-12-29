@@ -149,7 +149,9 @@ test('a site that keeps its pages as objects', { skip }, async () => {
     await edition.put('/pages/plain.html.pack', new Response(JSON.stringify({ blocks, totalSize: 30, merkleRoot: 'r' }) + '\\n[1]\\nrest'));
   })()`);
   const { panel } = await browser.openPanel(page);
-  await until(async () => /\/plain\.html\s+30 B\s+67%\s+Partly kept/.test(await textOf(panel)));
+  await until(async () => /\/plain\.html\s+r\s+30 B\s+67%\s+Partly kept/.test(await textOf(panel)));
+  await until(async () => /All of this page is PUDN: its one file is an object, checked block by block\./.test(await textOf(panel)));
+  assert.match(await choose(panel, 'overview'), /pudn:obj:v1:sha256-v1:r/);
   assert.match(await choose(panel, 'peers'), /this browser\s+Kept copy/);
 });
 
@@ -157,9 +159,10 @@ test('a site whose worker tells of each block, played again for who came late', 
   const page = await browser.open(`${world.site}/told.html`);
   await until(() => page.run('Boolean(navigator.serviceWorker.controller)'));
   const { tools, panel } = await browser.openPanel(page);
-  await until(async () => /\/told\.html\s+4\.0 kB\s+75%/.test(await textOf(panel)));
-  await until(async () => /\/told\.html\s+4\.0 kB\s+100%/.test(await textOf(panel)), 6000);
+  await until(async () => /\/told\.html\s+r\s+4\.0 kB\s+75%/.test(await textOf(panel)));
+  await until(async () => /\/told\.html\s+r\s+4\.0 kB\s+100%/.test(await textOf(panel)), 6000);
   await until(async () => /Replay of what happened in [^]*slower/.test(await textOf(panel)), 6000);
+  await until(async () => /1 of the 2 files of this page are PUDN objects\. Not from an object: \/link\.html\./.test(await textOf(panel)));
   await picture(tools, 'replay');
   await until(async () => /All of this happened in/.test(await textOf(panel)), 9000);
   await panel.run("[...document.querySelectorAll('.replay button')][0].click()");

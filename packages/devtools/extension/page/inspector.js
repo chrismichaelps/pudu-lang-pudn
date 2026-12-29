@@ -21,6 +21,7 @@
   let last = 0;
   let begun = 0;
   let hasProgram = false; /* Whether the package itself runs here */
+  let cover = null; /* How much of the page came as objects, where a site tells */
   let gone = 0; /* The number of the newest report that was let go */
 
   /* An object may have a million blocks, nearly all of one length, so equal neighbours are told once. */
@@ -139,6 +140,9 @@
       };
     },
 
+    /** How many files the page is made of, and which of them came as no object. */
+    covers(files, plain) { cover = { files, plain }; },
+
     /**
      * What happened after entry `since` of this page. A reader from another page, or one so slow
      * that reports it has not seen are gone, starts over with the sums: then `fresh` is true.
@@ -151,7 +155,7 @@
       const events = later.slice(0, (old < 0 ? later.length : old) + MAX_READ);
       const before = fresh ? Object.fromEntries([...works].map(([id, work]) => [id, told(work.before)])) : {};
       return {
-        version: VERSION, epoch, fresh, now: performance.now(), started: performance.timeOrigin, events, before,
+        version: VERSION, epoch, fresh, now: performance.now(), started: performance.timeOrigin, events, before, cover,
         last: Math.max(events.at(-1)?.number ?? from, gone), more: later.length > events.length
       };
     }

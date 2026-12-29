@@ -23,7 +23,7 @@ export class Table {
   #empty;
   #onSelect;
 
-  /** Columns have `title`, `value(row)`, and may have `number`, `fill(cell, row)`, `wide` or `by(row)` to sort by. */
+  /** Columns have `title`, `value(row)`, and may have `number`, `fill(cell, row)`, `wide`, `code` or `by(row)` to sort by. */
   constructor(label, columns, { onSelect = null, empty = 'Nothing yet.' } = {}) {
     this.#columns = columns;
     this.#onSelect = onSelect;
@@ -56,7 +56,7 @@ export class Table {
   }
 
   #make(key) {
-    const cells = this.#columns.map(({ number, wide }) => el('td', { className: [number && 'number', wide && 'wide'].filter(Boolean).join(' ') }));
+    const cells = this.#columns.map(({ number, wide, code }) => el('td', { className: [number && 'number', wide && 'wide', code && 'code'].filter(Boolean).join(' ') }));
     const row = el('tr', {}, ...cells);
     if (this.#onSelect) {
       row.tabIndex = 0;

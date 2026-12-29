@@ -12,6 +12,7 @@
   const MAX_FILES = 64;
   const ANSWER_MS = 400;
   const seen = new Map();
+  const plain = new Set();
   let looking = false;
   let turn = Promise.resolve();
 
@@ -48,8 +49,12 @@
 
   /* What the worker tells, in its order. Of a film only some blocks are asked for, so what was here before is looked up. */
   async function take(entries, store) {
-    for (const { path, at, object, part, index, kept } of entries) {
+    for (const { path, at, object, part, index, kept, plain: isPlain } of entries) {
       const time = at - performance.timeOrigin;
+      if (isPlain) {
+        plain.add(path);
+        continue;
+      }
       if (!object) {
         arrive(seen.get(path), index, kept, time);
         continue;
@@ -107,6 +112,17 @@
     }
   }
 
+  /* The page and each file it asked for, by the address it is known under here; what carries objects is not counted. */
+  function cover() {
+    const files = new Map([[location.pathname, location.pathname]]);
+    for (const { name } of performance.getEntriesByType('resource')) {
+      const { protocol, origin, pathname } = new URL(name);
+      if (!protocol.startsWith('http') || (origin === location.origin && /^\/(blocks|pages)\//.test(pathname))) continue;
+      files.set(origin === location.origin ? pathname : origin + pathname, origin === location.origin ? pathname : null);
+    }
+    inspector.covers(files.size, [...files].filter(([, path]) => !seen.has(path) || plain.has(path)).map(([name]) => name).slice(0, MAX_FILES));
+  }
+
   async function look(isAsked) {
     if (looking || !globalThis.caches) return;
     looking = true;
@@ -121,6 +137,7 @@
       await lookAgain(store);
       await lookAtPage(store, editionName && await caches.open(editionName));
       await lookAtFiles(store);
+      cover();
     } catch {
       /* A site may keep something else under these names */
     } finally {

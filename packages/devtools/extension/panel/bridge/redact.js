@@ -42,7 +42,7 @@ function redactSums({ states = {}, info = null, ...sums }, work) {
 }
 
 /** Everything a recording holds, fit to be handed to somebody else. */
-export const redact = ({ events, before, now }) => ({
-  now, events: events.map(redactReport).filter(Boolean),
+export const redact = ({ events, before, now, cover }) => ({
+  now, cover: cover && { files: cover.files, plain: cover.plain.map((_, at) => `File ${at + 1}`) }, events: events.map(redactReport).filter(Boolean),
   before: Object.fromEntries(Object.entries(before).map(([work, sums]) => [work, redactSums(sums, work)]))
 });

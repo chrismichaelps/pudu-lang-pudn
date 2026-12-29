@@ -162,11 +162,13 @@ test('a recording without names holds none, and still adds up', () => {
   report('answer', { source: 1, index: 0, bytes: 10, checking: 0, result: 'kept' });
   report('lost', { source: 1, reason: 'SECRET', last: false });
   report('something', { new: 'SECRET' });
+  inspector().covers(3, ['/SECRET.png']);
   const text = saveRecording(redact(whole()));
   assert.doesNotMatch(text, /SECRET|127\.0\.0\.1|film|both\.bin/);
   const ledger = new Ledger();
   new Recording(text).follow((batch) => ledger.add(batch));
   assert.equal(newest(ledger).progress, 0.5);
+  assert.deepEqual(ledger.cover, { files: 3, plain: ['File 1'] });
 });
 
 test('the policy of an organisation is followed, and one that cannot be read allows nothing', async () => {

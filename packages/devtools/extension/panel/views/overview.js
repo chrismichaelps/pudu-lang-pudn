@@ -15,12 +15,16 @@ const KINDS = {
 const secondsLeft = (work, now) => (work.size - work.hereBytes) / work.down.rate(now);
 const received = (work) => work.sum('answers');
 
+/* The two places a site's blocks come from, with what each gave. */
+const cameFrom = ({ kind, sources }) => (kind === 'site' ? [...sources.values()].filter(({ meter }) => meter.total > 0).map(({ meter, address }) => `${bytes(meter.total)} from ${address}`).join(', ') : null);
+
 const FACTS = [
   ['State', (work) => createStatus(work).name],
   ['Problem', (work) => work.info?.error || null],
   ['Kind', nameKind],
   ['Here', (work) => (work.isReady ? `${bytes(work.hereBytes)} of ${bytes(work.size)}, ${percent(work.progress)}` : 'The descriptor has not arrived')],
   ['Blocks', (work) => (work.isReady ? `${count(work.here)} of ${count(work.info?.blockCount ?? work.blocks.length)}` : null)],
+  ['Came from', cameFrom],
   ['Download', (work, now) => speed(work.down.rate(now))],
   ['Upload', (work, now) => speed(work.up.rate(now))],
   ['Time left', (work, now) => (work.isWhole || work.isClosed ? null : span(secondsLeft(work, now)))],
@@ -29,6 +33,7 @@ const FACTS = [
   ['False blocks refused', (work) => (received(work) > 0 ? count(work.sum('forged')) : null)],
   ['Checking', (work) => (received(work) > 0 ? `${delay(work.sum('checking'))} in all, ${delay(work.sum('checking') / received(work))} each block` : null)],
   ['Signed by', (work) => work.signed ?? 'Nobody'],
+  ['PUDN object', (work) => work.root && `pudn:obj:v1:sha256-v1:${work.root}`],
   ['Root', (work) => work.root],
   ['Link', (work) => work.link]
 ];
