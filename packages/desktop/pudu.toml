@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "PUDN for the desktop: share, download, and watch while it downloads"
 license = "Apache-2.0"
 root = "PudnDesktop"
-language = ">=0.1.5 <0.2.0"
+language = ">=0.1.6 <0.2.0"
 source = "src"
 
 [dependencies]
