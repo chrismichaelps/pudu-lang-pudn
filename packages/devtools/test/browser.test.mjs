@@ -172,6 +172,35 @@ test('a site whose worker tells of each block, played again for who came late', 
   assert.match(peers, /127\.0\.0\.1[^\n]*3\.0 kB/);
 });
 
+test('the object that moves is shown until the reader picks one', { skip }, async () => {
+  const page = await browser.open(`${world.site}/plain.html`);
+  await page.run(`(() => {
+    const inspector = globalThis[Symbol.for('pudn.inspector')];
+    window.reports = Array.from({ length: 30 }, (_, at) => {
+      const report = inspector.begin('site', { root: 'root' + at, name: 'file ' + at });
+      report('source', { source: 1, kind: 'web', address: 'x' });
+      report('ready', { name: 'file ' + at, size: 4000 + at, signed: null, held: [], files: [], blocks: [2000, 2000 + at] });
+      return report;
+    });
+    window.bring = (at, index) => reports[at]('answer', { source: 1, index, bytes: 2000, checking: 0, result: 'kept' });
+  })()`);
+  const { panel } = await browser.openPanel(page);
+  const shown = (name) => until(() => panel.run(`(() => {
+    const row = document.querySelector('#works tr[aria-selected="true"]'); const list = document.querySelector('#works').getBoundingClientRect(); const { top, bottom } = row?.getBoundingClientRect() ?? {};
+    return row?.cells[0].textContent === '${name}' && top >= list.top && bottom <= list.bottom + 1;
+  })()`));
+  await until(() => panel.run("[...document.querySelectorAll('#works tbody tr:not(.space)')].length === 30"));
+  assert.ok(await panel.run("[...document.querySelectorAll('#works tbody tr:not(.space)')].every((row) => Math.abs(row.getBoundingClientRect().height - 27) <= 1)"), 'rows are of one height, whatever their state');
+  await shown('file 29'); /* Nothing moves, so the largest */
+  await page.run('bring(17, 0)');
+  await shown('file 17');
+  await panel.run("[...document.querySelectorAll('#works tbody tr')].find((row) => row.cells[0].textContent === 'file 3').click()");
+  await page.run('bring(20, 0)');
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  await panel.run("document.querySelector('#works').scrollTop = 0");
+  await shown('file 3');
+});
+
 test('the toolbar and its window say whether a page uses PUDN', { skip }, async () => {
   const worker = await browser.attach((await browser.targets()).find(({ type, url }) => type === 'service_worker' && url.includes(browser.extensionId)).targetId);
   const titleFor = async (path, wanted) => {

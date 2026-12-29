@@ -69,7 +69,7 @@ td { border-top: 1px solid var(--line); }
 .state.good::before { background: var(--good); }
 .state.busy::before { background: var(--up); }
 .state.bad::before { background: var(--spare); }
-.empty, .quiet { padding: 6px 0; color: var(--soft); }
+.empty, p.quiet { padding: 6px 0; color: var(--soft); }
 .table .empty { padding: 8px 10px; }
 
 .overview progress { width: 100%; height: 6px; border: 0; border-radius: 3px; overflow: hidden; background: var(--missing); }

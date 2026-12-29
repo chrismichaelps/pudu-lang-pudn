@@ -28,6 +28,7 @@ class Panel {
   #isMissing = false;
   #hasAnswer = false;
   #selected = null;
+  #isChosen = false; /* Whether the reader picked the object, and not the panel */
   #kind = viewKinds[0];
   #views = new Map();
   #tabs = new Map();
@@ -141,6 +142,7 @@ class Panel {
 
   #select(id) {
     this.#selected = id;
+    this.#isChosen = true;
     this.#draw();
   }
 
@@ -177,6 +179,23 @@ class Panel {
       : `${count(files - plain.length)} of the ${count(files)} files of this page are PUDN objects. Not from an object: ${named}.`);
   }
 
+  /* Until the reader picks an object, the one that moves is shown, and it stays while it moves. With
+     nothing moving the largest is, which has the most to tell. True when another one is shown. */
+  #followMoving(works) {
+    const { works: known } = this.#ledger;
+    const current = known.get(this.#selected);
+    if (!current) this.#isChosen = false;
+    if (this.#isChosen) return false;
+    const speedOf = ({ down, up }) => down.rate(this.#now) + up.rate(this.#now);
+    if (current && speedOf(current) > 0) return false;
+    const most = (measure) => works.reduce((best, work) => (measure(work) > measure(best) ? work : best));
+    const busiest = most(speedOf);
+    const next = speedOf(busiest) > 0 ? busiest : current ?? most(({ size }) => size);
+    if (next === current) return false;
+    this.#selected = next.id;
+    return true;
+  }
+
   #draw() {
     this.#now = this.#clock();
     const works = [...this.#ledger.works.values()];
@@ -199,12 +218,14 @@ class Panel {
     const wantedFirst = this.#wanted && works.find(({ root }) => root === this.#wanted);
     if (wantedFirst) {
       this.#selected = wantedFirst.id;
+      this.#isChosen = true;
       this.#wanted = '';
     }
-    if (!this.#ledger.works.has(this.#selected)) this.#selected = works[0].id;
+    const hasMoved = this.#followMoving(works);
     this.#shown = this.#ledger.works.get(this.#selected);
     const wanted = works.length > MANY ? element('find').value.trim().toLowerCase() : '';
     this.#table.update(wanted ? works.filter(({ name, root }) => name.toLowerCase().includes(wanted) || root.startsWith(wanted)) : works, ({ id }) => id, this.#selected);
+    if (hasMoved) this.#table.reveal(this.#selected);
     this.#views.get(this.#kind).show(this.#shown, this.#now);
   }
 }

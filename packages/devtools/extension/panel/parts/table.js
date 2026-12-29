@@ -89,6 +89,17 @@ export class Table {
     this.#paint();
   }
 
+  /** Bring a row into view under the head, and leave the list alone when it is there already. */
+  reveal(key) {
+    const scroller = this.element.closest('[data-scrolls]');
+    const at = this.#data.findIndex((data) => this.#key(data) === key);
+    if (!scroller || at < 0) return;
+    const top = at * ROW_PX;
+    const height = scroller.clientHeight - 2 * ROW_PX;
+    if (top < scroller.scrollTop) scroller.scrollTop = top;
+    else if (top > scroller.scrollTop + height) scroller.scrollTop = top - height;
+  }
+
   /** The first row in view and the one after the last. */
   #window() {
     const { length } = this.#data;

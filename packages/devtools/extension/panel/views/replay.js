@@ -57,8 +57,9 @@ export class Replay {
     const run = this.#run;
     const time = run ? run.from + (performance.now() - run.started) * run.pace : Infinity;
     if (run && time > run.to + flight * run.pace) this.#run = null;
-    const took = delay(newest.at - oldest.at);
-    write(this.#text, this.#run ? `Replay of what happened in ${took}, ${wordsFor(run.pace)}` : `All of this happened in ${took}`);
+    const lasted = newest.at - oldest.at;
+    const took = delay(lasted);
+    write(this.#text, lasted < 1 ? 'All of this came at once' : this.#run ? `Replay of what happened in ${took}, ${wordsFor(run.pace)}` : `All of this happened in ${took}`);
     return this.#run && { time, pace: run.pace };
   }
 }
