@@ -13,6 +13,7 @@ import { languageOf, parseCues, subtitlesFor } from './subtitles.js';
 
 const IDLE_MILLIS = 2600;
 const WAIT_MILLIS = 700;
+const WATCH_MILLIS = 250;
 const SKIP_SECONDS = 10;
 const STEP_SECONDS = 5;
 const SAVE_EVERY = 5;
@@ -266,7 +267,7 @@ export function itemsChanged(items) {
   now.file = filesOf(item.id).find((file) => file.index === now.file.index) ?? now.file;
   const done = now.file.doneBytes >= now.file.length;
   byId('flow').textContent = done ? '' : item.peers > 0 ? `${bytes(item.downloadRate)}/s from ${peers(item.peers)}` : 'Waiting for peers';
-  byId('wait-text').textContent = done ? '' : item.peers > 0 ? 'Getting this part' : 'Waiting for peers';
+  byId('wait-text').textContent = done ? '' : item.peers > 0 ? `Getting this part, ${bytes(item.downloadRate)}/s` : 'Waiting for peers';
   paintLoaded();
 }
 
@@ -278,6 +279,17 @@ function waiting() {
 function flowing() {
   clearTimeout(waitTimer);
   byId('wait').hidden = true;
+}
+
+/* A video that plays and does not move is waiting, whatever was announced: with peers slower than
+   the video, the picture is held until enough is here, and no event tells of it. */
+const seen = { time: 0, at: 0 };
+function watchPicture() {
+  const moves = video.currentTime !== seen.time;
+  if (moves || !now || video.paused || video.ended) Object.assign(seen, { time: video.currentTime, at: performance.now() });
+  if (!now || video.paused) return;
+  if (moves || video.ended) flowing();
+  else if (byId('stop').hidden && performance.now() - seen.at > WAIT_MILLIS) byId('wait').hidden = false;
 }
 
 function stopped() {
@@ -445,7 +457,8 @@ export function setUp() {
   addEventListener('pointermove', stir);
   for (const name of ['play', 'pause', 'volumechange']) video.addEventListener(name, () => { paintButtons(); stir(); });
   for (const name of ['waiting', 'stalled']) video.addEventListener(name, () => { if (video.readyState < 3) waiting(); });
-  for (const name of ['playing', 'canplay', 'seeked']) video.addEventListener(name, flowing);
+  for (const name of ['canplay', 'seeked']) video.addEventListener(name, () => { if (video.paused) flowing(); });
+  setInterval(watchPicture, WATCH_MILLIS);
   video.addEventListener('error', stopped);
   video.addEventListener('progress', paintLoaded);
   video.addEventListener('loadedmetadata', () => { returnToPlace(); fitWindow(); paintTime(); });

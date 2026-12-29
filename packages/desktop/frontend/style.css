@@ -271,7 +271,8 @@ video::cue { background: rgb(0 0 0 / .62); color: #fff; }
 .panel { border: 0; color: inherit; border-radius: 30px; padding: 26px; width: min(460px, calc(100vw - 32px)); --glass: rgb(48 48 52 / .84); }
 .panel::backdrop { background: rgb(0 0 0 / .4); }
 .panel[open] { animation: rise .28s var(--ease); }
-@keyframes rise { from { opacity: 0; transform: translateY(12px) scale(.97); } }
+/* Nothing starts invisible: a window behind others may hold an animation at its first picture */
+@keyframes rise { from { transform: translateY(12px) scale(.97); } }
 .panel h2 { font-size: 20px; font-weight: 700; letter-spacing: -.012em; }
 .panel form { display: grid; gap: 14px; }
 .panel .or { margin-top: 24px; padding-top: 22px; border-top: 1px solid var(--edge); display: grid; gap: 14px; }

@@ -29,7 +29,7 @@ export function clock(seconds) {
 export function remaining(bytesLeft, rate) {
   if (rate <= 0 || bytesLeft <= 0) return '';
   const minutes = bytesLeft / rate / 60;
-  if (minutes < 1) return 'less than a minute left';
+  if (minutes < 1) return 'under 1 min left';
   if (minutes < 90) return `${Math.round(minutes)} min left`;
   return `${Math.round(minutes / 60)} hours left`;
 }
@@ -50,9 +50,11 @@ export const share = (item) => (item.totalBytes > 0 ? Math.min(1, item.doneBytes
 export const baseName = (path) => path.slice(path.lastIndexOf('/') + 1);
 
 const percent = (part) => `${Math.floor(part * 100)}%`;
+/* A rate that is fading out says nothing any more */
+const LEAST_RATE = 100;
 const speeds = (item) => [
-  item.downloadRate > 0 ? `↓ ${bytes(item.downloadRate)}/s` : '',
-  item.uploadRate > 0 ? `↑ ${bytes(item.uploadRate)}/s` : '',
+  item.downloadRate >= LEAST_RATE ? `↓ ${bytes(item.downloadRate)}/s` : '',
+  item.uploadRate >= LEAST_RATE ? `↑ ${bytes(item.uploadRate)}/s` : '',
 ];
 
 /* What a row says under its name, by state: a word, how much is done when that is worth a bar, and details */

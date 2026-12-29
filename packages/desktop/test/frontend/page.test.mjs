@@ -15,10 +15,11 @@ const item = (state, more = {}) => ({
 const file = (path, kind) => ({ path, kind, length: 1, doneBytes: 1 });
 
 test('a download shows its share, size and peers', () => {
-  const line = format.facts(item('downloading', { downloadRate: 50 }));
+  const line = format.facts(item('downloading', { downloadRate: 500 }));
   assert.equal(line.word, 'Downloading');
   assert.equal(line.percent, '25%');
-  assert.ok(line.details.includes('1 peer') && line.details.includes('↓ 50 B/s'));
+  assert.ok(line.details.includes('1 peer') && line.details.includes('↓ 500 B/s'));
+  assert.ok(!format.facts(item('downloading', { downloadRate: 1 })).details.some((text) => text.includes('↓')), 'a rate that fades out is not shown');
 });
 
 test('a download with nobody to ask says so', () => {
