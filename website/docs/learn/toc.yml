@@ -16,6 +16,8 @@
       href: read-while-downloading.md
     - name: JavaScript
       href: javascript.md
+    - name: Developer tools
+      href: devtools.md
     - name: Command line
       href: command-line.md
     - name: C library

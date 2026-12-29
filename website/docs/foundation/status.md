@@ -24,6 +24,7 @@ The table below lists what runs today. Each line refers to behaviour that the re
 | C library | Runs |
 | `pudn` command | Runs |
 | JavaScript client for a local session | Runs |
+| Browser developer tools | Runs, installed from source |
 | macOS desktop app | Runs |
 
 Several capabilities exist as Pudu library code with tests, but sessions do not use them yet. These are erasure coding and compression, causal feeds and sync, delay-tolerant bundles, the tenant control plane and quotas, capability tokens and policies, and the metrics registry. They are being built and are not part of what a session does today.
