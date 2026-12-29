@@ -1,5 +1,5 @@
 [package]
-name = "@chrismichaelps/pudu-lang-pudn-sdk"
+name = "@chrismichaelps/pudu-lang-pudn/sdk"
 version = "0.1.0"
 description = "Share, stream, and manage PUDN objects from Pudu programs through a local session"
 license = "Apache-2.0"

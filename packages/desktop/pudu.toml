@@ -1,5 +1,5 @@
 [package]
-name = "@chrismichaelps/pudu-lang-pudn-desktop"
+name = "@chrismichaelps/pudu-lang-pudn/desktop"
 version = "0.1.0"
 description = "PUDN for the desktop: share, download, and watch while it downloads"
 license = "Apache-2.0"
