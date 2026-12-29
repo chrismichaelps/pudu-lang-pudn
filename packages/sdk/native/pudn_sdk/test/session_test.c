@@ -85,6 +85,16 @@ static pudn_object_info info_of(pudn_session *s, const char *id) {
   return info;
 }
 
+/* The last of what a session did, for a failure that only another machine shows */
+static void tell_activity(pudn_session *s) {
+  char *text = NULL;
+  if (pudn_session_activity_json(s, 0u, "", &text) == PUDN_SDK_OK) {
+    size_t len = strlen(text);
+    fprintf(stderr, "%.1500s\n...\n%s\n", text, len > 9000u ? text + len - 9000u : text);
+    pudn_sdk_free(text);
+  }
+}
+
 static pudn_object_info wait_state(pudn_session *s, const char *id, int32_t state) {
   uint64_t deadline = sdk_now_ms() + WAIT_MS;
   pudn_object_info info = info_of(s, id);
@@ -94,6 +104,7 @@ static pudn_object_info wait_state(pudn_session *s, const char *id, int32_t stat
   }
   if (info.state != state) {
     fprintf(stderr, "stuck in %s (%s), wanted %s\n", pudn_state_name(info.state), info.error, pudn_state_name(state));
+    tell_activity(s);
   }
   CHECK(info.state == state);
   return info;
@@ -1279,6 +1290,10 @@ static void test_relay_limits(void) {
     CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
     (void)wait_state(b, id, PUDN_STATE_SEEDING);
     uint64_t took = sdk_now_ms() - began;
+    if (took < 1500u || took >= 8000u) {
+      fprintf(stderr, "round %d took %llu ms\n", round, (unsigned long long)took);
+      tell_activity(b);
+    }
     CHECK(took >= 1500u && took < 8000u);
     CHECK(pudn_session_remove(b, id, 1) == PUDN_SDK_OK);
     pudn_session_close(b);
