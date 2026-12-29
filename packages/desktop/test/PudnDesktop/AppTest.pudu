@@ -66,6 +66,18 @@ fn placesFacts(places: &Places.Places) -> Facts {
   ]
 }
 
+/** Adding a plain file would share it, so one that is only left in the inbox must not be taken. */
+fn inboxFacts(places: &Places.Places, folder: Str) -> Facts {
+  let described = Path.join(folder, "film.pudn")
+  let left = [Path.join(folder, "film.mp4"), folder, "--help", described].map(|text: Str| Places.handOver(places, text))
+  let taken = Shell.waiting(places)
+
+  [
+    ("a described object left by the system is opened", left == [true, true, true, true] && taken == [described]),
+    ("what was refused does not come back", Shell.waiting(places).isEmpty())
+  ]
+}
+
 fn safetyFacts() -> Facts {
   [
     ("media and documents open", Desk.isSafeToOpen("a/Film.MP4") && Desk.isSafeToOpen("notes.txt")),
@@ -104,7 +116,7 @@ fn facts() -> Facts {
   let Ok(folder) = Fs.temporaryDirectoryIn(Env.temporaryDirectory(), "pudn-desktop-") else { return [("a folder for the tests can be made", false)] }
   let places = Places.Places{home: Path.join(folder, "home"), downloads: Path.join(folder, "downloads")}
 
-  List.flatten(&[intakeFacts(folder), placesFacts(&places), safetyFacts(), deskFacts(&places, Path.join(folder, "film.mp4"))])
+  List.flatten(&[intakeFacts(folder), placesFacts(&places), inboxFacts(&places, folder), safetyFacts(), deskFacts(&places, Path.join(folder, "film.mp4"))])
 }
 
 fn main() -> Int {

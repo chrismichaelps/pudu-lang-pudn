@@ -175,9 +175,13 @@ fn replied(desk: &Desk.Desk, view: &App.Session, ticket: Str, paths: &Array[Str]
 
 fn announced(view: &App.Session, added: &Wire.Added) -> Array[Array[Str]] { Ipc.emit(&view.views, Commands.ADDED_EVENT, added) }
 
-/** Adds what another copy of the app was asked to open. */
+/** What was left for the running app to open. Nothing else is taken, because adding any other file would share it. */
+@since("0.1.0")
+export fn waiting(places: &Places.Places) -> Array[Str] { Places.takeHandedOver(places).filter(|text: Str| isOpenable(text)) }
+
+/** Adds what another copy of the app, or the system, was asked to open. */
 fn collected(desk: &Desk.Desk, view: &App.Session) -> Array[Array[Str]] {
-  let texts = Places.takeHandedOver(&desk.places)
+  let texts = waiting(&desk.places)
 
   if texts.isEmpty() { return [] }
 

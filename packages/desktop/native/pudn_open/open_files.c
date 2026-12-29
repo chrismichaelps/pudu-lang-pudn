@@ -11,10 +11,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 static char g_folder[PATH_MAX];
+
+static int is_descriptor(const char *path) {
+  const char *dot = strrchr(path, '.');
+  struct stat st;
+  return dot != NULL && strcasecmp(dot, ".pudn") == 0 && stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
 
 /* Written under a hidden name first, because the folder may be read at any moment */
 static void leave(const char *path) {
@@ -58,7 +65,7 @@ static OSErr open_documents(const AppleEvent *event, AppleEvent *reply, SRefCon 
       continue;
     }
     CFURLRef url = CFURLCreateWithBytes(NULL, (const UInt8 *)text, size, kCFStringEncodingUTF8, NULL);
-    if (url != NULL && CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path))) {
+    if (url != NULL && CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path, sizeof(path)) && is_descriptor(path)) {
       leave(path);
     }
     if (url != NULL) {
