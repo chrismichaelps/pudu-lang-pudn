@@ -8,7 +8,6 @@ import { networkInterfaces } from 'node:os';
 /** From the widest to the narrowest. */
 export const SCOPE = Object.freeze({ NONE: 0, PUBLIC: 1, PRIVATE: 2, MACHINE: 3 });
 
-const MAPPED = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i;
 const FAMILY = { 4: 'ipv4', 6: 'ipv6' };
 
 function listOf(...subnets) {
@@ -20,25 +19,39 @@ function listOf(...subnets) {
 /* The first list that holds an address decides */
 const RANGES = [
   [SCOPE.MACHINE, listOf(['127.0.0.0', 8], ['::1', 128])],
-  [SCOPE.NONE, listOf(['0.0.0.0', 8], ['224.0.0.0', 3], ['::', 96], ['ff00::', 8])],
+  [SCOPE.NONE, listOf(['0.0.0.0', 8], ['224.0.0.0', 3], ['2001::', 32])],
   [SCOPE.PRIVATE, listOf(['10.0.0.0', 8], ['100.64.0.0', 10], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16],
-    ['fc00::', 7], ['fe80::', 10])]
+    ['fc00::', 7], ['fe80::', 10])],
+  [SCOPE.PUBLIC, listOf(['0.0.0.0', 0], ['2000::', 3])]
 ];
 
+/* Where the forms that carry an IPv4 address keep it: mapped, NAT64 and 6to4 */
+const CARRIERS = [
+  { at: 6 }, { list: listOf(['64:ff9b::', 96]), at: 6 }, { list: listOf(['2002::', 16]), at: 1 }
+];
+
+/** The eight numbers of an IPv6 address. */
+function numbersOf(ip) {
+  const [head, tail] = new URL(`http://[${ip}]/`).hostname.slice(1, -1).split('::').map((side) => side.split(':').filter(Boolean));
+  const middle = tail ? Array(8 - head.length - tail.length).fill('0') : [];
+  return [...head, ...middle, ...(tail ?? [])].map((part) => parseInt(part, 16));
+}
+
 /** An IPv4 address carried in an IPv6 one counts as itself. */
-function plain(ip) {
+function plain(address) {
+  const [ip] = address.split('%');
   if (isIP(ip) !== 6) return ip;
-  const { hostname } = new URL(`http://[${ip.split('%')[0]}]/`);
-  const [, high, low] = /^\[::ffff:([0-9a-f]+):([0-9a-f]+)\]$/.exec(hostname) ?? [];
-  if (high === undefined) return MAPPED.exec(ip)?.[1] ?? hostname.slice(1, -1);
-  return [high, low].map((part) => parseInt(part, 16)).flatMap((n) => [n >> 8, n & 255]).join('.');
+  const numbers = numbersOf(ip);
+  const carrier = numbers.slice(0, 5).every((n) => n === 0) && numbers[5] === 0xffff ? CARRIERS[0]
+    : CARRIERS.slice(1).find(({ list }) => list.check(ip, 'ipv6'));
+  return carrier ? numbers.slice(carrier.at, carrier.at + 2).flatMap((n) => [n >> 8, n & 255]).join('.') : ip;
 }
 
 /** Scope of a numeric address; a name has none. */
 export function scopeOf(host) {
   if (!isIP(host)) return SCOPE.NONE;
   const ip = plain(host);
-  return RANGES.find(([, list]) => list.check(ip, FAMILY[isIP(ip)]))?.[0] ?? SCOPE.PUBLIC;
+  return RANGES.find(([, list]) => list.check(ip, FAMILY[isIP(ip)]))?.[0] ?? SCOPE.NONE;
 }
 
 const isOwn = (ip) => scopeOf(ip) === SCOPE.MACHINE ||

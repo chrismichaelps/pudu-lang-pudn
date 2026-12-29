@@ -3,17 +3,17 @@
 // Strangers must not be able to send this program to places only it can reach.
 import assert from 'node:assert/strict';
 import dns from 'node:dns';
-import { createServer } from 'node:http';
+import http, { createServer } from 'node:http';
 import { test } from 'node:test';
 import { fetchPublic } from '../../src/peer/runtime/fetch.js';
-import { mayDial, scopeOf, SCOPE } from '../../src/peer/runtime/scope.js';
+import { isPublic, mayDial, scopeOf, SCOPE } from '../../src/peer/runtime/scope.js';
 
 test('addresses are sorted by how far they reach', () => {
   const expected = {
-    PUBLIC: ['8.8.8.8', '172.32.0.1', '2606:4700::1', '::ffff:8.8.8.8'],
-    PRIVATE: ['10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1', '::ffff:a00:1'],
-    MACHINE: ['127.0.0.1', '127.9.9.9', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '0:0:0:0:0:ffff:7f00:0001'],
-    NONE: ['0.0.0.0', '224.0.0.1', '255.255.255.255', '::', 'ff02::1', 'localhost', 'example.com', '']
+    PUBLIC: ['8.8.8.8', '172.32.0.1', '2606:4700::1', '::ffff:8.8.8.8', '64:ff9b::8.8.8.8', '2002:808:808::1'],
+    PRIVATE: ['10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', 'fd00::1', 'fe80::1', '::ffff:10.0.0.1', '::ffff:a00:1', '64:ff9b::10.0.0.1', '64:ff9b::a9fe:a9fe', '2002:a00:1::'],
+    MACHINE: ['127.0.0.1', '127.9.9.9', '::1', '::ffff:127.0.0.1', '::ffff:7f00:1', '0:0:0:0:0:ffff:7f00:0001', '64:ff9b::7f00:1', '2002:7f00:1::1'],
+    NONE: ['0.0.0.0', '224.0.0.1', '255.255.255.255', '::', 'ff02::1', '::7f00:1', '64:ff9b:1::a00:1', '2001:0:1::1', 'fec0::1', 'localhost', 'example.com', '']
   };
   for (const [scope, hosts] of Object.entries(expected)) for (const host of hosts) assert.equal(scopeOf(host), SCOPE[scope], host);
 });
@@ -39,4 +39,27 @@ test('a name that turns private after a check still reaches nothing', async (t) 
   }
   await dns.promises.lookup('localhost');
   assert.equal(asked, 0);
+});
+
+test('a server that breaks off or talks nonsense fails the read and nothing else', async (t) => {
+  /* A public address cannot be served from here, so the connection is led to this machine underneath the check */
+  const port = await new Promise((resolve) => {
+    const server = createServer((request, reply) => {
+      const chunk = '5\r\nhello\r\n';
+      reply.socket.write('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n' + chunk);
+      setTimeout(() => (request.url === '/nonsense' ? reply.socket.write('zz\r\nnot a chunk\r\n') : reply.socket.destroy()), 30);
+    });
+    server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+    t.after(() => { server.closeAllConnections(); server.close(); });
+  });
+  const get = http.get;
+  t.mock.method(http, 'get', (url, { agent, ...options }) => get(`http://127.0.0.1:${port}${url.pathname}`, options));
+  for (const path of ['nonsense', 'cut']) {
+    const reply = await fetchPublic(`http://8.8.8.8/${path}`);
+    await assert.rejects(reply.arrayBuffer());
+    const unread = await fetchPublic(`http://8.8.8.8/${path}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(unread.status, 200);
+  }
+  assert.ok(isPublic('8.8.8.8') && !isPublic('::1'));
 });

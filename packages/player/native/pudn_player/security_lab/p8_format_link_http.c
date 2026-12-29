@@ -298,6 +298,15 @@ static void test_address_sharing(void) {
     assert(pudn_net_may_share(CASES[i].with, CASES[i].what) == CASES[i].ok);
   }
   char own[PUDN_NET_HOST_BYTES], mapped[PUDN_NET_HOST_BYTES + 8u];
+  /* Addresses that hide a private one, or that nobody may use */
+  static const char *const HIDING[] = {
+    "64:ff9b::7f00:1", "64:ff9b::10.0.0.1", "64:ff9b::a9fe:a9fe", "2002:a00:1::1", "2002:7f00:1::1",
+    "64:ff9b:1::a00:1", "2001:0:1::1", "fec0::1", "::7f00:1", "::", "ff02::1"
+  };
+  for (size_t i = 0u; i < sizeof(HIDING) / sizeof(HIDING[0]); ++i) {
+    assert(!pudn_net_may_dial("203.0.113.9", HIDING[i]));
+  }
+  assert(pudn_net_may_dial("203.0.113.9", "64:ff9b::808:808") && pudn_net_may_dial("203.0.113.9", "2606:4700::1"));
   assert(pudn_net_may_dial("127.0.0.1", "127.0.0.1") && !pudn_net_may_dial("203.0.113.9", "192.168.1.1"));
   assert(pudn_net_may_dial("203.0.113.9", "198.51.100.7") && pudn_net_is_local("::ffff:127.0.0.1"));
   assert(pudn_net_is_local("0:0:0:0:0:0:0:1") == pudn_net_is_local("::1"));

@@ -276,7 +276,8 @@ static int is_v4(const uint8_t ip[16]) {
 
 pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]) {
   static const uint8_t ONE[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 };
-  static const uint8_t ZERO[12] = { 0 };
+  static const uint8_t TEREDO[4] = { 0x20, 0x01, 0, 0 };
+  static const struct { uint8_t start[12]; size_t bytes; } V4_CARRIERS[] = { { { 0, 0x64, 0xFF, 0x9B }, 12u }, { { 0x20, 0x02 }, 2u } };
   if (is_v4(ip)) {
     uint32_t v4 = (uint32_t)ip[12] << 24 | (uint32_t)ip[13] << 16 | (uint32_t)ip[14] << 8 | ip[15];
     for (size_t i = 0u; i < sizeof(V4_RANGES) / sizeof(V4_RANGES[0]); ++i) {
@@ -289,10 +290,19 @@ pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]) {
   if (memcmp(ip, ONE, 16u) == 0) {
     return PUDN_SCOPE_MACHINE;
   }
-  if (memcmp(ip, ZERO, sizeof(ZERO)) == 0 || ip[0] == 0xFFu) {
-    return PUDN_SCOPE_NONE;
+  /* NAT64 and 6to4 addresses lead to the IPv4 address inside them */
+  for (size_t i = 0u; i < sizeof(V4_CARRIERS) / sizeof(V4_CARRIERS[0]); ++i) {
+    if (memcmp(ip, V4_CARRIERS[i].start, V4_CARRIERS[i].bytes) == 0) {
+      uint8_t inside[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+      memcpy(inside + 12, ip + V4_CARRIERS[i].bytes, 4u);
+      return pudn_net_scope_of(inside);
+    }
   }
-  return (ip[0] & 0xFEu) == 0xFCu || (ip[0] == 0xFEu && (ip[1] & 0xC0u) == 0x80u) ? PUDN_SCOPE_PRIVATE : PUDN_SCOPE_PUBLIC;
+  if ((ip[0] & 0xFEu) == 0xFCu || (ip[0] == 0xFEu && (ip[1] & 0xC0u) == 0x80u)) {
+    return PUDN_SCOPE_PRIVATE;
+  }
+  /* Only 2000::/3 is given out for public use, and Teredo inside it hides where it leads */
+  return (ip[0] & 0xE0u) == 0x20u && memcmp(ip, TEREDO, sizeof(TEREDO)) != 0 ? PUDN_SCOPE_PUBLIC : PUDN_SCOPE_NONE;
 }
 
 /*

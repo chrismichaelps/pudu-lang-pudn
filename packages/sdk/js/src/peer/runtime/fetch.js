@@ -35,7 +35,10 @@ async function ask(url, { headers, signal }) {
   if (!client) throw new PudnError('the web server sends requests elsewhere');
   if (isIP(name) && !isPublic(name)) throw refusal();
   const request = client.get(url, { agent, headers: { 'Accept-Encoding': 'identity', ...headers }, signal });
-  const [reply] = await once(request, 'response');
+  let reply = null;
+  request.on('error', (error) => reply?.destroy(error)); /* One may come long after the answer began */
+  [reply] = await once(request, 'response');
+  reply.on('error', () => {}); /* Whoever reads the body hears of it there */
   return reply;
 }
 
