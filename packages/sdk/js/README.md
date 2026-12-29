@@ -92,6 +92,29 @@ formatLink({ merkleRoot, meta, name, peers: ['[::1]:7001'], relays: ['relay.exam
 - `PudnFormatError` (from `format`): a malformed link, descriptor, or option.
 - `PudnError` (from the root entry point and `node`): a failed call to the session. It has `status` (HTTP status, 0 when the session was not reached) and `code`.
 
+## Developer tools
+
+The package reports its work to the developer tools when they are present. A page's programs find them at `globalThis[Symbol.for('pudn.inspector')]`. When that object exists, the package calls its `begin(kind, facts)` function for each download, share or session. The call returns a `report(event, detail)` function, which the package uses for the events of that piece of work. When no tool is present nothing is collected, so no time is spent on reports that nobody reads. A tool that throws does not disturb the work. Session reports leave out the `streamUrl` and the `path` of an object.
+
+| Event | Meaning |
+| --- | --- |
+| `source` | A source of blocks has been named, with its kind and address. |
+| `dial` | A connection to a source has started. |
+| `connect` | A source has answered, and what it holds is known. |
+| `lost` | A source has failed, and the reason is given. |
+| `ready` | The descriptor is known, with its sizes and the blocks held. |
+| `ask` | A block has been requested from a source. |
+| `answer` | A block has arrived, and it has been checked or kept. |
+| `unanswered` | A source did not answer a request. |
+| `wait` | A reader waited for a block, for the time given. |
+| `caller` | A peer has asked this node for blocks. |
+| `sent` | This node has sent a block to a caller. |
+| `left` | A caller has left. |
+| `state` | The session's information about the object has changed. |
+| `close` | The piece of work has ended. |
+
+The tools themselves are described in the [developer tools](../../devtools/README.md) guide.
+
 ## Limits
 
 - Links carry peers and relays only as hints. Every block is hash-checked, so a wrong peer cannot feed bad data.

@@ -18,6 +18,7 @@ The protocol is written in Pudu. Hashing, networking, and media handling run in 
 | Player engine | [packages/player](packages/player) | Media and file probing, subtitles, and range streaming |
 | SDK | [packages/sdk](packages/sdk/README.md) | Pudu package over a native C engine, the `pudn` command, and a JavaScript package |
 | Desktop application | [packages/desktop](packages/desktop/README.md) | Library, downloads, and playback built on the SDK |
+| Developer tools | [packages/devtools](packages/devtools/README.md) | Browser extension that shows the objects, peers, blocks and timings of a page |
 | Conformance vectors | [packages/conformance](packages/conformance/README.md) | Test vectors and an independent Python peer |
 | Website | [website](website) | Source of the project website |
 | Design records | [wiki](wiki/00-INDEX.md) | Architectural records and module specifications |
