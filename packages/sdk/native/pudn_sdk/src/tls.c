@@ -194,10 +194,12 @@ static int begin(sdk_tls *t, const char *host) {
   sigemptyset(&pipe);
   sigaddset(&pipe, SIGPIPE);
   (void)pthread_sigmask(SIG_BLOCK, &pipe, NULL);
-  if (strlen(host) >= sizeof(name)) {
+  size_t len = strnlen(host, sizeof(name));
+  if (len >= sizeof(name)) {
     return 0;
   }
-  strcpy(name, host);
+  memcpy(name, host, len);
+  name[len] = '\0';
   t->ssl = g_api.create(g_ctx);
   return t->ssl != NULL && g_api.set_fd(t->ssl, t->fd) == 1 && g_api.set_host(t->ssl, name) == 1 &&
          g_api.ctrl(t->ssl, SET_HOST_NAME, 0, name) == 1;

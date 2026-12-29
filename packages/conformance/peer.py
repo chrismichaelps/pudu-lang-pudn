@@ -161,10 +161,10 @@ def get(link, folder):
 
 
 def serve(descriptor, path, port):
-    raw = open(descriptor, "rb").read()
+    with open(descriptor, "rb") as f: raw = f.read()
     d = json.loads(raw)
     root, digests = d["merkleRoot"], {b["digestHex"]: b for b in d["blocks"]}
-    data = open(path, "rb").read()
+    with open(path, "rb") as f: data = f.read()
     bits = bytearray((len(d["blocks"]) + 7) // 8)
     for i in range(len(d["blocks"])): bits[i // 8] |= 1 << i % 8
 
@@ -188,7 +188,7 @@ def serve(descriptor, path, port):
                     b = digests.get(text)
                     conn.send(BLOCK, data[b["offset"]:b["offset"] + b["length"]] if b else b"")
         except (EOFError, OSError):
-            pass
+            pass  # The other side left, which ends the session
         finally:
             sock.close()
 

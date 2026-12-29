@@ -33,8 +33,10 @@ static int hex_nibble(char c) {
  */
 int32_t pudn_percent_decode(const char *src, size_t len, char *dst, size_t cap) {
   size_t w = 0u;
-  for (size_t i = 0u; i < len; ++i) {
+  size_t step = 1u;
+  for (size_t i = 0u; i < len; i += step) {
     char c = src[i];
+    step = c == '%' ? 3u : 1u;
     if (c == '%') {
       int hi = i + 2u < len ? hex_nibble(src[i + 1u]) : -1;
       int lo = i + 2u < len ? hex_nibble(src[i + 2u]) : -1;
@@ -42,7 +44,6 @@ int32_t pudn_percent_decode(const char *src, size_t len, char *dst, size_t cap) 
         return PUDN_PLAYER_ERR_ARG;
       }
       c = (char)((hi << 4) | lo);
-      i += 2u;
     }
     if (w + 1u >= cap) {
       return PUDN_PLAYER_ERR_ARG;

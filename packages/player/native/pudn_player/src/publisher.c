@@ -163,6 +163,9 @@ static int32_t hash_file(hash_run *run, const char *path, pudn_bundle_file *file
 }
 
 static int32_t hash_all(const scan_list *list, pudn_descriptor *desc, const pudn_publish_options *options) {
+  if (desc->block_size == 0u || desc->block_size > PUDN_PLAYER_MAX_BLOCK_BYTES) {
+    return PUDN_PLAYER_ERR_ARG;
+  }
   hash_run run = { desc, options, (uint8_t *)malloc(desc->block_size), 0u, 0u, 0u };
   int32_t rc = run.block != NULL ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_OOM;
   uint64_t cursor = 0u;

@@ -14,6 +14,12 @@ const LANGUAGES = {
   rus: 'Russian', ar: 'Arabic', ara: 'Arabic', hi: 'Hindi', hin: 'Hindi', nl: 'Dutch', nld: 'Dutch', pl: 'Polish', pol: 'Polish',
 };
 
+/* Taking a tag out can join what was around it into another, so it goes on until none is left */
+function untagged(text) {
+  const less = text.replace(KEPT_TAGS, '');
+  return less === text ? text : untagged(less);
+}
+
 const seconds = (hours, minutes, whole, part) =>
   Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(whole) + Number(part.padEnd(3, '0')) / 1000;
 
@@ -27,7 +33,7 @@ export function parseCues(text) {
     const found = lines[at].match(TIMING);
     const start = seconds(found[1], found[2], found[3], found[4]);
     const end = seconds(found[5], found[6], found[7], found[8]);
-    const words = lines.slice(at + 1).join('\n').replace(KEPT_TAGS, '').replace(/\{\\[^}]*\}/g, '').trim();
+    const words = untagged(lines.slice(at + 1).join('\n')).replace(/\{\\[^}]*\}/g, '').trim();
     if (end > start && words) cues.push({ start, end, text: words });
     if (cues.length >= MAX_CUES) break;
   }

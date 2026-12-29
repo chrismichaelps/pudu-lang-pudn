@@ -5,6 +5,7 @@
  * Session state on disk. Block bitmaps are only a hint about where to resume:
  * every block is verified again before it is used.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -255,11 +256,12 @@ int32_t sdk_persist_load(pudn_session *s) {
   if (path == NULL) {
     return PUDN_SDK_ERR_OOM;
   }
-  if (access(path, F_OK) != 0) {
+  errno = 0;
+  char *text = read_all(path, &len);
+  if (text == NULL && errno == ENOENT) {
     free(path);
     return PUDN_SDK_OK;
   }
-  char *text = read_all(path, &len);
   pudn_json_doc *doc = text != NULL ? pudn_json_parse(text, len) : NULL;
   const pudn_json_node *objects = doc != NULL ? pudn_json_get(doc, pudn_json_root(doc), "objects") : NULL;
   if (objects == NULL || objects->kind != PUDN_JSON_ARRAY) {

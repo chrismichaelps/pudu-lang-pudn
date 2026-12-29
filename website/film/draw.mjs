@@ -39,7 +39,8 @@ try {
   let last = 0;
   socket.onmessage = ({ data }) => {
     const { id, result } = JSON.parse(data);
-    waiting.get(id)?.(result);
+    const answered = waiting.get(id);
+    if (typeof answered === "function") answered(result);
     waiting.delete(id);
   };
   const ask = (method, params = {}) => new Promise((resolve) => {

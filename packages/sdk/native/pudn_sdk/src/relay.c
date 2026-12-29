@@ -245,45 +245,53 @@ static int call_seeder(pudn_relay *r, const uint8_t id[32], const uint8_t secret
   return 0;
 }
 
-static void serve_get(pudn_relay *r, int fd, const uint8_t id[32]) {
-  relay_ticket t = { NULL, { 0 }, -1 };
+/* Call a seeder of id and wait for it. Returns its connection, or -1 when none came */
+static int summon(pudn_relay *r, const uint8_t id[32]) {
   char hex[33];
-  if (sdk_random_hex(hex, 32u) != PUDN_SDK_OK) {
-    return;
+  relay_ticket *t = (relay_ticket *)calloc(1u, sizeof(*t));
+  if (t == NULL || sdk_random_hex(hex, 32u) != PUDN_SDK_OK) {
+    free(t);
+    return -1;
   }
+  t->answer = -1;
   for (size_t i = 0u; i < 16u; ++i) {
     unsigned byte = 0u;
     (void)sscanf(hex + 2u * i, "%2x", &byte);
-    t.secret[i] = (uint8_t)byte;
+    t->secret[i] = (uint8_t)byte;
   }
   pthread_mutex_lock(&r->lock);
-  int called = call_seeder(r, id, t.secret);
-  if (called) {
+  if (call_seeder(r, id, t->secret)) {
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec += RELAY_ANSWER_MS / 1000;
-    t.next = r->tickets;
-    r->tickets = &t;
-    while (t.answer < 0 && !r->stopping && pthread_cond_timedwait(&r->changed, &r->lock, &until) == 0) {
+    t->next = r->tickets;
+    r->tickets = t;
+    while (t->answer < 0 && !r->stopping && pthread_cond_timedwait(&r->changed, &r->lock, &until) == 0) {
     }
-    for (relay_ticket **p = &r->tickets; *p != NULL; p = &(*p)->next) {
-      if (*p == &t) {
-        *p = t.next;
-        break;
-      }
+    relay_ticket **p = &r->tickets;
+    while (*p != t) {
+      p = &(*p)->next;
     }
+    *p = t->next;
   }
   pthread_mutex_unlock(&r->lock);
-  if (t.answer < 0) {
+  int answer = t->answer;
+  free(t);
+  return answer;
+}
+
+static void serve_get(pudn_relay *r, int fd, const uint8_t id[32]) {
+  int answer = summon(r, id);
+  if (answer < 0) {
     (void)pudn_net_send_all(fd, "N", 1u);
     return;
   }
   set_wait(fd, RELAY_PAIR_IDLE_MS / 1000);
-  set_wait(t.answer, RELAY_PAIR_IDLE_MS / 1000);
-  if (pudn_net_send_all(t.answer, "O", 1u) == PUDN_PLAYER_OK && pudn_net_send_all(fd, "O", 1u) == PUDN_PLAYER_OK) {
-    splice(fd, t.answer);
+  set_wait(answer, RELAY_PAIR_IDLE_MS / 1000);
+  if (pudn_net_send_all(answer, "O", 1u) == PUDN_PLAYER_OK && pudn_net_send_all(fd, "O", 1u) == PUDN_PLAYER_OK) {
+    splice(fd, answer);
   }
-  close(t.answer);
+  close(answer);
 }
 
 /* Hands a duplicate of fd to the waiting downloader */

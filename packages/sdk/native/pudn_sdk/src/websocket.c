@@ -96,8 +96,8 @@ static void accept_value(const char key[WS_KEY_BYTES], char out[29]) {
 /* Value of one header, or NULL; names ignore case */
 static const char *header_of(const char *head, const char *name, size_t *len) {
   size_t name_len = strlen(name);
-  for (const char *line = strstr(head, "\r\n"); line != NULL; line = strstr(line, "\r\n")) {
-    line += 2;
+  for (const char *end = strstr(head, "\r\n"); end != NULL; end = strstr(end + 2, "\r\n")) {
+    const char *line = end + 2;
     if (strncasecmp(line, name, name_len) == 0 && line[name_len] == ':') {
       const char *value = line + name_len + 1u;
       value += strspn(value, " \t");

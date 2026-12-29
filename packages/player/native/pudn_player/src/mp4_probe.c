@@ -28,7 +28,7 @@ static uint64_t parse_moov_duration_ms(const uint8_t *moov, size_t moov_len) {
     }
     if (memcmp(moov + pos + 4u, "mvhd", 4u) == 0 && sz >= 32u) {
       uint8_t version = moov[pos + 8u];
-      if (version == 0u && sz >= 28u) {
+      if (version == 0u) {
         uint32_t timescale = read_be32(moov + pos + 20u);
         uint32_t duration = read_be32(moov + pos + 24u);
         if (timescale > 0u) {

@@ -744,8 +744,14 @@ static int usage(FILE *out) {
 
 static int parse_args(int argc, char **argv, cli_args *a) {
   int literal = 0;
+  const cli_flag *waiting = NULL; /* A flag whose value comes next */
   for (int i = 2; i < argc; ++i) {
     const cli_flag *flag = NULL;
+    if (waiting != NULL) {
+      *(const char **)((char *)a + waiting->offset) = argv[i];
+      waiting = NULL;
+      continue;
+    }
     if (!literal && strcmp(argv[i], "--") == 0) {
       literal = 1;
       continue;
@@ -754,10 +760,7 @@ static int parse_args(int argc, char **argv, cli_args *a) {
       flag = strcmp(argv[i], FLAGS[j].name) == 0 ? &FLAGS[j] : flag;
     }
     if (flag != NULL && flag->takes_value) {
-      if (i + 1 >= argc) {
-        return 0;
-      }
-      *(const char **)((char *)a + flag->offset) = argv[++i];
+      waiting = flag;
     } else if (flag != NULL) {
       *(int *)((char *)a + flag->offset) = 1;
     } else if ((!literal && argv[i][0] == '-') || a->operand_count == 4) {
@@ -766,7 +769,7 @@ static int parse_args(int argc, char **argv, cli_args *a) {
       a->operands[a->operand_count++] = argv[i];
     }
   }
-  return 1;
+  return waiting == NULL;
 }
 
 int main(int argc, char **argv) {
