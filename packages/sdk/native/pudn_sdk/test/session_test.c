@@ -411,6 +411,18 @@ static uint16_t free_port(void) {
   return port;
 }
 
+/* A number free for TCP may be taken for UDP, so a taken one is only a reason to try the next */
+static uint16_t open_node(const directory_host *host, sdk_directory **out) {
+  uint16_t port = 0u;
+  int32_t rc = PUDN_SDK_ERR_NET;
+  for (int tries = 0; tries < 20 && rc == PUDN_SDK_ERR_NET; ++tries) {
+    port = free_port();
+    rc = sdk_directory_open(port, 1, host, out);
+  }
+  CHECK(rc == PUDN_SDK_OK);
+  return port;
+}
+
 static void wait_nodes(sdk_directory *d, uint32_t least) {
   uint64_t deadline = sdk_now_ms() + WAIT_MS;
   while (sdk_directory_nodes(d) < least && sdk_now_ms() < deadline) {
@@ -427,9 +439,8 @@ static void test_directory_crowd(void) {
   memset(members, 0, sizeof(members));
   for (uint32_t i = 0u; i < CROWD; ++i) {
     const directory_host host = { &members[i], member_next, member_found };
-    uint16_t port = free_port();
     memset(members[i].key, 0xA7, 32u);
-    CHECK(sdk_directory_open(port, 1, &host, &nodes[i]) == PUDN_SDK_OK);
+    uint16_t port = open_node(&host, &nodes[i]);
     sdk_directory_contacts(nodes[i], last, 1);
     snprintf(last, sizeof(last), "127.0.0.1:%u", (unsigned)port);
   }
@@ -496,12 +507,11 @@ static void test_directory_hostile(void) {
   member me;
   sdk_directory *d = NULL;
   uint8_t find[800], announce[88], in[2048];
-  uint16_t port = free_port();
   stranger x;
   memset(&me, 0, sizeof(me));
   memset(&x, 0, sizeof(x));
   const directory_host host = { &me, member_next, member_found };
-  CHECK(sdk_directory_open(port, 1, &host, &d) == PUDN_SDK_OK);
+  uint16_t port = open_node(&host, &d);
   sdk_directory *second = NULL;
   CHECK(sdk_directory_open(port, 1, &host, &second) == PUDN_SDK_ERR_NET && second == NULL);
   x.fd = socket(AF_INET, SOCK_DGRAM, 0);
