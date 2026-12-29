@@ -28,13 +28,29 @@ const TYPES = {
   html: "text/html; charset=utf-8",
   ico: "image/x-icon",
   js: "text/javascript; charset=utf-8",
+  json: "application/json",
   mp4: "video/mp4",
   png: "image/png",
+  pudn: "application/json",
   svg: "image/svg+xml",
   txt: "text/plain; charset=utf-8",
   wasm: "application/wasm",
+  webmanifest: "application/manifest+json",
   webp: "image/webp",
   woff2: "font/woff2",
+  xml: "application/xml",
+  yml: "text/yaml; charset=utf-8",
+};
+
+/* Files whose type says more than their ending does. */
+const NAMED = { "/blog/feed.xml": "application/atom+xml; charset=utf-8", "/links.json": "application/speculationrules+json" };
+const typeOf = (path) => NAMED[path] ?? TYPES[path.split(".").pop()];
+
+/* Every file of the site is published as an object. What carries the objects, and this program, are not opened from one. */
+const CARRIERS = /^\/(blocks|pages)\/|^\/pages\.js$/;
+const isFile = (path) => {
+  const ending = path.match(/\.(\w+)$/)?.[1];
+  return ending !== undefined && ending !== "html" && Object.hasOwn(TYPES, ending) && !CARRIERS.test(path);
 };
 
 const digestOf = async (bytes) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((octet) => octet.toString(16).padStart(2, "0")).join("");
@@ -393,7 +409,7 @@ async function file(event, url) {
     waiting.catch(() => {});
     asked.set(at, waiting);
   };
-  const type = TYPES[url.pathname.split(".").pop()];
+  const type = typeOf(url.pathname);
   if (!range && totalSize <= SMALL) {
     const bytes = await bytesOf(new Response(new Blob(await Promise.all(blocks.map(blockOf)))));
     const own = new Headers([...headers].filter(([name]) => !DESCRIBING.test(name)));
@@ -484,6 +500,17 @@ async function takenIn(event, { id, url }) {
   const told = await opened.get(id);
   return told && { ...told, after: true };
 }
+
+/* The files that page came with, taken in the same way. The browser still holds them, so what is
+ * checked is what it was given. A film arrives by its parts when it plays. */
+const FIRST_FILES = 64;
+async function filesTakenIn(event, { id }, names) {
+  const apart = { waitUntil: (work) => event.waitUntil(work), clientId: id };
+  const urls = names.slice(0, FIRST_FILES).map((name) => new URL(String(name), self.location.origin))
+    .filter(({ origin, pathname }) => origin === self.location.origin && isFile(pathname) && !pathname.endsWith(".mp4"));
+  await Promise.all(urls.map((url) => file(apart, url).then((answer) => answer.arrayBuffer()).catch(() => {})));
+}
+
 self.addEventListener("message", (event) => {
   if (event.origin !== self.location.origin) return;
   const { data, source, ports: [port] } = event;
@@ -496,6 +523,7 @@ self.addEventListener("message", (event) => {
     event.waitUntil(Promise.all(data.soon.slice(0, 16).map((path) => foreseen(String(path), source.id).catch(() => {}))));
     return;
   }
+  if (Array.isArray(data?.files)) event.waitUntil(filesTakenIn(event, source, data.files).catch(() => {}));
   const answer = Promise.resolve(opened.get(source.id) ?? takenIn(event, source)).catch(() => null);
   event.waitUntil(answer.then((told) => {
     port?.postMessage(told || null);
@@ -506,9 +534,13 @@ self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
-  const extension = url.pathname.match(/\.(\w+)$/)?.[1];
-  const opening = request.mode === "navigate"
-    ? extension === undefined && (url.pathname === "/explore" ? explore : () => page(event, url.pathname))
-    : /^\/(assets|public)\//.test(url.pathname) && extension in TYPES && file;
-  if (opening) event.respondWith(opening(event, url).catch(() => fetch(request)));
+  const isPage = request.mode === "navigate" && !/\.\w+$/.test(url.pathname);
+  const opening = isPage ? (url.pathname === "/explore" ? explore : () => page(event, url.pathname)) : isFile(url.pathname) && file;
+  if (!opening) return;
+  event.respondWith(opening(event, url).catch(() => {
+    /* The reader is served all the same, and developer tools are told that this one is no object. */
+    const id = event.resultingClientId || event.clientId;
+    if (id) noted(journalOf(id), { path: url.pathname, plain: true });
+    return fetch(request);
+  }));
 });

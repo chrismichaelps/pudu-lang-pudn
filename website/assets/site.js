@@ -27,7 +27,10 @@ if (object && "serviceWorker" in navigator) {
     object.classList.add("is-told");
     one(".pieces", object).replaceChildren(...data.kept.map((kept) => Object.assign(document.createElement("i"), { className: kept ? "is-kept" : "" })));
   };
-  navigator.serviceWorker.ready.then(({ active }) => active.postMessage("pieces", [port2]));
+  /* Files that came before the worker did are taken in too, once the page has them all. */
+  const early = () => performance.getEntriesByType("resource").filter(({ workerStart }) => workerStart === 0).map(({ name }) => name);
+  const settled = new Promise((resolve) => (document.readyState === "complete" ? resolve() : addEventListener("load", resolve, { once: true })));
+  Promise.all([navigator.serviceWorker.ready, settled]).then(([{ active }]) => active.postMessage({ files: early() }, [port2]));
 }
 
 /* The pages behind the links in view or one screen below are kept ahead of a click, those of the text and its contents
