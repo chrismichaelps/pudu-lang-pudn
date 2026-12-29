@@ -6,7 +6,11 @@ The developer tools are a browser extension that shows whether a page uses PUDN,
 
 The extension runs in a Chromium-based browser, version 111 or later. Open the extensions page of the browser, turn on developer mode, and load the folder `packages/devtools/extension` as an unpacked extension. Pages that were open before the extension was loaded must be loaded again, because the extension has to be in place before a page's programs start.
 
-When a page uses PUDN, the toolbar icon takes its coloured form, and its popup says why the page was recognised. The panel is in the developer tools of the browser, under the tab named PUDN.
+After an update of the source, press the reload arrow on the extension's card on the extensions page, and load the open pages again.
+
+When a page uses PUDN, the toolbar icon takes its coloured form, and its popup says why the page was recognised. The popup has the button Watch live, which is the quickest way in: it opens the views in a window of its own, starting with the Live view, and the window follows the browser tab. Pressing the button again brings the same window forward. The developer tools do not have to be open, and the extension asks for no further permission. If the tab is closed, the window says that the page is not followed.
+
+The second way is the panel in the developer tools of the browser, under the tab named PUDN.
 
 ## The panel
 
@@ -15,6 +19,10 @@ The Live view opens first. It draws the blocks as they move from the sources int
 The other views are Overview, which summarises the selected object; Peers, which lists the sources with their states and the requests each has open; Blocks, which draws one cell for each block, or several blocks in one cell for a large object; Files, which lists the files with their progress; and Profiler, which shows when each block was asked for and answered by each source. The wheel looks closer, dragging moves the picture, Pause stops it, Clear starts from the current moment, and Show all fits the whole time into the picture.
 
 When the system asks for reduced motion, the pictures are renewed four times a second and nothing moves between them. The list of objects can be sorted. When there are more than eight objects, it can be searched by name or by root. Only the rows in view exist in the page, so a long list stays responsive.
+
+## Watch live
+
+The button asks `page/lookout.js`, the part of the extension that runs beside the page, which passes the question to the inspector with a page event, so that the page can see that it is read. The panel reads the page in one of two ways, given by the factory in `panel/bridge/way.js`: `tools`, used inside the developer tools, and `tab`, used by a window of its own, which asks the browser tab for each batch of reports.
 
 ## Saving and opening
 

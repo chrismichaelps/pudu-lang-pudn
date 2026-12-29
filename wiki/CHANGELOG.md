@@ -40,3 +40,4 @@
 - 2026-12-29 · [[src/PudnPlayer]] · the player builds with either common C compiler on Linux, and the workflow checks both; the build with the second compiler was broken until it was fixed today · risk LOW
 - 2026-12-29 · [[src/PudnSdk]] · developer tools gain a Live view of blocks moving between sources and takers, a sortable and searchable object list, a managed policy key `recordings` (full, redacted or off), and a content security policy that forbids the panel any connection · risk LOW
 - 2026-12-29 · [[src/PudnSdk]] · a download that is passed on while it still arrives no longer stalls for up to three seconds; a peer that is still downloading is asked for news after 0.1 s and then at doubling intervals up to 3 s · risk MED
+- 2026-12-29 · [[src/PudnSdk]] · developer tools 0.2.0: the toolbar popup opens a window of its own with the views, starting with Live, that follows the browser tab, with no further permission · risk LOW

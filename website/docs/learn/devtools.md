@@ -8,9 +8,11 @@ level: "intermediate"
 
 The developer tools are a browser extension for people who build with PUDN. It shows whether a page uses PUDN and what the page holds: its objects, the sources that supply them, the blocks that have been checked, and the time each step took. The extension reads the page through the JavaScript package and through the service worker of a site that publishes its pages as objects. It changes nothing in the page.
 
-The tools are not listed in any store, so the source must be obtained from the repository at https://github.com/chrismichaelps/pudu-lang-pudn. In a Chromium-based browser, version 111 or later, open the browser's extensions page, turn on developer mode, and load the folder `packages/devtools/extension` as an unpacked extension. A page that was open before the extension was loaded must be loaded again, because the extension has to be in place before the page's programs start.
+The tools are not listed in any store, so the source must be obtained from the repository at https://github.com/chrismichaelps/pudu-lang-pudn. In a Chromium-based browser, version 111 or later, open the browser's extensions page, turn on developer mode, and load the folder `packages/devtools/extension` as an unpacked extension. A page that was open before the extension was loaded must be loaded again, because the extension has to be in place before the page's programs start. After an update of the source, press the reload arrow on the extension's card on the extensions page, and load the open pages again.
 
-Open the developer tools of a page and choose the tab named PUDN. The toolbar icon takes its coloured form when the page uses PUDN, and its popup says why. This website can be examined in the same way, because its pages and files are objects, as [Pages as objects](page-objects.md) describes.
+The quickest way to see a page is the button Watch live. The toolbar icon takes its coloured form when the page uses PUDN, and its popup says why. The popup has the button Watch live, which opens the views in a window of their own, starting with the Live view. The window follows the browser tab, and pressing the button again brings the same window forward. The developer tools do not have to be open, and the extension asks for no further permission. If the tab is closed, the window says that the page is not followed.
+
+The second way is the tab named PUDN in the developer tools of the browser. Open the developer tools of a page and choose that tab. This website can be examined in either way, because its pages and files are objects, as [Pages as objects](page-objects.md) describes.
 
 ## The views
 
