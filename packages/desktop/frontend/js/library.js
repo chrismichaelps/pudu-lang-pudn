@@ -12,10 +12,12 @@ import { find, pictureOf } from './posters.js';
 const STOPPED = new Set(['paused', 'error']);
 const rows = new Map();
 let play = () => {};
+let watch = () => {};
 
 export const itemOf = (id) => rows.get(id)?.item ?? null;
 export const filesOf = (id) => rows.get(id)?.files ?? [];
 export function onPlay(handler) { play = handler; }
+export function onWatch(handler) { watch = handler; }
 
 async function attempt(work, done = '') {
   try {
@@ -45,6 +47,7 @@ function entriesFor(item) {
   return [
     item.link && { label: 'Copy link', icon: 'link', run: () => copyLink(item) },
     item.link && { label: 'Save .pudn file…', icon: 'file', run: () => attempt(() => call('saveDescriptor', target)) },
+    { label: 'Watch blocks', icon: 'pulse', run: () => watch(item) },
     { label: 'Show in folder', icon: 'folder', run: () => attempt(() => call('reveal', target)) },
     null,
     item.state === 'error'

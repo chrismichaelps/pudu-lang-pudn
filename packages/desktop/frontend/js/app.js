@@ -4,10 +4,11 @@
 /* Starts the page and connects its parts. */
 
 import { call, frame, listen, reasonOf } from './bridge.js';
-import { bytes, networkText } from './format.js';
-import { glow, itemOf, onPlay, refresh, turnAll } from './library.js';
+import { bytes, networkText, rootOf } from './format.js';
+import { glow, itemOf, onPlay, onWatch, refresh, turnAll } from './library.js';
 import { byId, closeMenu, isMenuOpen, make, say, setIcon } from './pieces.js';
 import * as player from './player.js';
+import * as tools from './tools.js';
 
 const POLL_MILLIS = 600;
 const VOLUME_STEP = 0.05;
@@ -41,8 +42,8 @@ async function poll() {
 
 /* Going back and forward between the library and the last thing played */
 function paintHistory() {
-  byId('go-back').disabled = !player.isOpen();
-  byId('go-forward').disabled = player.isOpen() || !forward || !itemOf(forward.item.id);
+  byId('go-back').disabled = !tools.isOpen() && !player.isOpen();
+  byId('go-forward').disabled = tools.isOpen() || player.isOpen() || !forward || !itemOf(forward.item.id);
 }
 
 onPlay((item, file) => {
@@ -50,6 +51,22 @@ onPlay((item, file) => {
   glow(item);
   paintHistory();
 });
+
+/* The tools lie over whatever was open, so leaving them shows it again */
+function openTools(item = player.playing()) {
+  if (isAsking()) return;
+  closeMenu();
+  tools.open(item ? rootOf(item) : '');
+  paintHistory();
+}
+
+function goBack() {
+  if (tools.isOpen()) tools.leave();
+  else player.leave();
+}
+
+onWatch(openTools);
+tools.onLeave(paintHistory);
 
 player.onLeave((last) => {
   forward = last;
@@ -157,6 +174,7 @@ listen('pudu:drop', ({ phase, paths }) => {
   byId('landing').hidden = !over;
   document.body.classList.toggle('dragging', over);
   if (phase === 'drop' && paths.length > 0) {
+    tools.leave();
     player.leave();
     addMany(paths);
   }
@@ -168,7 +186,7 @@ const MENU = {
   'share-folder': () => choose('folder'),
   settings: () => openSettings(),
   fullscreen: () => player.setFullscreen(!document.body.classList.contains('no-lights')),
-  back: () => player.leave(),
+  back: () => goBack(),
   forward: () => goForward(),
   float: () => toggleFloat(),
   toggle: () => player.toggle(),
@@ -181,6 +199,7 @@ const MENU = {
   subtitles: () => player.captionsMenu(),
   'resume-all': () => turnAll(true),
   'pause-all': () => turnAll(false),
+  tools: () => (tools.isOpen() ? tools.leave() : openTools()),
   shortcuts: () => openKeys(),
 };
 listen('menu', (name) => MENU[name]?.());
@@ -213,7 +232,12 @@ addEventListener('keydown', (event) => {
     event.preventDefault();
     return;
   }
-  if (event.metaKey || event.ctrlKey || event.altKey || isTyping() || isAsking() || !player.isOpen()) return;
+  if (event.key === 'Escape' && tools.isOpen() && !isAsking()) {
+    tools.leave();
+    event.preventDefault();
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey || isTyping() || isAsking() || tools.isOpen() || !player.isOpen()) return;
   /* Space and Enter belong to a button that has the focus */
   if (event.key === ' ' && document.activeElement?.matches('button')) document.activeElement.blur();
   const run = PLAYER_KEYS[event.key];
@@ -241,7 +265,7 @@ setIcon(byId('go-back'), 'back');
 setIcon(byId('go-forward'), 'forward');
 setIcon(byId('open-settings'), 'settings');
 setIcon(byId('open-add'), 'plus');
-byId('go-back').addEventListener('click', player.leave);
+byId('go-back').addEventListener('click', goBack);
 byId('go-forward').addEventListener('click', goForward);
 byId('open-add').addEventListener('click', () => openAdd());
 byId('open-settings').addEventListener('click', openSettings);

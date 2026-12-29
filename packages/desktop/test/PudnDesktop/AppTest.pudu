@@ -78,6 +78,21 @@ fn inboxFacts(places: &Places.Places, folder: Str) -> Facts {
   ]
 }
 
+fn recordingFacts(places: &Places.Places, folder: Str) -> Facts {
+  let target = Path.join(folder, "saved.json")
+  let held = Places.holdRecording(places, "one")
+  let saved = Places.placeRecording(places, Some(target))
+  let again = Places.placeRecording(places, Some(Path.join(folder, "other.json")))
+  let _ = Places.holdRecording(places, "two")
+  let forgotten = Places.placeRecording(places, None)
+
+  [
+    ("a recording goes where a person says, once", held == Ok(()) && saved == Ok(()) && Places.recordingAt(target) == Ok("one") && again != Ok(())),
+    ("a recording nobody placed is not kept", forgotten == Ok(()) && !Io.exists(Path.join(places.home, "recording.json"))),
+    ("a recording that is not there gets a sentence", Places.recordingAt(target + ".gone") != Ok(""))
+  ]
+}
+
 fn safetyFacts() -> Facts {
   [
     ("media and documents open", Desk.isSafeToOpen("a/Film.MP4") && Desk.isSafeToOpen("notes.txt")),
@@ -95,6 +110,14 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
     case Ok(_) => true
     case Err(_) => false
   }
+  let told = match Desk.activity(&desk, 0, "") {
+    case Ok(text) => text.contains("\"engine\"") && text.contains("film.mp4")
+    case Err(_) => false
+  }
+  let refusedNumber = match Desk.activity(&desk, -1, "") {
+    case Ok(_) => false
+    case Err(_) => true
+  }
   let removed = match added {
     case Ok(item) => Desk.remove(&desk, item.id, true) == Ok(()) && Desk.library(&desk).items.isEmpty()
     case Err(_) => false
@@ -108,6 +131,7 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
     ("text that is nothing gets a sentence back", refused.ids.isEmpty() && refused.problems.length() == 1),
     ("a second copy sees the library is held", Desk.isHeldElsewhere(&second) && !Desk.isHeldElsewhere(&desk)),
     ("the window's plan is valid", planned),
+    ("the developer tools are told what the library does", told && refusedNumber),
     ("removing a shared file never deletes it", removed && Io.exists(film))
   ]
 }
@@ -116,7 +140,7 @@ fn facts() -> Facts {
   let Ok(folder) = Fs.temporaryDirectoryIn(Env.temporaryDirectory(), "pudn-desktop-") else { return [("a folder for the tests can be made", false)] }
   let places = Places.Places{home: Path.join(folder, "home"), downloads: Path.join(folder, "downloads")}
 
-  List.flatten(&[intakeFacts(folder), placesFacts(&places), inboxFacts(&places, folder), safetyFacts(), deskFacts(&places, Path.join(folder, "film.mp4"))])
+  List.flatten(&[intakeFacts(folder), placesFacts(&places), inboxFacts(&places, folder), recordingFacts(&places, folder), safetyFacts(), deskFacts(&places, Path.join(folder, "film.mp4"))])
 }
 
 fn main() -> Int {

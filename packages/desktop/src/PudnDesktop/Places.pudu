@@ -27,6 +27,10 @@ export const HOME_VARIABLE: Str = "PUDN_DESKTOP_HOME"
 @since("0.1.0")
 export const MAX_POSTER_TEXT: Int = 1000000
 
+/** Longest recording the developer tools open; the engine never gives one half as long. */
+const MAX_RECORDING_TEXT: Int = 64000000
+
+const RECORDING_FILE: Str = "recording.json"
 const STATE_FOLDER: Str = "state"
 const POSTER_FOLDER: Str = "posters"
 const INBOX_FOLDER: Str = "inbox"
@@ -134,6 +138,43 @@ fn posterFile(places: &Places, objectId: Str) -> Option[Str] {
   match List.last(&parts) {
     case Some(hex) if !hex.isEmpty() && hex.spanOf(HEX_DIGITS) == hex.length() => Some(Path.joinAll(&[places.home, POSTER_FOLDER, hex + ".jpg"]))
     case _ => None
+  }
+}
+
+/** Keeps a recording of the developer tools until a person says where it goes. */
+@since("0.1.0")
+export fn holdRecording(places: &Places, text: Str) -> Result[(), Str] {
+  let Ok(_) = Io.makeDirectory(places.home) else { return Err("PUDN cannot write in {places.home}.") }
+
+  match Fs.writeTextAtomically(Path.join(places.home, RECORDING_FILE), text) {
+    case Ok(_) => Ok(())
+    case Err(_) => Err("PUDN cannot write in {places.home}.")
+  }
+}
+
+/** Puts the kept recording at `path`, or forgets it when there is no path. */
+@since("0.1.0")
+export fn placeRecording(places: &Places, path: Option[Str]) -> Result[(), Str] {
+  let kept = Path.join(places.home, RECORDING_FILE)
+  let outcome = match path {
+    case Some(wanted) => Io.copy(kept, wanted)
+    case None => Ok(())
+  }
+  let _ = Io.removeIfPresent(kept)
+
+  match outcome {
+    case Ok(_) => Ok(())
+    case Err(_) => Err("PUDN could not save the recording.")
+  }
+}
+
+/** Text of a recording a person opened. */
+@since("0.1.0")
+export fn recordingAt(path: Str) -> Result[Str, Str] {
+  match Io.read(path) {
+    case Ok(text) if text.length() <= MAX_RECORDING_TEXT => Ok(text)
+    case Ok(_) => Err("That file is too large to be a PUDN recording.")
+    case Err(_) => Err("PUDN cannot read {path}.")
   }
 }
 

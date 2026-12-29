@@ -28,6 +28,7 @@ const SHAPES = {
   audio: '<path d="M9 17V6.500l10-2V15" class="l"/><circle cx="6.700" cy="17" r="2.400"/><circle cx="16.700" cy="15" r="2.400"/>',
   image: '<rect x="3.500" y="4.500" width="17" height="15" rx="3" class="l"/><circle cx="8.700" cy="9.500" r="1.600"/><path d="m4.500 17 4.800-4.300 3.200 2.800 3-2.600 4.500 4" class="l"/>',
   open: '<path d="M13 5h6v6M19 5l-8.500 8.500M10 6H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-3" class="l"/>',
+  pulse: '<path d="M3 12.500h4l2.700-7 4.300 13 2.700-6H21" class="l"/>',
   close: '<path d="m6 6 12 12M18 6 6 18" class="l"/>',
   check: '<path d="m5.500 12.500 4.500 4.500 9-10" class="l"/>',
 };

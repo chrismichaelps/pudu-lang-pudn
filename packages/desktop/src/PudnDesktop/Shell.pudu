@@ -12,6 +12,7 @@ import Std.Desktop.Protocol as Protocol
 import Std.Desktop.Webview as Webview
 import Std.Desktop.Window as Window
 import Std.Env as Env
+import Std.List as List
 import PudnDesktop.Commands as Commands
 import PudnDesktop.Desk as Desk
 import PudnDesktop.Intake as Intake
@@ -38,9 +39,9 @@ export const MIN_HEIGHT: Int = 360
 /** Window number the framework gives the first window. */
 const MAIN_WINDOW: Int = 1
 
-/** The page loads nothing from the network; media comes from this machine's own address. */
+/** The page loads nothing from the network, and only the app itself may frame it; media comes from this machine's own address. */
 @since("0.1.0")
-export const PAGE_POLICY: Str = "default-src 'self' pudu:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' pudu: data: blob: http://127.0.0.1:*; media-src http://127.0.0.1:* blob:; connect-src 'self' pudu: http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+export const PAGE_POLICY: Str = "default-src 'self' pudu:; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' pudu: data: blob: http://127.0.0.1:*; media-src http://127.0.0.1:* blob:; connect-src 'self' pudu: http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
 /** Opens the app and returns when it closes; the error is a sentence to show. */
 @since("0.1.0")
@@ -119,7 +120,8 @@ const MENUS: Array[Native.Entry] = [
       Native.Item("back", "cmd+[", "Back"),
       Native.Item("forward", "cmd+]", "Forward"),
       Native.Divider,
-      Native.Item("float", "cmd+shift+t", "Keep on Top")
+      Native.Item("float", "cmd+shift+t", "Keep on Top"),
+      Native.Item("tools", "cmd+alt+i", "Developer Tools")
     ]),
   Native.Submenu("Playback", [
       Native.Item("toggle", "", "Play or Pause"),
@@ -159,6 +161,10 @@ fn reaction(desk: &Desk.Desk, view: &App.Session, event: &Webview.Event) -> Arra
 }
 
 fn replied(desk: &Desk.Desk, view: &App.Session, ticket: Str, paths: &Array[Str]) -> Array[Array[Str]] {
+  if ticket == Commands.SAVE_RECORDING_TICKET { return complained(view, &Places.placeRecording(&desk.places, List.first(paths))) }
+
+  if ticket == Commands.OPEN_RECORDING_TICKET { return opened(view, paths) }
+
   if paths.isEmpty() { return [] }
 
   if ticket == Commands.SHARE_TICKET { return announced(view, &Desk.addAll(desk, paths)) }
@@ -167,9 +173,24 @@ fn replied(desk: &Desk.Desk, view: &App.Session, ticket: Str, paths: &Array[Str]
 
   if !ticket.startsWith(Commands.SAVE_TICKET) { return [] }
 
-  match Desk.writeDescriptor(desk, ticket.drop(Commands.SAVE_TICKET.length()), (*paths)[0]) {
+  complained(view, &Desk.writeDescriptor(desk, ticket.drop(Commands.SAVE_TICKET.length()), (*paths)[0]))
+}
+
+/** Tells the page only what went wrong. */
+fn complained(view: &App.Session, outcome: &Result[(), Str]) -> Array[Array[Str]] {
+  match *outcome {
     case Ok(_) => []
     case Err(problem) => announced(view, &Wire.Added{ids: [], problems: [problem]})
+  }
+}
+
+/** Gives the page the recording that was chosen; an empty text tells it to stop waiting. */
+fn opened(view: &App.Session, paths: &Array[Str]) -> Array[Array[Str]] {
+  let Some(path) = List.first(paths) else { return Ipc.emit(&view.views, Commands.RECORDING_EVENT, &"") }
+
+  match Places.recordingAt(path) {
+    case Ok(text) => Ipc.emit(&view.views, Commands.RECORDING_EVENT, &text)
+    case Err(problem) => Ipc.emit(&view.views, Commands.RECORDING_EVENT, &"").concat(announced(view, &Wire.Added{ids: [], problems: [problem]}))
   }
 }
 

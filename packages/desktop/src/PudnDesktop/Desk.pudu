@@ -103,6 +103,14 @@ export fn network(desk: &Desk) -> Result[Wire.Network, Str] {
   Ok(Wire.Network{directory: found.directory, nodes: found.nodes, routerOpen: found.routerOpen, address: found.address})
 }
 
+/** What the engine did after report `since`, block by block, for the developer tools. */
+@since("0.1.0")
+export fn activity(desk: &Desk, since: Int, epoch: Str) -> Result[Str, Str] {
+  let session = held(desk)?
+
+  told(Session.activity(&session, since, epoch))
+}
+
 /** Every item, oldest first. */
 @since("0.1.0")
 export fn library(desk: &Desk) -> Wire.Library {

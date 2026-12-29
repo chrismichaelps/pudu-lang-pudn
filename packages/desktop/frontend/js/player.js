@@ -37,6 +37,7 @@ let left = () => {};
 
 export const current = () => now;
 export const isOpen = () => !stage.hidden;
+export const playing = () => now?.item ?? null;
 export function onLeave(handler) { left = handler; }
 
 const placeKey = (item, file) => `at:${item.objectId}/${file.index}`;

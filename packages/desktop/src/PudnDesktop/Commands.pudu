@@ -26,6 +26,21 @@ export const FOLDER_EVENT: Str = "folder"
 @since("0.1.0")
 export const MENU_EVENT: Str = "menu"
 
+/** Event that gives the page the recording a person opened, or an empty text when none was. */
+@since("0.1.0")
+export const RECORDING_EVENT: Str = "recording"
+
+/** Ticket of the dialog that opens a recording of the developer tools. */
+@since("0.1.0")
+export const OPEN_RECORDING_TICKET: Str = "open-recording"
+
+/** Ticket of the dialog that says where to save a recording. */
+@since("0.1.0")
+export const SAVE_RECORDING_TICKET: Str = "save-recording"
+
+/** Name suggested for a recording. */
+const RECORDING_NAME: Str = "pudn-recording.json"
+
 /** Ticket of the dialogs that choose something to share. */
 @since("0.1.0")
 export const SHARE_TICKET: Str = "share"
@@ -49,7 +64,8 @@ const SYSTEM_GRANTS: Array[Str] = ["os:clipboard-write", "window:fullscreen", "w
 const DIALOGS: Array[(Str, Array[Str])] = [
   ("files", Native.openFiles(SHARE_TICKET, "Choose files to share", true, false)),
   ("folder", Native.openFiles(SHARE_TICKET, "Choose a folder to share", false, true)),
-  ("downloads", Native.openFiles(FOLDER_TICKET, "Choose where downloads go", false, true))
+  ("downloads", Native.openFiles(FOLDER_TICKET, "Choose where downloads go", false, true)),
+  ("recording", Native.openFiles(OPEN_RECORDING_TICKET, "Open a recording", false, false))
 ]
 
 fn answered[T](outcome: Result[T, Str]) -> Result[T, Ipc.Failure] {
@@ -100,6 +116,11 @@ fn commandsFor(desk: Desk.Desk) -> Array[Ipc.Command] {
         let name = answered(Desk.nameOf(&desk, target.id))?
         show(Native.saveFile(SAVE_TICKET + target.id, "Save a PUDN file", name + "." + Intake.DESCRIPTOR_EXTENSION))
       }),
+    Ipc.command("activity", fn(wanted: Wire.Since, call: &Ipc.Call) -> Result[Str, Ipc.Failure] { answered(Desk.activity(&desk, wanted.since, wanted.epoch)) }),
+    Ipc.command("saveRecording", fn(given: Wire.Text, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] {
+        answered(Places.holdRecording(&desk.places, given.text))?
+        show(Native.saveFile(SAVE_RECORDING_TICKET, "Save a recording", RECORDING_NAME))
+      }),
     Ipc.query("network", fn(call: &Ipc.Call) -> Result[Wire.Network, Ipc.Failure] { answered(Desk.network(&desk)) }),
     Ipc.query("preferences", fn(call: &Ipc.Call) -> Result[Wire.Preferences, Ipc.Failure] { Ok(Places.preferences(&desk.places)) }),
     Ipc.command("setPreferences", fn(wanted: Wire.Preferences, call: &Ipc.Call) -> Result[Wire.Preferences, Ipc.Failure] { answered(Desk.setPreferences(&desk, &wanted)) })
@@ -109,7 +130,7 @@ fn commandsFor(desk: Desk.Desk) -> Array[Ipc.Command] {
 /** Commands and events over `desk`. */
 @since("0.1.0")
 export fn registry(desk: &Desk.Desk) -> Result[Ipc.Registry, Str] {
-  let events = [Ipc.event[Wire.Added](ADDED_EVENT), Ipc.event[Str](FOLDER_EVENT), Ipc.event[Str](MENU_EVENT)]
+  let events = [Ipc.event[Wire.Added](ADDED_EVENT), Ipc.event[Str](FOLDER_EVENT), Ipc.event[Str](MENU_EVENT), Ipc.event[Str](RECORDING_EVENT)]
 
   match Ipc.registry(&commandsFor(*desk), &events) {
     case Ok(found) => Ok(found)

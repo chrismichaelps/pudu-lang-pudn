@@ -43,6 +43,8 @@ export function networkText({ directory, nodes, routerOpen, address }) {
 }
 
 export const peers = (count) => (count === 1 ? '1 peer' : `${count} peers`);
+/* The digest an object is known by, which ends its identifier */
+export const rootOf = (item) => item.objectId.slice(item.objectId.lastIndexOf(':') + 1);
 export const isDone = (item) => DONE_STATES.has(item.state);
 export const share = (item) => (item.totalBytes > 0 ? Math.min(1, item.doneBytes / item.totalBytes) : 0);
 export const baseName = (path) => path.slice(path.lastIndexOf('/') + 1);

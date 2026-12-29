@@ -70,6 +70,10 @@ export type Added = { ids: Array[Str], problems: Array[Str] } derives Encode, De
 @since("0.1.0")
 export type Text = { text: Str } derives Decode, Describe
 
+/** @PudnDesktop.Wire.Since — the last report the developer tools saw, and which session gave it */
+@since("0.1.0")
+export type Since = { since: Int, epoch: Str } derives Decode, Describe
+
 /** @PudnDesktop.Wire.Target — one item */
 @since("0.1.0")
 export type Target = { id: Str } derives Decode, Describe
