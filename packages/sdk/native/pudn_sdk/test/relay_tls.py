@@ -51,9 +51,12 @@ def make_certificate(folder, name):
         os.replace(path, path.removesuffix(".new") + ".pem")
 
 
+def trusting(folder):
+    return ssl.create_default_context(cafile=os.path.join(folder, "certificate.pem"))
+
+
 def wrapped(port, folder):
-    context = ssl.create_default_context(cafile=os.path.join(folder, "certificate.pem"))
-    return context.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=15), server_hostname="localhost")
+    return trusting(folder).wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=15), server_hostname="localhost")
 
 
 def answer(connection, count):
@@ -74,6 +77,28 @@ def joins(port, folder):
     with wrapped(port, folder) as connection:
         connection.sendall(JOIN)
         return answer(connection, 1) == b"N"
+
+
+def processor_seconds(pid):
+    with open(f"/proc/{pid}/stat", encoding="utf-8") as file:
+        fields = file.read().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def leave_unread(port, folder, sharer, size):
+    """A downloader inside TLS with a small window that reads nothing, and a sharer that sends and hangs up."""
+    plain = socket.socket()
+    plain.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    plain.settimeout(5)
+    plain.connect(("127.0.0.1", port))
+    asking = trusting(folder).wrap_socket(plain, server_hostname="localhost")
+    asking.sendall(b"PRL2G" + WANTED)
+    ticket = answer(sharer, 49)[33:]
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sending:
+        sending.sendall(b"PRL2A" + ticket + bytes(16))
+        answer(sending, 1)
+        sending.sendall(bytes(size))
+    return asking
 
 
 def main():
@@ -138,6 +163,19 @@ def main():
             asking.sendall(b"PRL2G" + WANTED)
             called = answer(sharer, 49)
         check("a renewed certificate is shown without a restart, and open connections stay", renewed and called[:33] == b"D" + WANTED)
+        sizes = [200000 * n for n in range(1, 25)]  # Past what the system itself holds for a client
+        stuck = [leave_unread(port, folder, sharer, size) for size in sizes]
+        time.sleep(0.5)
+        before = processor_seconds(relay.pid)
+        time.sleep(1)
+        used = processor_seconds(relay.pid) - before
+        check(f"clients that read nothing after the sharer left cost no processor time ({used:.2f} s of 1)", used < 0.3)
+        for asking in stuck:
+            asking.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        whole = [len(answer(asking, size + 2)) == size + 1 for asking, size in zip(stuck, sizes)]
+        check("and still get everything once they read", all(whole))
+        for asking in stuck:
+            asking.close()
         sharer.close()
         with open(f"{folder}/certificate.pem", "w", encoding="utf-8") as half:
             half.write("-----BEGIN CERTIFICATE-----\nhalf")

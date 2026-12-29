@@ -446,11 +446,18 @@ typedef struct {
   size_t at, end;
 } held;
 
+static int64_t clock_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
 /* Each direction has its own buffer, so one that is stuck never stops the other */
 static void carry(sdk_tls *t, int plain) {
   held *in = (held *)calloc(2u, sizeof(held));
   held *out = in != NULL ? in + 1 : NULL;
   int open = in != NULL;
+  int64_t moved_at = clock_ms();
   while (open) {
     int moved = 0;
     if (in->at == in->end) {
@@ -477,12 +484,17 @@ static void carry(sdk_tls *t, int plain) {
       out->at += n > 0 ? (size_t)n : 0u;
       moved |= n > 0;
     }
-    if (open && !moved) {
-      int waiting = out->at < out->end;
-      int full = in->at < in->end;
-      struct pollfd fds[2] = { { t->fd, (short)((full ? 0 : POLLIN) | (waiting ? POLLOUT : 0)), 0 },
-                               { plain, (short)((waiting ? 0 : POLLIN) | (full ? POLLOUT : 0)), 0 } };
-      open = poll(fds, 2u, SERVE_IDLE_MS) > 0;
+    if (moved) {
+      moved_at = clock_ms();
+      continue;
+    }
+    if (open) {
+      /* A side nothing is asked of is left out, or its hanging up would end every wait at once */
+      short outer = (short)((in->at < in->end ? 0 : POLLIN) | (out->at < out->end ? POLLOUT : 0));
+      short inner = (short)((out->at < out->end ? 0 : POLLIN) | (in->at < in->end ? POLLOUT : 0));
+      struct pollfd fds[2] = { { outer != 0 ? t->fd : -1, outer, 0 }, { inner != 0 ? plain : -1, inner, 0 } };
+      int64_t left = SERVE_IDLE_MS - (clock_ms() - moved_at);
+      open = left > 0 && poll(fds, 2u, (int)left) > 0 && (fds[0].revents & (POLLERR | POLLNVAL)) == 0;
     }
   }
   free(in);
