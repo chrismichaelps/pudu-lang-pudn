@@ -5,7 +5,8 @@ const loaded = Promise.all([
   fetch(catalogueUrl).then((answer) => answer.arrayBuffer()).then((held) => new Uint8Array(held)),
 ]);
 
-self.addEventListener("message", async ({ data: { turn, text, kind } }) => {
+self.addEventListener("message", async ({ origin, data: { turn, text, kind } }) => {
+  if (origin !== "" && origin !== self.location.origin) return;
   try {
     const [program, catalogue] = await loaded;
     self.postMessage({ turn, markup: render(program, catalogue, "suggest", new URLSearchParams({ q: text, kind }).toString()).markup });

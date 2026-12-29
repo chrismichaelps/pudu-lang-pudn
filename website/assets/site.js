@@ -30,6 +30,40 @@ if (object && "serviceWorker" in navigator) {
   navigator.serviceWorker.ready.then(({ active }) => active.postMessage("pieces", [port2]));
 }
 
+/* The pages behind the links in view or one screen below are kept ahead of a click, those of the text and its contents
+ * first, and so is one a pointer rests on. A reader who saves data is left alone. */
+if ("serviceWorker" in navigator && !navigator.connection?.saveData) {
+  const idle = window.requestIdleCallback ?? ((work) => setTimeout(work, 300));
+  const asked = new Set([location.pathname, "/explore"]);
+  const foresee = async (links) => {
+    const soon = [...new Set(links.filter(({ origin }) => origin === location.origin).map(({ pathname }) => pathname))].filter((path) => !asked.has(path) && !/\.\w+$/.test(path)).slice(0, 16);
+    if (soon.length === 0) return;
+    for (const path of soon) asked.add(path);
+    (await navigator.serviceWorker.ready).active.postMessage({ soon });
+  };
+  addEventListener("load", () => idle(() => {
+    const seen = all("a[href]").filter((link) => {
+      const { top, bottom, width } = link.getBoundingClientRect();
+      return width > 0 && bottom > 0 && top < innerHeight * 2;
+    });
+    const aside = seen.filter((link) => link.closest("body > header, body > footer"));
+    foresee([...seen.filter((link) => !aside.includes(link)), ...aside]);
+  }));
+  document.addEventListener("pointerover", ({ target }) => {
+    const link = target.closest?.("a[href]");
+    if (link) foresee([link]);
+  });
+}
+
+/* A kept page may be from the edition before. When the new one says otherwise, the reader decides. */
+if (object && "serviceWorker" in navigator) {
+  navigator.serviceWorker.addEventListener("message", ({ data }) => {
+    if (!data?.newer) return;
+    const again = Object.assign(document.createElement("a"), { href: location.pathname, textContent: "Open the new one" });
+    one("span", object).replaceChildren("This page has changed since it was kept on this device. ", again, ".");
+  });
+}
+
 /* The row under a film fills as the blocks its player asked for arrive. */
 const film = one(".film video");
 if (film && "serviceWorker" in navigator) {

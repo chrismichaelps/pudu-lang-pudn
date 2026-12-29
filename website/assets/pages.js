@@ -4,9 +4,19 @@
  * as it arrives and handed on in order, so a page is read while the rest of it is on its way. A
  * block that fails is taken from another copy. When an object cannot begin, the address is
  * requested in the ordinary way.
+ *
+ * A page that was kept opens from this device, and nothing waits for the network. The name of the
+ * edition is part of this file, which browsers compare with the published one behind every visit.
+ * With a new edition a new copy of this program starts, and the pages of the old one go.
  */
 const STORE = "pudn-pages-2";
+const EDITION = "pudn-edition-{{edition}}";
 const KEPT = 600;
+
+/* What is held in memory while this program runs: blocks already checked, and small files made of them. */
+const HELD_BLOCKS = 200;
+const HELD_FILES = 24;
+const SMALL = 262144;
 const PROGRAM = "{{program}}";
 const CATALOGUE = "{{catalogue}}";
 
@@ -35,6 +45,19 @@ async function checked(bytes, digest) {
   return bytes;
 }
 
+/* An address of this site. A path such as `//host/x` would name another one. */
+function here(path) {
+  const url = new URL(path, self.location.origin);
+  if (url.origin !== self.location.origin) throw new Error(`${path} is not an address of this site`);
+  return url.href;
+}
+
+/* Something to hold, the oldest going first. */
+function hold(held, most, key, value) {
+  held.set(key, value);
+  if (held.size > most) held.delete(held.keys().next().value);
+}
+
 /* A descriptor whose blocks add up to its root. */
 async function described(source) {
   const found = JSON.parse(source);
@@ -47,8 +70,18 @@ async function described(source) {
   return found;
 }
 
+const heldBlocks = new Map();
+
 /* A published block, and whether it was kept: a new one when it is missing or damaged. */
 async function shared(store, digest) {
+  const held = heldBlocks.get(digest);
+  if (held) return { bytes: held, kept: true };
+  const found = await stored(store, digest);
+  if (found.bytes.length <= 16384) hold(heldBlocks, HELD_BLOCKS, digest, found.bytes);
+  return found;
+}
+
+async function stored(store, digest) {
   const address = `/blocks/${digest}`;
   const kept = await store.match(address);
   if (kept) {
@@ -153,33 +186,79 @@ async function assembled(event, store, path, pack) {
       return held.bytes;
     } catch {
       /* The page itself is another copy of every block. */
-      whole ??= fetch(path, { cache: "reload" }).then(bytesOf);
+      whole ??= fetch(here(path), { cache: "reload" }).then(bytesOf);
       return checked((await whole).slice(at * blockSize, at * blockSize + length), digestHex);
     }
   };
   const { answer, end } = await streamed(blocks.length, blockAt, pack.headers, TYPES.html);
-  opened.set(event.resultingClientId, end.then((complete) => complete && { kept }));
-  if (opened.size > 20) opened.delete(opened.keys().next().value);
+  hold(opened, 20, event.resultingClientId, end.then((complete) => complete && { kept }));
   return { answer, end: end.then((complete) => complete && !whole) };
 }
 
+const packOf = (path) => `/pages${path.endsWith("/") ? `${path}index` : path}.pack`;
+
+/* A kept page, all at once: every block of it is on this device. */
+async function reopened(event, store, pack) {
+  const bytes = await bytesOf(pack);
+  const first = bytes.indexOf(10);
+  const second = bytes.indexOf(10, first + 1);
+  const read = (from, to) => new TextDecoder().decode(bytes.subarray(from, to));
+  const { blocks } = await described(read(0, first));
+  const carried = new Set(JSON.parse(read(first + 1, second)));
+  let at = second + 1;
+  const parts = await Promise.all(blocks.map(({ index, length, digestHex }) => {
+    if (!carried.has(index)) return shared(store, digestHex);
+    at += length;
+    return checked(bytes.subarray(at - length, at), digestHex).then((own) => ({ bytes: own, kept: true }));
+  }));
+  const kept = parts.map((part) => part.kept);
+  hold(opened, 20, event.resultingClientId, Promise.resolve({ kept }));
+  const headers = new Headers([...pack.headers].filter(([name]) => !DESCRIBING.test(name)));
+  headers.set("Content-Type", TYPES.html);
+  return new Response(new Blob(parts.map((part) => part.bytes)), { headers });
+}
+
+/* A page: the kept copy when there is one, unless the reader asks for the page anew. */
 async function page(event, path) {
-  const store = await caches.open(STORE);
-  const address = `/pages${path.endsWith("/") ? `${path}index` : path}.pack`;
+  const [store, edition] = await Promise.all([caches.open(STORE), caches.open(EDITION)]);
+  const address = packOf(path);
+  const kept = await edition.match(address);
+  const anew = /^(no-cache|reload)$/.test(event.request?.cache);
+  if (kept && !anew) {
+    try {
+      return await reopened(event, store, kept);
+    } catch {
+      /* The copy is damaged, and the fetched one replaces it. */
+    }
+  }
   let pack;
   try {
-    pack = await fetch(address);
-  } catch {
+    pack = await fetch(here(address));
+  } catch (problem) {
     /* Without a connection a page read before opens as it was. */
-    pack = await store.match(address);
-    if (!pack) throw new Error("not kept");
-    return (await assembled(event, store, path, pack)).answer;
+    const again = await edition.match(address);
+    if (!again) throw problem;
+    return (await assembled(event, store, path, again)).answer;
   }
   if (!pack.ok) throw new Error(`${address} is not published`);
   const copy = pack.clone();
   const { answer, end } = await assembled(event, store, path, pack);
-  event.waitUntil(end.then((sound) => sound && store.put(address, copy)).then(() => trim(store)));
+  event.waitUntil(end.then((sound) => sound && edition.put(address, copy)).then(() => trim(store)));
   return answer;
+}
+
+/* Keeps a page someone may open next, with the blocks it shares. It is checked when it opens. */
+async function foreseen(path) {
+  const [store, edition] = await Promise.all([caches.open(STORE), caches.open(EDITION)]);
+  const address = packOf(path);
+  if (await edition.match(address)) return;
+  const pack = await fetch(here(address), { priority: "low" });
+  if (!pack.ok) return;
+  const copy = pack.clone();
+  const [description, places] = (await pack.text()).split("\n", 2);
+  const carried = new Set(JSON.parse(places));
+  await Promise.all((await described(description)).blocks.filter(({ index }) => !carried.has(index)).map(({ digestHex }) => shared(store, digestHex)));
+  await edition.put(address, copy);
 }
 
 /* The descriptor of a file. One whose address changes with its content is asked for once. */
@@ -187,13 +266,13 @@ async function descriptorOf(store, url) {
   const address = `/pages${url.pathname}.pudn${url.search}`;
   const lasting = url.pathname.startsWith("/assets/") || url.search !== "";
   const kept = await store.match(address);
-  if (kept && lasting) return kept;
+  if (kept && lasting) return { found: kept, known: true };
   try {
     const answer = await fetch(address);
     if (answer.ok) await store.put(address, answer.clone());
-    return answer;
+    return { found: answer, known: false };
   } catch (problem) {
-    if (kept) return kept;
+    if (kept) return { found: kept, known: true };
     throw problem;
   }
 }
@@ -219,17 +298,21 @@ function wanted(range, size) {
   return { first: Number(from), last: to ? Math.min(Number(to), size - 1) : size - 1 };
 }
 
+const heldFiles = new Map();
+
 /* A style, a script, a font, a picture, or a film, from its blocks. A player that skips ahead asks
  * for the bytes from there, and only the blocks that hold them are fetched. */
 async function file(event, url) {
+  const range = event.request?.headers.get("range");
+  const held = range ? undefined : heldFiles.get(url.href);
+  if (held) return new Response(held.bytes, { headers: held.headers });
   const store = await caches.open(STORE);
-  const found = await descriptorOf(store, url);
+  const { found, known } = await descriptorOf(store, url);
   if (!found.ok) throw new Error(`${url.pathname} is not published as an object`);
   const { headers } = found;
   const object = await described(await found.text());
-  await adopt(store, url, object);
+  if (!known) await adopt(store, url, object);
   const { blocks, blockSize, totalSize } = object;
-  const range = event.request?.headers.get("range");
   const { first, last } = wanted(range, totalSize);
   if (first > last) return new Response(null, { status: 416, headers: { "Content-Range": `bytes */${totalSize}` } });
   const from = Math.floor(first / blockSize);
@@ -254,6 +337,15 @@ async function file(event, url) {
     waiting.catch(() => {});
     asked.set(at, waiting);
   };
+  const type = TYPES[url.pathname.split(".").pop()];
+  if (!range && totalSize <= SMALL) {
+    const bytes = await bytesOf(new Response(new Blob(await Promise.all(blocks.map(blockOf)))));
+    const own = new Headers([...headers].filter(([name]) => !DESCRIBING.test(name)));
+    own.set("Content-Type", type);
+    if (url.pathname.startsWith("/assets/") || url.search !== "") hold(heldFiles, HELD_FILES, url.href, { bytes, headers: own });
+    event.waitUntil(trim(store));
+    return new Response(bytes, { headers: own });
+  }
   const blockAt = async (place) => {
     const at = from + place;
     for (let ahead = at; ahead < at + AHEAD; ahead += 1) ask(ahead);
@@ -262,7 +354,7 @@ async function file(event, url) {
     const start = at * blockSize;
     return bytes.subarray(Math.max(0, first - start), Math.min(bytes.length, last + 1 - start));
   };
-  const { answer, end } = await streamed(until - from, blockAt, headers, TYPES[url.pathname.split(".").pop()], {
+  const { answer, end } = await streamed(until - from, blockAt, headers, type, {
     "Accept-Ranges": "bytes",
     "Content-Length": String(last - first + 1),
     ...(range ? { "Content-Range": `bytes ${first}-${last}/${totalSize}` } : {}),
@@ -302,8 +394,30 @@ async function explore(event, url) {
   return new Response(before + markup + after, { status, headers });
 }
 
+/* Tells the pages that are open whether the new edition holds another text of theirs. */
+async function announced(old) {
+  const edition = await caches.open(EDITION);
+  await Promise.all((await self.clients.matchAll({ type: "window" })).map(async (client) => {
+    const { pathname } = new URL(client.url);
+    const before = await old.match(packOf(pathname));
+    if (!before) return;
+    await foreseen(pathname);
+    const now = await edition.match(packOf(pathname));
+    const [was, is] = await Promise.all([before, now].map(async (pack) => (await pack?.text())?.split("\n", 1)[0]));
+    if (is && was !== is) client.postMessage({ newer: true });
+  }));
+}
+
+async function begin() {
+  const names = (await caches.keys()).filter((name) => name !== STORE && name !== EDITION);
+  const old = names.find((name) => name.startsWith("pudn-edition-"));
+  await self.clients.claim();
+  if (old) await announced(await caches.open(old)).catch(() => {});
+  await Promise.all(names.map((name) => caches.delete(name)));
+}
+
 self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(caches.keys().then((names) => Promise.all(names.filter((name) => name !== STORE).map((name) => caches.delete(name)))).then(() => self.clients.claim())));
+self.addEventListener("activate", (event) => event.waitUntil(begin()));
 /* A page that came in the ordinary way, on a first visit or a forced reload, is taken in as an object
  * afterwards: its blocks are fetched, checked, and kept, so it opens from them from then on. */
 async function takenIn(event, { id, url }) {
@@ -315,7 +429,12 @@ async function takenIn(event, { id, url }) {
   return told && { ...told, after: true };
 }
 self.addEventListener("message", (event) => {
-  const { source, ports: [port] } = event;
+  if (event.origin !== self.location.origin) return;
+  const { data, source, ports: [port] } = event;
+  if (Array.isArray(data?.soon)) {
+    event.waitUntil(Promise.all(data.soon.slice(0, 16).map((path) => foreseen(String(path)).catch(() => {}))));
+    return;
+  }
   const telling = Promise.resolve(opened.get(source.id) ?? takenIn(event, source)).catch(() => null);
   event.waitUntil(telling.then((told) => {
     port?.postMessage(told || null);

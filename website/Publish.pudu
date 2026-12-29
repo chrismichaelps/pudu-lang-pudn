@@ -168,17 +168,17 @@ fn planned(built: &Build.Built, pages: &Array[Docgen.Page], posts: &Array[Post],
   let loaded = searching()?
   let bundle = Assets.Bundle{style: "/assets/site." + Assets.nameOf(style) + ".css", script: "/assets/site." + Assets.nameOf(script) + ".js", theme: theme, version: version, home: "/" + home[0].path, search: loaded.map(|held: Docgen.Resource| "/" + held.path)}
   let library = Documents.Library{site: Layout.Site{url: setting.address, year: setting.year, verification: setting.verification, assets: bundle}, shelves: Shelves.shelves(&built.books, units), posts: *posts, lessons: *lessons}
+  let objects = Objects.publish(&pages.map(|page: Docgen.Page| Documents.document(&page, &library)), &[Documents.MISSING])
   let files = [
     Docgen.Artifact{path: bundle.style.drop(1), content: style},
     Docgen.Artifact{path: bundle.script.drop(1), content: script},
     Docgen.Artifact{path: "_headers", content: Io.read(HEADERS)?.replace("\{\{theme\}\}", Assets.allowance(theme))},
-    Docgen.Artifact{path: "pages.js", content: Assets.script(readAll(&OPENER)?.join("\n").replace("\nexport ", "\n")).replace("\{\{program\}\}", "/" + loaded[1].path).replace("\{\{catalogue\}\}", "/" + loaded[2].path)},
+    Docgen.Artifact{path: "pages.js", content: Assets.script(readAll(&OPENER)?.join("\n").replace("\nexport ", "\n")).replace("\{\{edition\}\}", versionOf(&objects.resources)).replace("\{\{program\}\}", "/" + loaded[1].path).replace("\{\{catalogue\}\}", "/" + loaded[2].path)},
     Docgen.Artifact{path: "links.json", content: Io.read(PREFETCH)?},
     Docgen.Artifact{path: Constants.MANIFEST_PATH.drop(1), content: Seo.manifest()},
     Docgen.Artifact{path: "robots.txt", content: Seo.robots(setting.address)}
   ]
   let kept = built.plan.artifacts.filter(|artifact: Docgen.Artifact| artifact.path == REFERENCES)
-  let objects = Objects.publish(&pages.map(|page: Docgen.Page| Documents.document(&page, &library)), &[Documents.MISSING])
   let resources = built.plan.resources.concat(home).concat(loaded).concat(icons()?)
   let written = files.concat(addressed(setting.address, pages, posts)).concat(kept)
   let served = written.filter(|file: Docgen.Artifact| file.path != "_headers").map(|file: Docgen.Artifact| Docgen.Resource{path: file.path, content: Bytes.fromText(file.content)})
