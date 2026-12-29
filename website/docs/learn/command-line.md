@@ -41,6 +41,7 @@ The command also accepts `help`, `--help`, and `--version`. The `get` command, w
 | `--delete` | Also deletes a finished download in `remove` |
 | `-o FILE`, `--output FILE` | The descriptor file written by `create` |
 | `--down BYTES`, `--up BYTES` | Speed caps in `limit` |
+| `--web URL` | A web address that keeps the same files, written into the link, in `share` |
 | `--relay H:P` | A relay to be reachable through |
 | `--advertise H:P` | The address to put in links |
 | `--directory H:P,...` | Directory entry points |

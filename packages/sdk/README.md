@@ -3,7 +3,7 @@
 Share files and folders, download `pudn://` links, and play media while it downloads. The Pudu package `PudnSdk` runs the native engine inside your Pudu program, so you write only Pudu. There is no separate `pudn` process and no HTTP between your program and the engine.
 
 - [`src/`](src/PudnSdk.pudu): the Pudu package. `PudnSdk` opens sessions; `PudnSdk.Session` has every call; `PudnSdk.Relay` runs a meeting point; `PudnSdk.Client` attaches to a running `pudn` session (see below).
-- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 2, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
+- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 3, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
 - [`js/`](js/README.md): `@chrismichaelps/pudn`, a JavaScript package with no dependencies.
 
 ## Pudu
@@ -56,7 +56,7 @@ The full example is in [`examples/ShareAndPlay.pudu`](examples/ShareAndPlay.pudu
 - `PudnSdk.open(home)` opens a session that keeps its state and downloads under the absolute folder `home`. `PudnSdk.Session.open(options)` takes full options: folders, ports (0 picks a free one), reach, advertise address, relay, and directory entry points.
 - `PudnSdk.share(session, path, millis)` shares a file or folder and waits up to `millis` for it to finish. The result's `link` works while the session is open.
 - `PudnSdk.fetch(session, link, millis)` downloads a `pudn://` link and waits for it to finish.
-- `PudnSdk.Session` has every call: `open`, `close`, `share`, `addLink`, `addDescriptor`, `list`, `get`, `files`, `descriptor`, `read`, `pause`, `resume`, `select`, `addPeer`, `remove`, `setLimits`, `awaitReady`, `awaitDone`, `peerPort`, `gatewayPort`, and `network`.
+- `PudnSdk.Session` has every call: `open`, `close`, `share`, `addLink`, `addDescriptor`, `list`, `get`, `files`, `descriptor`, `read`, `pause`, `resume`, `select`, `addPeer`, `addSource`, `remove`, `setLimits`, `awaitReady`, `awaitDone`, `peerPort`, `gatewayPort`, and `network`.
 - `PudnSdk.Relay.open(port, reach, &directory)`, `port`, and `close`. `PudnSdk.Reach` (`Announced`, `Quiet`, `ThisMachine`) sets how far a session or relay reaches.
 - Errors are `SdkError = { reason: Problem.Reason, message }` in `PudnSdk.Problem`. Share and fetch options and their defaults are in `PudnSdk.Model`.
 
@@ -149,7 +149,7 @@ export PATH="$PWD/packages/sdk/native/pudn_sdk:$PATH"
 
 | Command | Purpose |
 | --- | --- |
-| `share <file-or-folder> [--name N] [--sign]` | Share it and print its link |
+| `share <file-or-folder> [--name N] [--sign] [--web URL]` | Share it and print its link; `--web` adds a web address that keeps the same files |
 | `get <link\|file.pudn> [--to DIR] [--files 0,2] [--detach]` | Download, then keep seeding |
 | `play <link\|file.pudn\|id> [--print]` | Watch while it downloads |
 | `list [--json]` | Show every object |
@@ -183,7 +183,7 @@ The `pudn` session serves HTTP on `127.0.0.1` at the gateway port. Routes are de
 
 - Under `/v1`, every request needs `Authorization: Bearer <token>`. The token is in the state folder. The gateway checks `Host` and `Origin`, and answers only local origins.
   - `GET /v1/status` (includes `network`), `GET` and `POST /v1/objects`, `GET /v1/events`, `POST /v1/limits`, `POST /v1/shutdown`
-  - `GET` and `DELETE /v1/objects/{id}`, `GET /v1/objects/{id}/files`, `GET /v1/objects/{id}/descriptor`, `POST /v1/objects/{id}/pause`, `POST /v1/objects/{id}/resume`, `POST /v1/objects/{id}/peers`, `POST /v1/objects/{id}/select`
+  - `GET` and `DELETE /v1/objects/{id}`, `GET /v1/objects/{id}/files`, `GET /v1/objects/{id}/descriptor`, `POST /v1/objects/{id}/pause`, `POST /v1/objects/{id}/resume`, `POST /v1/objects/{id}/peers`, `POST /v1/objects/{id}/sources` (body `{"web":"URL"}`), `POST /v1/objects/{id}/select`
 - `/stream/<token>/<id>/<file path>` needs no header and supports HTTP ranges. Media players can use it directly. Both HTTP servers open only video, audio, images except SVG, PDF, plain text, WebVTT, and JSON in place; every other published type is sent as a download, and every file except PDF carries a Content-Security-Policy sandbox header.
 
 ## Tests
@@ -209,3 +209,15 @@ On macOS, `run.sh` first tries the default compiler. If that compiler cannot sta
 - Browser and native sessions do not transfer to each other directly.
 - `pudn_node` holds one object per process.
 - Listeners are IPv4.
+
+## Web addresses
+
+A link may carry up to 4 `web` parameters. The Pudu call `Session.addSource(session, id, address)`, the `Client.addSource` call, the C function `pudn_session_add_source` (interface version 3), and the command `pudn share PATH --web URL` add one. The address must be http or https, at most 255 bytes, without a user name or fragment. The server must answer byte ranges, except when a whole file is requested. Every block and the descriptor are checked against the link. The engine refuses servers on this machine or a private network unless the session is local only.
+
+## JavaScript peers
+
+The entry point `@chrismichaelps/pudn/peer` offers `openLink` and `shareObject`, and it needs no session. The sources are in `js/src`, split into `format`, `content`, `session`, and `peer` folders. The function `autoBlockSize` is in `js/src/format/descriptor/blocks.js`.
+
+## Tests of the protocol
+
+The folder `packages/conformance` holds `vectors.json`, the script `vectors.py` that derives the vectors from the rules, the independent Python peer `peer.py`, `check_engine.c`, and `run.sh`. The engine, the JavaScript SDK, and the Python peer are held to the vectors and exchange objects. The continuous integration runs this suite.

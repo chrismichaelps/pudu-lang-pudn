@@ -15,7 +15,7 @@ Describes one file or a whole folder: block layout, Merkle root, file table, and
 ## Limits
 
 - Single files and folders: at most 512 files (`MAX_BUNDLE_FILES`) and 65536 blocks.
-- Block size is chosen from the total size, between 16 KiB and 4 MiB (`autoBlockSize` in `packages/sdk/js/src/format.js`).
+- Block size is chosen from the total size, between 16 KiB and 4 MiB (`autoBlockSize` in `packages/sdk/js/src/format/descriptor/blocks.js`).
 - Encoded size is capped at `MAX_MANIFEST_BYTES`.
 
 ## Interface

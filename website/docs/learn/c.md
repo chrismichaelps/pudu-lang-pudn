@@ -6,7 +6,7 @@ level: "intermediate"
 
 # C library
 
-The `libpudn_sdk` library is the native engine that both the Pudu package and the `pudn` command use. Its public interface is declared in [`pudn_sdk.h`](https://github.com/chrismichaelps/pudu-lang-pudn/blob/dev/packages/sdk/native/pudn_sdk/include/pudn_sdk.h), which declares ABI version 2. A program that calls the library through that header can use the same sessions, objects, and links as the other two front ends.
+The `libpudn_sdk` library is the native engine that both the Pudu package and the `pudn` command use. Its public interface is declared in [`pudn_sdk.h`](https://github.com/chrismichaelps/pudu-lang-pudn/blob/dev/packages/sdk/native/pudn_sdk/include/pudn_sdk.h), which declares ABI version 3. The flat call `pudn_session_add_source` adds a web address to an object. A program that calls the library through that header can use the same sessions, objects, and links as the other two front ends.
 
 The library is installed with the build script when a prefix is given. Installation places the library in a `lib` folder, the header in an `include` folder, and the command in a `bin` folder under the prefix. The program must be linked with `-lm -pthread`, and it finds the library at run time through the system loader. On macOS the installed name is `@rpath/libpudn_sdk.dylib`, so a compiled program also needs an rpath to the library folder, which the `-Wl,-rpath` option supplies. On Linux the loader path is set with `LD_LIBRARY_PATH`, or the library is installed to a folder that the loader already searches.
 

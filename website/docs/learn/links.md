@@ -1,6 +1,6 @@
 ---
 title: "Links"
-description: "What a pudn:// link holds: the root, meta, name, peer, and relay parts, and what a .pudn descriptor file is."
+description: "What a pudn:// link holds: the root, meta, name, peer, relay, and web parts, and what a .pudn descriptor file is."
 level: "basic"
 ---
 
@@ -16,7 +16,7 @@ The root is the Merkle root of the object, the single value against which every 
 
 The meta part is a digest of the exact bytes of the descriptor, the `.pudn` file that lists the files and blocks. It is optional for the parser, because a link can name an object without carrying its descriptor. The links that a session prints always carry it. When it is present, a client can check a descriptor file against the link before it trusts the list of files inside it.
 
-The name part is a display name. It is optional and does not change the content, because the content is verified against the root and not against the name. The peer part carries an address, written as `host:port`, where a peer may be found, and a link can list up to 8 such addresses. The relay part carries the address of a relay that may pass traffic, and a link can list up to 4.
+The name part is a display name. It is optional and does not change the content, because the content is verified against the root and not against the name. The peer part carries an address, written as `host:port`, where a peer may be found, and a link can list up to 8 such addresses. The relay part carries the address of a relay that may pass traffic, and a link can list up to 4. The web part carries an http or https address of a server that keeps the files. A link can list up to 4 web addresses, and the descriptor lies beside each one with `.pudn` added to its name.
 
 Peers and relays in a link are hints. A wrong or stale address leads nowhere, and a peer that sends bad data is dropped, because every block is checked against the root. Anyone who holds the link can download the object, so the link must be shared only with people who should have the file.
 

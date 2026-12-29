@@ -100,6 +100,8 @@ Publish and stream any local file or directory with verified HTTP `206 Partial C
 
 ## Verification
 
+The protocol vectors and the independent Python peer are in [`packages/conformance`](packages/conformance/README.md). CI runs `packages/conformance/run.sh`, which holds the engine, the JavaScript SDK, and the Python peer to the same vectors.
+
 ```bash
 (cd packages/core && pudu check $(find src test tools examples -name '*.pudu') && pudu fmt --check src test tools examples && pudu lint src test tools examples && pudu run tools/Dag.pudu check && pudu test tools/DagTest.pudu && pudu test test)
 (cd packages/player && pudu check $(find src test -name '*.pudu') && pudu fmt --check src test && pudu lint src test && pudu test test)
