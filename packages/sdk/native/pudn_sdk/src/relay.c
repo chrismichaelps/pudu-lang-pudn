@@ -182,22 +182,12 @@ int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32]) {
   return fd;
 }
 
-/* The next moment this many bytes fit in a rate; each booking moves it on */
-static uint64_t book(uint64_t *free_at, uint64_t rate, uint64_t now, size_t bytes) {
-  if (rate == 0u) {
-    return now;
-  }
-  uint64_t at = *free_at > now ? *free_at : now;
-  *free_at = at + (uint64_t)bytes * 1000000u / rate;
-  return at;
-}
-
 /* Count bytes and wait until both the relay and the one who asked for them may have more */
 static void pace(pudn_relay *r, size_t bytes) {
   uint64_t now = sdk_now_ms() * 1000u;
   pthread_mutex_lock(&r->lock);
-  uint64_t mine = book(&t_host->free_at, r->host_rate, now, bytes);
-  uint64_t all = book(&r->free_at, r->rate, now, bytes);
+  uint64_t mine = sdk_pace_book(&t_host->free_at, r->host_rate, now, bytes);
+  uint64_t all = sdk_pace_book(&r->free_at, r->rate, now, bytes);
   uint64_t until = mine > all ? mine : all;
   r->carried += bytes;
   while (!r->stopping && now < until) {

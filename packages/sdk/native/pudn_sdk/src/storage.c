@@ -17,11 +17,32 @@
 #include "engine.h"
 
 #define STORAGE_NAME_ATTEMPTS 1000
+#define PACE_ARREARS_US 250000u     /* Late wakes are made up for as far back as this, and no pause is */
 
 uint64_t sdk_now_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/*
+ * NAME
+ *      sdk_pace_book - the next moment this many bytes fit in a rate
+ *
+ * DESCRIPTION
+ *      Times are in microseconds, and each booking moves free_at on. A system
+ *      wakes a sleeper late, on a busy machine by a tenth of a second. The next
+ *      bookings make up for that, since otherwise each one would add its own
+ *      delay and the speed would stay far below the rate.
+ */
+uint64_t sdk_pace_book(uint64_t *free_at, uint64_t rate, uint64_t now, size_t bytes) {
+  if (rate == 0u) {
+    return now;
+  }
+  uint64_t earliest = now > PACE_ARREARS_US ? now - PACE_ARREARS_US : 0u;
+  uint64_t at = *free_at > earliest ? *free_at : earliest;
+  *free_at = at + (uint64_t)bytes * 1000000u / rate;
+  return at;
 }
 
 int32_t sdk_random(uint8_t *out, size_t len) {

@@ -46,11 +46,8 @@ void sdk_peer_pace(void *user, int32_t sending, size_t bytes) {
   uint64_t now = sdk_now_ms() * 1000u;
   uint64_t wait = 0u;
   pthread_mutex_lock(&s->pace_lock);
-  if (s->limit[way] > 0u) {
-    uint64_t at = s->pace_next[way] > now ? s->pace_next[way] : now;
-    s->pace_next[way] = at + (uint64_t)bytes * 1000000u / s->limit[way];
-    wait = at - now;
-  }
+  uint64_t at = sdk_pace_book(&s->pace_next[way], s->limit[way], now, bytes);
+  wait = at > now ? at - now : 0u;
   pthread_mutex_unlock(&s->pace_lock);
   if (wait > 0u && !atomic_load(&s->stopping)) {
     struct timespec ts = { (time_t)(wait / 1000000u), (long)(wait % 1000000u) * 1000L };

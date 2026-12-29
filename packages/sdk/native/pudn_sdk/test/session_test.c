@@ -1129,6 +1129,9 @@ static void *web_main(void *arg) {
   for (;;) {
     int fd = accept(w->fd, NULL, NULL);
     if (fd < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        continue; /* The listener has a wait of its own, which some systems apply here too */
+      }
       return NULL;
     }
     atomic_fetch_add(&w->asked, 1);
@@ -1274,6 +1277,23 @@ static pudn_relay *relay_at(uint16_t port, char address[64]) {
   CHECK(pudn_relay_open(port, PUDN_REACH_THIS_MACHINE, NULL, &relay) == PUDN_SDK_OK);
   snprintf(address, 64u, "127.0.0.1:%u", (unsigned)pudn_relay_port(relay));
   return relay;
+}
+
+/* A hundred pieces at a rate, on a machine that wakes each sleeper late, and after a long pause */
+static void test_pace(void) {
+  uint64_t began = 5000000u, now = began, free_at = 0u;
+  for (int i = 0; i < 100; ++i) {
+    uint64_t at = sdk_pace_book(&free_at, 1000000u, now, 65536u);
+    now = at > now ? at + 90000u : now;
+  }
+  CHECK(now - began > 6000000u && now - began < 7000000u);
+  now += 60000000u;
+  uint64_t sent = 0u;
+  while (sdk_pace_book(&free_at, 1000000u, now, 65536u) <= now) {
+    sent += 65536u;
+  }
+  CHECK(sent < 400000u);
+  CHECK(sdk_pace_book(&free_at, 0u, now, 65536u) == now);
 }
 
 /* Two seconds' worth of bytes at the limit take about two seconds, whoever sets it */
@@ -1711,6 +1731,7 @@ int main(int argc, char **argv) {
     { "what a relay may carry", test_relay_limits },
     { "one relay after another", test_relay_change },
     { "lists of relays", test_relay_list },
+    { "a limit kept by a late machine", test_pace },
     { "web servers, good and bad", test_web_source },
     { "a page at a relay, good and bad", test_page_relay },
     { "a long line gets a wider window", test_window },
