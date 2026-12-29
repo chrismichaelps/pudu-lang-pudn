@@ -171,6 +171,13 @@ jobs:
       - name: Run JavaScript client tests against the native tools
         run: cd packages/sdk/js && npm test
 
+      - name: Check what the developer tools make of real downloads
+        run: cd packages/devtools && node --test test/model.test.mjs
+
+      - name: Open the developer tools in a browser on Linux
+        if: runner.os == 'Linux'
+        run: cd packages/devtools && node --test test/browser.test.mjs
+
       - name: Hold the engine and the JavaScript SDK to the published vectors
         run: bash packages/conformance/run.sh
 

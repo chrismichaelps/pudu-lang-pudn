@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>PUDN</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <img src="/icons/on-32.png" alt="" width="18" height="18">
+  <h1 id="summary">PUDN</h1>
+  <button type="button" id="open">Open a recording</button>
+  <button type="button" id="save">Save</button>
+  <button type="button" id="live" hidden>Back to the page</button>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+</header>
+<p id="problem" role="alert" hidden></p>
+<section id="nothing">
+  <h2></h2>
+  <p></p>
+  <button type="button" id="reload">Load the page again</button>
+</section>
+<main id="content" hidden>
+  <section id="works" aria-label="Objects"></section>
+  <section id="detail">
+    <div role="tablist" id="tabs" aria-label="About the chosen object"></div>
+    <div role="tabpanel" id="view" tabindex="0"></div>
+  </section>
+</main>
+<script type="module" src="main.js"></script>
+</html>

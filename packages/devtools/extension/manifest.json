@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "PUDN Developer Tools",
+  "version": "0.1.0",
+  "description": "Shows whether a page uses PUDN, and its objects, sources, blocks and timings.",
+  "minimum_chrome_version": "111",
+  "icons": { "16": "icons/on-16.png", "32": "icons/on-32.png", "48": "icons/on-48.png", "128": "icons/on-128.png" },
+  "action": {
+    "default_title": "This page does not use PUDN",
+    "default_icon": { "16": "icons/off-16.png", "32": "icons/off-32.png" },
+    "default_popup": "popup/index.html"
+  },
+  "background": { "service_worker": "background/index.js", "type": "module" },
+  "devtools_page": "panel/devtools.html",
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["page/inspector.js", "page/site.js"], "run_at": "document_start", "world": "MAIN" },
+    { "matches": ["http://*/*", "https://*/*"], "js": ["page/lookout.js"], "run_at": "document_start" }
+  ]
+}

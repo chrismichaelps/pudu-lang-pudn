@@ -30,6 +30,7 @@ spec.pdf
 # Local agent workspace; never committed.
 .claude/
 packages/desktop/dist/
+packages/devtools/dist/
 
 # Kept on this computer only; never committed.
 packages/web/
