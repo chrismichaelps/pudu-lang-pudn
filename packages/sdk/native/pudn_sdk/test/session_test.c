@@ -997,17 +997,20 @@ typedef struct {
   const char *before;               /* Sent ahead of the real answer */
   int ranges, chunked, close, lie, cut;
   int honest;                       /* A download from it alone must finish */
+  int mute;                         /* Leaves one question without an answer */
+  int slow;                         /* Milliseconds between two pieces of 8 KiB */
 } web_manner;
 
 static const web_manner MANNERS[] = {
-  { "plain", "", 1, 0, 0, 0, 0, 1 },
-  { "closing", "", 1, 0, 1, 0, 0, 1 },
-  { "chunked", "", 1, 1, 0, 0, 0, 1 },
-  { "interim", "HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n", 1, 0, 0, 0, 0, 1 },
-  { "lying", "", 1, 0, 0, 1, 0, 0 },
-  { "cutting", "", 1, 0, 1, 0, 1, 0 },
-  { "endless", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n", 1, 0, 0, 0, 0, 0 },
-  { "whole", "", 0, 0, 0, 0, 0, 0 }
+  { "plain", "", 1, 0, 0, 0, 0, 1, 0, 0 },
+  { "closing", "", 1, 0, 1, 0, 0, 1, 0, 0 },
+  { "chunked", "", 1, 1, 0, 0, 0, 1, 0, 0 },
+  { "interim", "HTTP/1.1 103 Early Hints\r\nLink: </x>\r\n\r\n", 1, 0, 0, 0, 0, 1, 0, 0 },
+  { "lying", "", 1, 0, 0, 1, 0, 0, 0, 0 },
+  { "cutting", "", 1, 0, 1, 0, 1, 0, 0, 0 },
+  { "endless", "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 100 Continue\r\n\r\n", 1, 0, 0, 0, 0, 0, 0, 0 },
+  { "whole", "", 0, 0, 0, 0, 0, 0, 0, 0 },
+  { "mute", "", 1, 0, 0, 0, 0, 1, 1, 0 }
 };
 
 typedef struct {
@@ -1016,6 +1019,10 @@ typedef struct {
   pthread_t thread;
   _Atomic int asked;
 } web_server;
+
+/* The one that keeps a reader waiting is not in the round of all the others */
+static const web_manner SLOW = { "slow", "", 1, 0, 0, 0, 0, 1, 0, 40 };
+static _Atomic int g_mute_asked;
 
 static void web_send_file(int fd, const web_manner *m, const char *path, int ranged, unsigned long long from, unsigned long long to) {
   char head[4096], size[32];
@@ -1043,6 +1050,9 @@ static void web_send_file(int fd, const web_manner *m, const char *path, int ran
   while (rc == PUDN_PLAYER_OK && left > 0u && (n = fread(data, 1u, left < sizeof(data) ? (size_t)left : sizeof(data), fp)) > 0u) {
     if (m->lie && left > 4096u) {
       memset(data, 0, n);
+    }
+    if (m->slow > 0) {
+      usleep((useconds_t)m->slow * 1000u);
     }
     if (m->cut && to - from - left > 20000u) {
       break;
@@ -1085,6 +1095,13 @@ static void *web_serve(void *arg) {
       for (size_t i = 0u; i < sizeof(MANNERS) / sizeof(MANNERS[0]); ++i) {
         m = strcmp(MANNERS[i].name, name) == 0 ? &MANNERS[i] : m;
       }
+      m = strcmp(SLOW.name, name) == 0 ? &SLOW : m;
+    }
+    if (m != NULL && m->mute && ranged && atomic_fetch_add(&g_mute_asked, 1) == 1) {
+      while (recv(fd, head, 1u, 0) > 0) {
+      }
+      close(fd);
+      return NULL;
     }
     if (m != NULL) {
       web_send_file(fd, m, path, ranged, from, to + 1u);
@@ -1167,11 +1184,26 @@ static void test_web_source(void) {
       CHECK(info_of(b, id).state != PUDN_STATE_SEEDING);
       CHECK(pudn_session_add_peer(b, id, honest) == PUDN_SDK_OK);
     }
+    uint64_t asked = sdk_now_ms();
     (void)wait_state(b, id, PUDN_STATE_SEEDING);
+    CHECK(m == NULL || !m->mute || (atomic_load(&g_mute_asked) > 2 && sdk_now_ms() - asked < 12000u));
     expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
     expect_same(b, id, "folder/small.mp4", "small.mp4");
     pudn_session_close(b);
   }
+  /* Someone who skips to the end does not wait for all that lies before it */
+  uint8_t tail[1000];
+  snprintf(address, sizeof(address), "http://127.0.0.1:%u/%s/folder/", (unsigned)w.port, SLOW.name);
+  pudn_session *late = start("wl", 0u, NULL);
+  CHECK(pudn_session_add_link(late, link, NULL, id) == PUDN_SDK_OK && pudn_session_add_source(late, id, address) == PUDN_SDK_OK);
+  (void)wait_state(late, id, PUDN_STATE_DOWNLOADING);
+  CHECK(pudn_session_read(late, id, 0u, sizeof(tail), tail) == PUDN_SDK_OK);
+  uint64_t skipped = sdk_now_ms();
+  CHECK(pudn_session_read(late, id, BIG_BYTES - sizeof(tail), sizeof(tail), tail) == PUDN_SDK_OK);
+  skipped = sdk_now_ms() - skipped;
+  CHECK(skipped < 2500u && info_of(late, id).state == PUDN_STATE_DOWNLOADING);
+  fprintf(stderr, "skipped in %llu ms\n", (unsigned long long)skipped);
+  pudn_session_close(late);
   /* A stranger's link must not reach servers on this machine */
   sdk_web *web = NULL;
   pudn_buf text = { NULL, 0u, 0u, 0 };

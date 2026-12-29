@@ -21,6 +21,9 @@
 #define WINDOW_MOST_BYTES (32u * 1024u * 1024u)
 #define WEB_RUN_BYTES (4u * 1024u * 1024u) /* Neighbouring blocks asked for at once */
 #define WEB_CHUNK_BYTES 65536u
+#define WEB_SILENT_MS 4000u         /* A web server that sends nothing for so long is asked again on a new line */
+#define WEB_MOST_SILENCES 3u        /* Each one doubles the wait, for servers that are only slow */
+#define WEB_SKIP_BYTES (256u * 1024u) /* A reader further ahead than this is not made to wait for what lies between */
 #define WORKER_IDLE_MS 10000u       /* Leave a peer that has nothing for us */
 #define WORKER_MAP_MS 1000u
 #define WORKER_MIN_FRAME_BYTES 16384u
@@ -133,16 +136,16 @@ static int is_wanted(const sdk_object *o, const uint8_t *map, uint32_t b) {
   return !o->have[b] && map[b];
 }
 
-/* How long another peer may keep a block before this one asks for it too; a web server has no window */
+/* How long another peer may keep a block before this one asks for it too */
 static uint64_t patience(const pull_window *w) {
-  if (w == NULL || w->delay >= STALE_MOST_MS / STALE_TIMES) {
+  if (w->delay >= STALE_MOST_MS / STALE_TIMES) {
     return STALE_MOST_MS;
   }
   return w->delay * STALE_TIMES > STALE_LEAST_MS ? w->delay * STALE_TIMES : STALE_LEAST_MS;
 }
 
 static int is_ours(const pull_window *w, uint32_t block) {
-  for (uint32_t i = 0u; w != NULL && i < w->open; ++i) {
+  for (uint32_t i = 0u; i < w->open; ++i) {
     if (w->blocks[i] == block) {
       return 1;
     }
@@ -155,8 +158,9 @@ static int is_ours(const pull_window *w, uint32_t block) {
  *      pick_block - choose the next block to request from one peer
  *
  * DESCRIPTION
- *      Blocks just ahead of a reader come first, and the very one it waits for
- *      may be asked of a second peer when the first is slow. Otherwise a random
+ *      Blocks just ahead of a reader come first. The very one it waits for may
+ *      be asked of a second peer when the first is slow, and so may those right
+ *      behind it, all at once, if this peer is quick. Otherwise a random
  *      starting point keeps peers downloading together from all holding the
  *      same blocks. Once every block is asked for, the ones that are late are
  *      asked of a second peer, so a slow one cannot hold up the end.
@@ -170,9 +174,16 @@ static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const p
   int reading = o->cursor_at != 0u && now - o->cursor_at < SDK_INTEREST_MS;
   uint32_t start = reading ? o->cursor : (uint32_t)next_random(seed) % total;
   uint32_t ahead = reading ? sdk_object_read_ahead(o) : 0u;
-  if (reading && is_wanted(o, map, o->cursor) && o->in_flight[o->cursor] == 1u && now - o->cursor_since > DUPLICATE_AFTER_MS) {
+  if (reading && is_wanted(o, map, o->cursor) && o->in_flight[o->cursor] == 1u && now - o->cursor_since > DUPLICATE_AFTER_MS && !is_ours(w, o->cursor)) {
     *out = o->cursor;
     found = 1;
+  }
+  uint32_t near = late <= DUPLICATE_AFTER_MS ? ahead : 0u;
+  for (uint32_t b = start; !found && b < total && b - start < near; ++b) {
+    if (is_wanted(o, map, b) && o->in_flight[b] == 1u && now - o->asked_at[b] > DUPLICATE_AFTER_MS && !is_ours(w, b)) {
+      *out = b;
+      found = 1;
+    }
   }
   for (uint32_t i = 0u; !found && i < total; ++i) {
     uint32_t b = (start + i) % total;
@@ -482,15 +493,39 @@ static uint32_t claim_run(sdk_object *o, uint32_t first) {
   return end;
 }
 
-static int32_t read_web_block(const pull_job *job, sdk_web *web, uint32_t block) {
+/* A reader that jumped elsewhere is served before the rest of a run is */
+static int is_reader_elsewhere(sdk_object *o, uint32_t next, uint32_t end) {
+  const uint64_t *offsets = o->desc->offsets;
+  pthread_mutex_lock(&o->lock);
+  uint32_t at = o->cursor;
+  int elsewhere = o->cursor_at != 0u && sdk_now_ms() - o->cursor_at < SDK_INTEREST_MS && !o->have[at];
+  if (at >= next && at < end) {
+    elsewhere = elsewhere && offsets[at] - offsets[next] > WEB_SKIP_BYTES;
+  } else {
+    elsewhere = elsewhere && o->in_flight[at] == 0u;
+  }
+  pthread_mutex_unlock(&o->lock);
+  return elsewhere;
+}
+
+/* Reads and checks one block. `silent` tells that the server stopped sending, and not that it failed. */
+static int32_t read_web_block(const pull_job *job, sdk_web *web, uint32_t block, uint32_t patient_ms, int *silent) {
   sdk_object *o = job->object;
   size_t size = (size_t)(o->desc->offsets[block + 1u] - o->desc->offsets[block]);
   int32_t rc = PUDN_SDK_OK;
-  pudn_net_set_deadline(pudn_net_wait_ms(size), is_over, o);
+  uint64_t until = sdk_now_ms() + pudn_net_wait_ms(size);
+  *silent = 0;
   for (size_t at = 0u; rc == PUDN_SDK_OK && at < size;) {
     size_t got = 0u;
     size_t left = size - at;
+    uint64_t now = sdk_now_ms();
+    if (now >= until) {
+      rc = PUDN_SDK_ERR_NET;
+      break;
+    }
+    pudn_net_set_deadline(until - now < patient_ms ? (uint32_t)(until - now) : patient_ms, is_over, o);
     rc = sdk_web_read(web, job->data + at, left < WEB_CHUNK_BYTES ? left : WEB_CHUNK_BYTES, &got);
+    *silent = rc != PUDN_SDK_OK && pudn_net_is_expired() && sdk_now_ms() < until;
     sdk_peer_pace(o->session, 0, got);
     at += got;
   }
@@ -506,7 +541,10 @@ static int32_t pull_web(const pull_job *job) {
   sdk_object *o = job->object;
   sdk_web *web = NULL;
   uint32_t seed = job->seed;
+  uint32_t silences = 0u;
+  pull_window line; /* Only for how quick the server is */
   uint64_t useful_at = sdk_now_ms();
+  window_open(&line, o->desc->max_block_bytes);
   int32_t rc = sdk_web_open(job->peer->address, o->session->local_only, &web);
   memset(job->map, 1, o->desc->block_count);
   if (rc == PUDN_SDK_OK) {
@@ -514,7 +552,7 @@ static int32_t pull_web(const pull_job *job) {
   }
   while (rc == PUDN_SDK_OK && !is_over(o) && sdk_now_ms() - useful_at < WORKER_IDLE_MS) {
     uint32_t block = 0u;
-    if (!pick_block(o, job->map, &seed, NULL, &block)) {
+    if (!pick_block(o, job->map, &seed, &line, &block)) {
       nap(o, STEP_MS);
       continue;
     }
@@ -523,13 +561,24 @@ static int32_t pull_web(const pull_job *job) {
       sdk_activity_note(o, ACTIVITY_ASK, (activity_facts) { .party = job->peer->number, .index = b, .size = end - block });
     }
     rc = sdk_web_seek(web, o->desc, o->desc->offsets[block], o->desc->offsets[end]);
-    for (; block < end; ++block) {
-      if (rc == PUDN_SDK_OK) {
-        rc = read_web_block(job, web, block);
+    uint64_t asked = sdk_now_ms();
+    int silent = 0;
+    int leaves = 0;
+    for (uint32_t first = block; block < end; ++block) {
+      if (rc == PUDN_SDK_OK && !leaves) {
+        rc = read_web_block(job, web, block, WEB_SILENT_MS << silences, &silent);
+        uint64_t took = sdk_now_ms() - asked;
+        line.delay = rc == PUDN_SDK_OK && block == first && took < line.delay ? took : line.delay;
+        silences = rc == PUDN_SDK_OK ? 0u : silences;
+        leaves = is_reader_elsewhere(o, block + 1u, end);
       } else {
         note_unanswered(job, block);
       }
       unpick(o, block);
+    }
+    if (silent && silences < WEB_MOST_SILENCES) {
+      ++silences;
+      rc = PUDN_SDK_OK;
     }
     useful_at = sdk_now_ms();
   }
