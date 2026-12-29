@@ -192,6 +192,7 @@ test('the object that moves is shown until the reader picks one', { skip }, asyn
   await until(() => panel.run("[...document.querySelectorAll('#works tbody tr:not(.space)')].length === 30"));
   assert.ok(await panel.run("[...document.querySelectorAll('#works tbody tr:not(.space)')].every((row) => Math.abs(row.getBoundingClientRect().height - 27) <= 1)"), 'rows are of one height, whatever their state');
   await shown('file 29'); /* Nothing moves, so the largest */
+  assert.ok(await panel.run("Math.abs(document.querySelector('#works th').getBoundingClientRect().top - document.querySelector('#works').getBoundingClientRect().top) <= 1"), 'the head of the list stays in view');
   await page.run('bring(17, 0)');
   await shown('file 17');
   await panel.run("[...document.querySelectorAll('#works tbody tr')].find((row) => row.cells[0].textContent === 'file 3').click()");
