@@ -26,6 +26,7 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 - The directory needs an entry point to join. Its records are not signed; content is verified against the link.
 - No hole punching. Peers behind NAT need a relay that someone runs, or the router port an open session opens. The project runs no public entry point or relay. The directory and router port are tested with simulated routers on one machine only.
 - Peers are not identity-checked; content is.
+- After the handshake a session serves only the object whose link was proven, and a paused object gives no descriptor, blocks or peer addresses while paused ("one link opens one object" in `session_test.c`).
 - The browser page must be served from this computer or localhost, and both browsers must reach the same gateway.
 - Browser and native sessions do not transfer to each other directly.
 - `pudn_node` holds one object per process.

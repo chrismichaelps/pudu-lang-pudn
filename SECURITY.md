@@ -14,7 +14,7 @@ PUDN treats all network peers, relays, origins, wire frames, `.pudn` descriptors
 - **Bounded memory and bomb guards:** Wire frames (`8 MiB`), manifests (`2 MiB`), blocks (`4 MiB`), Merkle proofs (`64` steps), C11 staging arenas (`16 MiB`), and LZ77 decompression (`maxOutputBytes`) enforce hard pre-allocation limits.
 - **Tenant isolation and fail-closed outages:** Caches, discovery records, handshakes, and leases enforce strict `tenantId` boundaries; new `Confidential` and `Restricted` grants fail closed when a control plane is unreachable.
 
-The player's wire handshake is bound to the link. Each hello carries an X25519 key and an HMAC-SHA256 proof keyed by SHA-256 of `PUDN-LINK-V1|` and the root, so a party that carries the bytes but lacks the link cannot pose as a peer, read the session, or change its capability bits. The handshake does not identify a person or a device: anyone who holds the link passes the check and can pose as a peer to others who hold it.
+The player's wire handshake is bound to the link. Each hello carries an X25519 key and an HMAC-SHA256 proof keyed by SHA-256 of `PUDN-LINK-V1|` and the root, so a party that carries the bytes but lacks the link cannot pose as a peer, read the session, or change its capability bits. The handshake does not identify a person or a device: anyone who holds the link passes the check and can pose as a peer to others who hold it. After the handshake a session serves only the object whose link was proven, and it answers requests for any other object as not held.
 
 ## In scope
 

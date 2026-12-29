@@ -14,6 +14,7 @@ Mirror of `packages/player/src/PudnPlayer.pudu` and its C11 native engine (`pack
 - Single-file and recursive directory publishing in constant RAM with `lstat()` symlink/FIFO protection (`publisher.c`).
 - Hardened HTTP/1.1 `206 Partial Content` streaming server (`http_server.c`) with 1 MiB open-range cap, 256 KiB constant-RAM slicing, concurrent `pudn_http_serve_fd`, CVE-2011-3192 `416` multi-range rejection, CL.TE smuggling & traversal `400` defense, `3 s` timeouts, and JSON/header escaping.
 - Link-bound handshake (72-byte hellos `PSW2`, X25519, HMAC-SHA256 proofs keyed by the link; a `PSW1` peer is refused), persistent X25519 + HKDF + ChaCha20-Poly1305 AEAD + entropy-gated LZ77 wire framing (`secure_wire.c`), WAN NAT reflexive UDP probe (`wan_relay.c`, gives up after 3 seconds) and stateless E2E relay, LAN UDP multicast discovery (`lan_discovery.c`), and standalone `pudn_node` daemon. `pudn_node` holds one object per process.
+- After the handshake the node serves only the object whose link was proven, answers for other objects as not held, and names peers only to those who ask about the same object (`P9-ONE-01`).
 - Peer listeners bind IPv4. `--lan` binds peer sockets to `0.0.0.0`; `--advertise <host>` sets the host used in share links.
 - Automated P0–P6 Security, Reliability & Live-Streaming Lab (`security_lab/`).
 - Native libraries are bound without a file extension, so one binding works on macOS and Linux.
