@@ -348,6 +348,8 @@ static void test_slow_sender(void) {
   assert(pudn_net_recv_all(fds[0], buf, sizeof(buf)) == PUDN_PLAYER_ERR_NET);
   clock_gettime(CLOCK_MONOTONIC, &to);
   assert(to.tv_sec - from.tv_sec < 5 && charged < sizeof(buf));
+  pudn_net_set_deadline(10u, NULL, NULL);
+  assert(pudn_net_send_all(fds[0], "ask", 3u) == PUDN_PLAYER_OK && !pudn_net_is_expired()); /* Waited for our own upload limit */
   pudn_net_set_pacer(NULL, NULL);
   pudn_net_set_deadline(60000u, stop_at_once, &asked);
   assert(pudn_net_recv_all(fds[0], buf, sizeof(buf)) == PUDN_PLAYER_ERR_NET && asked == 1);
