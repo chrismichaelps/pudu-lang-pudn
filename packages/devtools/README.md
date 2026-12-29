@@ -22,7 +22,11 @@ When the system asks for reduced motion, the pictures are renewed four times a s
 
 ## Watch live
 
-The button asks `page/lookout.js`, the part of the extension that runs beside the page, which passes the question to the inspector with a page event, so that the page can see that it is read. The panel reads the page in one of two ways, given by the factory in `panel/bridge/way.js`: `tools`, used inside the developer tools, and `tab`, used by a window of its own, which asks the browser tab for each batch of reports.
+The button asks `page/lookout.js`, the part of the extension that runs beside the page, which passes the question to the inspector with a page event, so that the page can see that it is read.
+
+## Places and reports
+
+The same panel runs in three places: the browser's developer tools, a window of its own opened by Watch live, and the desktop application. The file `panel/bridge/place.js` is the factory of those places, and `panel/bridge/way.js` is the factory of the ways of reading a page. There are three ways: `tools`, used inside the developer tools; `tab`, used by a window of its own, which asks the browser tab for each batch of reports; and `app`, which asks the desktop application that holds the panel. The work kind `engine` is an object of an engine that reports every block. Two report kinds were added: `rest`, when a source has nothing more to do for now, and `dropped`, when a block that was held turned out damaged and is asked for again.
 
 ## Saving and opening
 

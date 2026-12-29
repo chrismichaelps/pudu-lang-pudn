@@ -3,7 +3,7 @@
 Share files and folders, download `pudn://` links, and play media while it downloads. The Pudu package `PudnSdk` runs the native engine inside your Pudu program, so you write only Pudu. There is no separate `pudn` process and no HTTP between your program and the engine.
 
 - [`src/`](src/PudnSdk.pudu): the Pudu package. `PudnSdk` opens sessions; `PudnSdk.Session` has every call; `PudnSdk.Relay` runs a meeting point; `PudnSdk.Client` attaches to a running `pudn` session (see below).
-- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 5, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
+- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 6, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
 - [`js/`](js/README.md): `@chrismichaelps/pudn`, a JavaScript package with no dependencies.
 
 ## Pudu
@@ -56,7 +56,8 @@ The full example is in [`examples/ShareAndPlay.pudu`](examples/ShareAndPlay.pudu
 - `PudnSdk.open(home)` opens a session that keeps its state and downloads under the absolute folder `home`. `PudnSdk.Session.open(options)` takes full options: folders, ports (0 picks a free one), reach, advertise address, relay (one to four, separated by commas), and directory entry points.
 - `PudnSdk.share(session, path, millis)` shares a file or folder and waits up to `millis` for it to finish. The result's `link` works while the session is open.
 - `PudnSdk.fetch(session, link, millis)` downloads a `pudn://` link and waits for it to finish.
-- `PudnSdk.Session` has every call: `open`, `close`, `share`, `addLink`, `addDescriptor`, `list`, `get`, `files`, `descriptor`, `read`, `pause`, `resume`, `select`, `addPeer`, `addSource`, `remove`, `setLimits`, `awaitReady`, `awaitDone`, `peerPort`, `gatewayPort`, and `network`.
+- `PudnSdk.Session` has every call: `open`, `close`, `share`, `addLink`, `addDescriptor`, `list`, `get`, `files`, `descriptor`, `read`, `pause`, `resume`, `select`, `addPeer`, `addSource`, `remove`, `setLimits`, `awaitReady`, `awaitDone`, `peerPort`, `gatewayPort`, `network`, and `activity`.
+- `PudnSdk.Session.activity(session, since, epoch)` returns a JSON text, as `Result[Str, SdkError]`, of what the engine did after report `since`. A program begins with `0` and an empty epoch, then passes back the `last` and `epoch` of each answer. `fresh` true replaces everything told before, and `more` true means that further reports wait. The engine keeps the last 16384 reports in memory only and adds older ones to sums, so totals stay right. The answer names peers and files, so a program must show it only to the person whose session it is. The C function is `pudn_session_activity_json`, and the engine interface is ABI 6.
 - `PudnSdk.Relay.open(port, reach, &directory)`, `port`, and `close`. `PudnSdk.Reach` (`Announced`, `Quiet`, `ThisMachine`) sets how far a session or relay reaches. The function `secure` in `src/PudnSdk/Relay.pudu` gives a relay its certificate and key, as PEM files, on Linux. The command `relay` takes the same files as `--certificate` and `--key`. `Relay.limit(relay, total, each, connections)` sets the rate and connection limits, `Relay.status(relay)` returns `Model.RelayStatus`, and `Relay.drain(relay, millis)` stops a relay gracefully, letting open transfers finish within the time given.
 - Errors are `SdkError = { reason: Problem.Reason, message }` in `PudnSdk.Problem`. Share and fetch options and their defaults are in `PudnSdk.Model`.
 

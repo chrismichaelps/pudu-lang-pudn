@@ -12,7 +12,7 @@ The tools are not listed in any store, so the source must be obtained from the r
 
 The quickest way to see a page is the button Watch live. The toolbar icon takes its coloured form when the page uses PUDN, and its popup says why. The popup has the button Watch live, which opens the views in a window of their own, starting with the Live view. The window follows the browser tab, and pressing the button again brings the same window forward. The developer tools do not have to be open, and the extension asks for no further permission. If the tab is closed, the window says that the page is not followed.
 
-The second way is the tab named PUDN in the developer tools of the browser. Open the developer tools of a page and choose that tab. This website can be examined in either way, because its pages and files are objects, as [Pages as objects](page-objects.md) describes.
+The second way is the tab named PUDN in the developer tools of the browser. Open the developer tools of a page and choose that tab. The same panel also runs in the PUDN desktop application, under View > Developer Tools, where it shows the traffic of the application's own engine. This website can be examined in either browser way, because its pages and files are objects, as [Pages as objects](page-objects.md) describes.
 
 ## The views
 

@@ -37,4 +37,4 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 - [[src/_MOC]]
 - [[src/Pudn/Object/Link/ShareLink]]
 - [[src/Pudn/Object/PudnFile/Portable]]
-- Web addresses: `Session.addSource(session, id, address)` and `Client.addSource`; the engine refuses servers on this machine or a private network unless the session is local only. Interface version 5; web addresses were added in version 3, and the relay controls in version 5.
+- Web addresses: `Session.addSource(session, id, address)` and `Client.addSource`; the engine refuses servers on this machine or a private network unless the session is local only. Interface version 6; web addresses were added in version 3, the relay controls in version 5, and the activity report (`Session.activity`, `pudn_session_activity_json`) in version 6.
