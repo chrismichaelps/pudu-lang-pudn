@@ -25,7 +25,9 @@
 #define WORKER_MAP_MS 1000u
 #define WORKER_MIN_FRAME_BYTES 16384u
 #define DUPLICATE_AFTER_MS 2000u    /* Ask a second peer for a block a reader waits on */
-#define STALE_AFTER_MS 5000u        /* Ask a second peer once nothing else is left */
+#define STALE_MOST_MS 5000u         /* Ask a second peer once nothing else is left */
+#define STALE_LEAST_MS 500u
+#define STALE_TIMES 4u              /* Or sooner, when it answers this many times as fast */
 #define RETRY_BASE_MS 1000u
 #define RETRY_MAX_SHIFT 6u
 #define VERIFY_ROUNDS 3
@@ -131,9 +133,17 @@ static int is_wanted(const sdk_object *o, const uint8_t *map, uint32_t b) {
   return !o->have[b] && map[b];
 }
 
-static int is_ours(const uint32_t *window, uint32_t open, uint32_t block) {
-  for (uint32_t i = 0u; i < open; ++i) {
-    if (window[i] == block) {
+/* How long another peer may keep a block before this one asks for it too; a web server has no window */
+static uint64_t patience(const pull_window *w) {
+  if (w == NULL || w->delay >= STALE_MOST_MS / STALE_TIMES) {
+    return STALE_MOST_MS;
+  }
+  return w->delay * STALE_TIMES > STALE_LEAST_MS ? w->delay * STALE_TIMES : STALE_LEAST_MS;
+}
+
+static int is_ours(const pull_window *w, uint32_t block) {
+  for (uint32_t i = 0u; w != NULL && i < w->open; ++i) {
+    if (w->blocks[i] == block) {
       return 1;
     }
   }
@@ -151,9 +161,10 @@ static int is_ours(const uint32_t *window, uint32_t open, uint32_t block) {
  *      same blocks. Once every block is asked for, the ones that are late are
  *      asked of a second peer, so a slow one cannot hold up the end.
  */
-static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const uint32_t *window, uint32_t open, uint32_t *out) {
+static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const pull_window *w, uint32_t *out) {
   uint64_t now = sdk_now_ms();
   uint32_t total = o->desc->block_count;
+  uint64_t late = patience(w);
   int found = 0;
   pthread_mutex_lock(&o->lock);
   int reading = o->cursor_at != 0u && now - o->cursor_at < SDK_INTEREST_MS;
@@ -172,7 +183,7 @@ static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const u
   }
   for (uint32_t i = 0u; !found && i < total; ++i) {
     uint32_t b = (start + i) % total;
-    if (is_wanted(o, map, b) && o->want[b] && o->in_flight[b] == 1u && now - o->asked_at[b] > STALE_AFTER_MS && !is_ours(window, open, b)) {
+    if (is_wanted(o, map, b) && o->want[b] && o->in_flight[b] == 1u && now - o->asked_at[b] > late && !is_ours(w, b)) {
       *out = b;
       found = 1;
     }
@@ -251,7 +262,7 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
   while (rc == PUDN_SDK_OK && !sdk_object_stopped(o)) {
     uint32_t block = 0u;
     pudn_net_set_deadline(pudn_net_wait_ms(job->cap), is_over, o);
-    while (rc == PUDN_SDK_OK && w.open < w.size && pick_block(o, map, &seed, w.blocks, w.open, &block)) {
+    while (rc == PUDN_SDK_OK && w.open < w.size && pick_block(o, map, &seed, &w, &block)) {
       window_ask(&w, block);
       if (pudn_secure_send_frame(conn, PUDN_WIRE_GETB, (const uint8_t *)o->desc->digests[block], 64u) != PUDN_PLAYER_OK) {
         rc = PUDN_SDK_ERR_NET;
@@ -464,7 +475,7 @@ static int32_t pull_web(const pull_job *job) {
   memset(job->map, 1, o->desc->block_count);
   while (rc == PUDN_SDK_OK && !is_over(o) && sdk_now_ms() - useful_at < WORKER_IDLE_MS) {
     uint32_t block = 0u;
-    if (!pick_block(o, job->map, &seed, NULL, 0u, &block)) {
+    if (!pick_block(o, job->map, &seed, NULL, &block)) {
       nap(o, STEP_MS);
       continue;
     }

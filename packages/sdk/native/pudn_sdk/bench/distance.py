@@ -11,6 +11,7 @@ joined by a virtual cable whose delay, loss, and speed the kernel keeps.
 A line is its round trip in milliseconds, and after a colon its loss in percent.
 """
 import argparse
+import functools
 import json
 import os
 import shutil
@@ -18,7 +19,6 @@ import statistics
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -35,7 +35,11 @@ class Files(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def do_GET(self):
-        with open("." + self.path, "rb") as file:
+        name = self.path.removeprefix("/")
+        if name not in os.listdir("."):
+            self.send_error(404)
+            return
+        with open(name, "rb") as file:
             size = os.fstat(file.fileno()).st_size
             asked = self.headers.get("range")
             first, last = 0, size - 1
@@ -157,21 +161,29 @@ def measure(line, source, rounds):
     found = {}
     for name in links:
         size = os.path.getsize(os.path.join(source, name))
-        ways = {"http": lambda: line.http(name, size, 1), "direct": lambda: line.get(links[name], "peer"), "relay": lambda: line.get(links[name], "relay")}
+        ways = {"http": functools.partial(line.http, name, size, 1), "direct": functools.partial(line.get, links[name], "peer"),
+                "relay": functools.partial(line.get, links[name], "relay")}
         if size > SMALL_BYTES:
-            ways["ranges"] = lambda: line.http(name, size, PARTS)
+            ways["ranges"] = functools.partial(line.http, name, size, PARTS)
         for way, take in ways.items():
             found[name, way] = statistics.median(take() for _ in range(rounds))
             print(f"{line.delay:.0f} ms {line.loss}% {name} {way}: {found[name, way]:.2f} s", file=sys.stderr, flush=True)
     return found
 
 
-def main():
-    if sys.argv[1:2] == ["--serve"]:
-        os.chdir(sys.argv[2])
+def helper(arguments):
+    """The parts of a measurement that run inside a namespace. Returns whether this was one."""
+    if arguments[:1] == ["--serve"]:
+        os.chdir(arguments[1])
         ThreadingHTTPServer((SEED, WEB_PORT), Files).serve_forever()
-    if sys.argv[1:2] == ["--fetch"]:
-        return http_fetch(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
+    elif arguments[:1] == ["--fetch"]:
+        http_fetch(arguments[1], int(arguments[2]), int(arguments[3]))
+    else:
+        return False
+    return True
+
+
+def main():
     options = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     options.add_argument("command")
     options.add_argument("--lines", default="0,50,150,300,1000,150:0.1")
@@ -197,7 +209,8 @@ def main():
             line.close()
         shutil.rmtree(folder)
     if given.json:
-        return print(json.dumps([{"delay": l.delay, "loss": l.loss, "seconds": {" ".join(k): round(v, 3) for k, v in r.items()}} for l, r in zip(lines, results)]))
+        print(json.dumps([{"delay": l.delay, "loss": l.loss, "seconds": {" ".join(k): round(v, 3) for k, v in r.items()}} for l, r in zip(lines, results)]))
+        return
     columns = [("small", "http"), ("small", "direct"), ("small", "relay"), ("large", "http"), ("large", "ranges"), ("large", "direct"), ("large", "relay")]
     print(f"Median seconds of {given.rounds}; small is {SMALL_BYTES // 1000} kB, large is {given.megabytes} MiB, line speed {given.megabits} Mbit/s")
     print("round trip  loss" + "".join(f"{' '.join(c):>14}" for c in columns))
@@ -205,5 +218,5 @@ def main():
         print(f"{line.delay:>7.0f} ms {line.loss:>4.1f}%" + "".join(f"{result[c]:>14.2f}" for c in columns))
 
 
-if __name__ == "__main__":
+if __name__ == "__main__" and not helper(sys.argv[1:]):
     main()

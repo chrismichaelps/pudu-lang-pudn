@@ -22,7 +22,7 @@
 #include "web.h"
 
 #define SDK_MAX_PEERS 64u           /* Known peers per object */
-#define SDK_MAX_WORKERS 8u          /* Connections per download */
+#define SDK_MAX_WORKERS 16u         /* Connections per download */
 #define SDK_MAX_RUNNING 24u         /* Objects hashing or downloading at once */
 #define SDK_MAX_INBOUND 128u
 #define SDK_MAX_HTTP 64u
