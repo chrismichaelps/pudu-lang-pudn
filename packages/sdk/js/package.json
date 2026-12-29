@@ -9,9 +9,10 @@
   "types": "./src/index.d.ts",
   "exports": {
     ".": { "types": "./src/index.d.ts", "default": "./src/index.js" },
-    "./format": { "types": "./src/format.d.ts", "default": "./src/format.js" },
+    "./format": { "types": "./src/format/index.d.ts", "default": "./src/format/index.js" },
+    "./peer": { "types": "./src/peer/index.d.ts", "node": "./src/peer/computer.js", "default": "./src/peer/index.js" },
     "./node": { "types": "./src/node.d.ts", "default": "./src/node.js" }
   },
   "files": ["src", "examples", "README.md"],
-  "scripts": { "test": "node --test test/*.test.js" }
+  "scripts": { "test": "node --test test/*/*.test.js" }
 }

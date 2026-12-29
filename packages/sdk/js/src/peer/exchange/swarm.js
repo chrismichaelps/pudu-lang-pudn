@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+import { Emitter } from '../../content/emitter.js';
+import { PudnError } from '../../content/problem.js';
+import { sha256Hex } from '../../format/encoding/digest.js';
+import { endpoint } from '../../format/link/endpoint.js';
+import { parseDescriptor } from '../../format/descriptor/parse.js';
+import { createSource, sourcesOf } from '../source/index.js';
+import { Schedule } from './schedule.js';
+import { Window } from './window.js';
+
+const MAX_SOURCES = 8;
+const MAX_KNOWN = 64;
+const RETRY_MIN_MS = 1000;
+const RETRY_MAX_MS = 60000;
+const LOOK_AGAIN_MS = 3000;
+
+const pause = (ms, signal) => new Promise((resolve) => {
+  const timer = setTimeout(done, ms);
+  function done() {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', done);
+    resolve();
+  }
+  signal.addEventListener('abort', done);
+});
+
+/** A block that does not match its digest. Its source is not asked again. */
+class ForgedBlock extends PudnError {}
+
+/** Gets one object's descriptor and blocks from every source at once, and checks each byte. */
+export class Swarm extends Emitter {
+  #link;
+  #runtime;
+  #nearby;
+  #store;
+  #known = new Map();
+  #active = new Set();
+  #closing = new AbortController();
+  #schedule = null;
+  #wakers = new Set();
+
+  constructor(link, runtime, store, { nearby = false } = {}) {
+    super();
+    this.#nearby = nearby;
+    this.#link = link;
+    this.#runtime = runtime;
+    this.#store = store;
+    this.descriptor = null;
+    this.descriptorBytes = null;
+  }
+
+  get runtime() { return this.#runtime; }
+  get sources() { return this.#active.size; }
+
+  start() {
+    for (const { kind, address } of sourcesOf(this.#link, this.#runtime)) this.#learn(kind, address);
+    if (this.#known.size === 0) throw new PudnError('the link names no peer, relay or web address this program can reach');
+  }
+
+  #learn(kind, address) {
+    const key = `${kind} ${address}`;
+    if (this.#known.has(key) || this.#known.size >= MAX_KNOWN) return;
+    this.#known.set(key, { kind, address });
+    void this.#keep(kind, address);
+  }
+
+  /** Stay connected to one address until it proves false or the swarm closes. */
+  async #keep(kind, address) {
+    const { signal } = this.#closing;
+    let wait = RETRY_MIN_MS;
+    while (!signal.aborted) {
+      if (this.#active.size < MAX_SOURCES) {
+        const began = performance.now();
+        try {
+          await this.#use(kind, address);
+        } catch (error) {
+          if (signal.aborted) return;
+          this.emit('disconnect', error);
+          if (error instanceof ForgedBlock && kind !== 'relay') return; /* A relay brings someone else next time */
+        }
+        wait = performance.now() - began > RETRY_MAX_MS ? RETRY_MIN_MS : Math.min(wait * 2, RETRY_MAX_MS);
+      }
+      await pause(wait, signal);
+    }
+  }
+
+  async #use(kind, address) {
+    const place = {};
+    this.#active.add(place);
+    let source;
+    try {
+      source = await createSource(kind, { address, link: this.#link, runtime: this.#runtime, nearby: this.#nearby, signal: this.#closing.signal });
+      this.#closing.signal.addEventListener('abort', () => source.close(), { once: true });
+      if (this.#closing.signal.aborted) return;
+      await this.#describe(source);
+      if (this.#runtime.canDial) {
+        for (const other of await source.others()) if (endpoint(other)) this.#learn('peer', other);
+      }
+      this.emit('connect', { kind, address });
+      await this.#pull(source);
+    } finally {
+      this.#active.delete(place);
+      source?.close();
+      this.#changed();
+    }
+  }
+
+  async #describe(source) {
+    if (this.descriptor) return;
+    const bytes = await source.descriptor();
+    const descriptor = await parseDescriptor(bytes, this.#link);
+    if (this.descriptor) return;
+    this.descriptorBytes = bytes;
+    this.#schedule = new Schedule(descriptor.blocks.length, this.#store);
+    this.descriptor = descriptor;
+    this.emit('ready', descriptor);
+  }
+
+  /** Keep as many questions open as the window allows, until the source fails. */
+  async #pull(source) {
+    const { blocks } = this.descriptor;
+    const window = new Window(blocks[0].length);
+    const open = new Set();
+    let has = await source.map(this.descriptor);
+    let failure = null;
+    while (!this.#closing.signal.aborted && !failure) {
+      const index = open.size < window.size ? this.#schedule.next(source, has) : -1;
+      if (index >= 0) {
+        const job = this.#fetch(source, blocks[index]).then((bytes) => window.answered(bytes, open.size >= window.size), (error) => {
+          failure ??= error;
+        }).finally(() => {
+          this.#schedule.release(index, source);
+          open.delete(job);
+        });
+        open.add(job);
+        continue;
+      }
+      const looked = open.size === 0 && !this.#schedule.isIdle;
+      await Promise.race([...open, this.#change(LOOK_AGAIN_MS)]);
+      if (looked) has = await source.map(this.descriptor);
+    }
+    source.close();
+    await Promise.all(open);
+    if (failure) throw failure;
+  }
+
+  async #fetch(source, block) {
+    const bytes = await source.block(block);
+    if (bytes.length === 0 && block.length > 0) throw new PudnError('the peer no longer has a block it listed');
+    if (bytes.length !== block.length || await sha256Hex(bytes) !== block.digestHex) throw new ForgedBlock('a peer sent a false block');
+    if (!this.#store.has(block.index)) {
+      await this.#store.write(block.index, bytes);
+      this.emit('block', block);
+      this.#changed();
+    }
+    return bytes.length;
+  }
+
+  #changed() {
+    for (const wake of [...this.#wakers]) wake();
+  }
+
+  /** Resolves at the next change, or after `ms`. */
+  #change(ms) {
+    return new Promise((resolve) => {
+      const wake = () => {
+        clearTimeout(timer);
+        this.#wakers.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      this.#wakers.add(wake);
+    });
+  }
+
+  /** One verified block, asked for ahead of everything else when it is not here. */
+  async read(index, signal) {
+    if (!this.#store.has(index)) {
+      this.#schedule.want(index);
+      this.#changed();
+      try {
+        while (!this.#store.has(index)) {
+          signal?.throwIfAborted();
+          this.#closing.signal.throwIfAborted();
+          await this.#change(LOOK_AGAIN_MS);
+        }
+      } finally {
+        this.#schedule.unwant(index);
+      }
+    }
+    return this.#store.read(index);
+  }
+
+  /** Ask for blocks a reader will need soon. */
+  expect(indexes) {
+    for (const index of indexes) this.#schedule.want(index);
+    this.#changed();
+    return () => { for (const index of indexes) this.#schedule.unwant(index); };
+  }
+
+  wantAll() {
+    this.#schedule.wantAll();
+    this.#changed();
+  }
+
+  close() {
+    this.#closing.abort(new PudnError('the object was closed'));
+    this.#changed();
+  }
+}

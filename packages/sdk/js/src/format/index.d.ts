@@ -25,6 +25,8 @@ export interface ShareLink {
   name: string | null;
   peers: string[];
   relays: string[];
+  /** Web addresses that keep the files. */
+  sources: string[];
 }
 
 export interface CreateOptions {
@@ -57,6 +59,7 @@ export const MAX_FILES: number;
 export const MAX_DESCRIPTOR_BYTES: number;
 export const MAX_LINK_PEERS: number;
 export const MAX_LINK_RELAYS: number;
+export const MAX_LINK_SOURCES: number;
 
 export function sha256Hex(data: string | BufferSource): Promise<string>;
 export function merkleRoot(digests: string[]): Promise<string>;

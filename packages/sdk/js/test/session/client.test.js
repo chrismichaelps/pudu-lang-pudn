@@ -8,9 +8,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { connect, PudnError } from '../src/node.js';
+import { connect, PudnError } from '../../src/node.js';
 
-const command = join(dirname(fileURLToPath(import.meta.url)), '../../native/pudn_sdk/pudn');
+const command = join(dirname(fileURLToPath(import.meta.url)), '../../../native/pudn_sdk/pudn');
 const work = mkdtempSync(join(tmpdir(), 'pudn-client-'));
 const video = randomBytes(3000000);
 let seeder;

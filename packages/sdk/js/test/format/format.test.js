@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as format from '../src/format.js';
+import * as format from '../../src/format/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pudn = join(here, '../../native/pudn_sdk/pudn');
-const fixtures = join(here, '../../../core/test/fixtures');
+const pudn = join(here, '../../../native/pudn_sdk/pudn');
+const fixtures = join(here, '../../../../core/test/fixtures');
 const work = mkdtempSync(join(tmpdir(), 'pudn-format-'));
 const env = { ...process.env, PUDN_HOME: join(work, 'home') };
 after(() => rmSync(work, { recursive: true }));
@@ -93,11 +93,11 @@ test('unsafe or inconsistent descriptors are refused', async () => {
 test('links round-trip and reject ambiguity', () => {
   const root = 'ab'.repeat(32);
   const meta = 'cd'.repeat(32);
-  const link = format.formatLink({ merkleRoot: root, meta, name: "it's (1) é.mp4", peers: ['1.2.3.4:5', '[::1]:6'], relays: ['relay.example:47790'] });
+  const link = format.formatLink({ merkleRoot: root, meta, name: "it's (1) é.mp4", peers: ['1.2.3.4:5', '[::1]:6'], relays: ['relay.example:47790'], sources: [] });
   const parsed = format.parseLink(link + '&peer=bad&future=1&toString=1');
   assert.deepEqual({ ...parsed }, {
     objectId: format.OBJECT_ID_PREFIX + root, merkleRoot: root, meta, name: "it's (1) é.mp4",
-    peers: ['1.2.3.4:5', '[::1]:6'], relays: ['relay.example:47790']
+    peers: ['1.2.3.4:5', '[::1]:6'], relays: ['relay.example:47790'], sources: []
   });
   assert.equal(format.formatLink(parsed), link);
   for (const bad of [link + `&root=${root}`, link.replace('?root=ab', '?root=AB'), link.replace('v1:ab', 'v1:ba'), 'http://x', 'pudn://v1/x']) {

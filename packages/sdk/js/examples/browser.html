@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Chris M. Perez Santiago -->
+<!-- Serve this package's folder and open examples/browser.html#<pudn-link>. The link needs a relay or a web address. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Open a PUDN link</title>
+<h1 id="name">Opening</h1>
+<progress id="progress" value="0"></progress>
+<ul id="files"></ul>
+<script type="module">
+  import { openLink } from '../src/peer/index.js';
+
+  const element = (id) => document.getElementById(id);
+  const object = await openLink(decodeURIComponent(location.hash.slice(1)));
+  element('name').textContent = object.name;
+  object.on('progress', () => { element('progress').value = object.progress; });
+  await object.download();
+  for (const file of object.files) {
+    const link = Object.assign(document.createElement('a'), { textContent: file.path, download: file.name });
+    link.href = URL.createObjectURL(await file.blob());
+    element('files').appendChild(document.createElement('li')).append(link);
+  }
+</script>
+</html>
