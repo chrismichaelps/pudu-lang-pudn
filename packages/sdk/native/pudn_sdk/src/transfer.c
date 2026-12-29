@@ -508,7 +508,7 @@ static int is_reader_elsewhere(sdk_object *o, uint32_t next, uint32_t end) {
   return elsewhere;
 }
 
-/* Reads and checks one block. `silent` tells that the server stopped sending, and not that it failed. */
+/* Reads and checks one block. The flag silent tells that the server stopped sending, and not that it failed. */
 static int32_t read_web_block(const pull_job *job, sdk_web *web, uint32_t block, uint32_t patient_ms, int *silent) {
   sdk_object *o = job->object;
   size_t size = (size_t)(o->desc->offsets[block + 1u] - o->desc->offsets[block]);

@@ -402,7 +402,7 @@ static int is_lasting(uint32_t kind) {
   return KINDS[kind].tell == NULL;
 }
 
-/* Reports are numbered from 1; the ring holds the last `count` of them */
+/* Reports are numbered from 1; the ring holds the last count of them */
 static report *report_at(const sdk_activity *a, uint64_t number) {
   return &a->ring[(number - 1u) % a->room];
 }
