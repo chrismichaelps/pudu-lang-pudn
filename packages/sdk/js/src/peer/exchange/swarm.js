@@ -123,7 +123,7 @@ export class Swarm extends Emitter {
   /** Keep as many questions open as the window allows, until the source fails. */
   async #pull(source, has) {
     const { blocks } = this.descriptor;
-    const window = new Window(blocks[0].length);
+    const window = new Window(blocks.reduce((most, block) => Math.max(most, block.length), 1));
     const open = new Set();
     let failure = null;
     while (!this.#closing.signal.aborted && !failure) {
