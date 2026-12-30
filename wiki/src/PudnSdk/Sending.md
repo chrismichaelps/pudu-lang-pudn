@@ -33,6 +33,10 @@ Each offered item carries a seal computed over its root and metadata, so the off
 
 A drop has its own settings, which are separate from the digest of an item. The number of people is `uses`, where 0 means any number. The lifetime is one hour by default and at most 366 days, where 0 means without end. `confirm` asks the giver before anything is shown. `remember` keeps the contact, and the download folder sets where items are taken. `takeAll` with `mostBytes` takes without asking up to that size; a limit that cannot be read is refused. In JavaScript the last pair is `takeUpTo`. Without it, or with 0, the person is asked, and `Infinity` means any size.
 
+## Drop codes, marks, and places
+
+A drop is found by its identifier or by its code in any writing, with or without dashes, in lower case, or as a link. Devices of a circle that share a name carry a mark, which the Pudu field `Device.mark` and the field `Drop.selfMark` report; the JavaScript fields are `Device.mark` and `Circle.mark`. The count of present devices with no path from this device is `Drop.unreachable`. The JavaScript function `removeLocation` in the format module returns a photograph or film without the place it was taken at, and returns null when it names none. The example page in `examples/devices` calls it for the chosen files. It tells how many of them name the place where they were taken, and it leaves the place out unless the person unticks the box. The command line and the desktop application do not remove places yet.
+
 ## Contacts and trust
 
 A contact keeps the name, the pair secret, which of the two standing places each side hosts, the trusted flag, the relays of the other side, and the relays lent to us. The name is first the one the other person gave, and the person here may change it. A contact that is not trusted makes the person here be asked before anything that contact sends is taken. A standing place keeps one meeting identity, so a relay can recognise a returning contact over time. The command line refuses a name that several contacts share and asks for the id.

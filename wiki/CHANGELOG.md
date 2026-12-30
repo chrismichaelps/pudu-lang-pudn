@@ -71,3 +71,7 @@
 - 2026-12-30 · [[subsystems/Circles]] · the devices example asks the person before joining a circle from a link · risk LOW
 
 - 2026-12-30 · [[src/PudnLab]] · the engine fuzz build leaves out every command line source of the engine (`cli.c` and `cli_send.c`), which had kept the engine fuzzer from linking (`packages/lab/fuzz/build.sh`) · risk LOW
+- 2026-12-30 · [[src/PudnSdk/Sending]] · `pudn drops` accepts a code in any writing, with or without `--close`, and a link as well · risk LOW
+- 2026-12-30 · [[subsystems/Circles]] · devices of a circle that share a name carry a mark, the first four characters of the identifier in capitals (`mark` and `selfMark` in JSON; `Device.mark` and `Drop.selfMark` in Pudu; `Device.mark` and `Circle.mark` in JavaScript); the command line lists candidates for an ambiguous name · risk LOW
+- 2026-12-30 · [[subsystems/Circles]] · a circle counts the present devices that nothing leads to from this device (`unreachable`; `Drop.unreachable`; `Circle.unreachable`) · risk MED
+- 2026-12-30 · [[src/PudnSdk/Sending]] · the JavaScript format module gains `removeLocation`, which removes the place from photographs and films; the command line and the desktop application do not use it yet · risk LOW

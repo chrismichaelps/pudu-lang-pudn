@@ -22,6 +22,10 @@ Both ends say `here` every five seconds. A line silent for 20 seconds is taken a
 
 Sending from one member to another uses the conversation described in [[src/PudnSdk/Sending]]. What is sent goes directly from device to device and is encrypted end to end. It never passes through the keeper. A relay may carry the encrypted bytes. The receiving person is asked before anything is taken, unless a limit or the flag `--yes` allows it. A relay named by another device is used only where that is allowed.
 
+## Marks and reachability
+
+When several devices share a name, each carries a mark made of the first four characters of its identifier in capitals. The mark is shown the same way on every screen and helps to choose a device. It proves nothing about identity; only the check digits do. A circle also counts the devices that are present but to which nothing leads from here. That count is reported as unreachable. A session counts a device this way only when it holds no allowed address of that device, no relay of its own, and no discovery on the local network. A web page needs a shared relay to reach any device.
+
 ## Trust
 
 Encryption end to end protects what is sent against the relay and against anybody outside the circle. It does not protect against the members. The keeper hands out the addresses, and every member learns them, so the devices of a circle must trust each other. A dishonest keeper or member could wait in the place of another device. Only comparing the six check digits on the two screens reveals it. A circle is therefore for one's own devices and for people one trusts; for strangers, a single code is the right tool.
