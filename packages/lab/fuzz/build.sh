@@ -30,7 +30,7 @@ sources_of() {
     engine)
       local part
       for part in json_doc descriptor link net mp4_probe media_probe subtitle publisher lan_discovery secure_wire wan_relay stream_engine peer_wire http_core http_server; do echo "${PLAYER}/src/${part}.c"; done
-      ls "${SDK}"/src/*.c | grep -v '/cli\.c$'
+      ls "${SDK}"/src/*.c | grep -v '/cli[a-z_]*\.c$'
       find "${ACCEL}/src" -name '*.c'
       ;;
     own) ls "${LAB}"/src/{base,crypto,model,platform,wire}/*.c ;;

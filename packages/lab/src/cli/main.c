@@ -118,9 +118,9 @@ uint64_t cli_number(const char *name, const char *text, uint64_t otherwise, uint
 
 static int read_option(cli *c, int argc, char **argv, int *at) {
   char name[32];
-  const char *word = argv[*at] + 2;
+  char *word = argv[*at] + 2;
   size_t len = strcspn(word, "=");
-  const char *value = word[len] == '=' ? word + len + 1u : NULL;
+  char *value = word[len] == '=' ? word + len + 1u : NULL;
 
   if (strcmp(argv[*at], "-v") == 0) {
     c->verbose = 1;
