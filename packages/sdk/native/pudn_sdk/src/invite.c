@@ -56,11 +56,16 @@ static size_t read_code(const char *text, size_t len, char code[SDK_CODE_BYTES])
   return (n == SDK_CODE_SHORT || n == SDK_CODE_LONG) && check_symbol(code, n - 1u) == code[n - 1u] ? n : 0u;
 }
 
-static void read_hint(pudn_parsed_uri *hints, const char *key, const char *value) {
+static void read_hint(sdk_invite *out, const char *key, const char *value) {
+  pudn_parsed_uri *hints = &out->hints;
   pudn_endpoint ep;
   char address[PUDN_NET_ENDPOINT_BYTES];
   if (strcmp(key, "name") == 0) {
     snprintf(hints->name, sizeof(hints->name), "%s", value);
+    return;
+  }
+  if (strcmp(key, "circle") == 0) {
+    out->circle = strcmp(value, "1") == 0;
     return;
   }
   if (pudn_endpoint_parse(value, &ep) != PUDN_PLAYER_OK) {
@@ -92,7 +97,7 @@ int32_t sdk_invite_read(const char *text, sdk_invite *out) {
       memcpy(key, p, name);
       key[name] = '\0';
       if (pudn_percent_decode(p + name + 1u, item - name - 1u, value, sizeof(value)) == PUDN_PLAYER_OK) {
-        read_hint(&out->hints, key, value);
+        read_hint(out, key, value);
       }
     }
     p += item;

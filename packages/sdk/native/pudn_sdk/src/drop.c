@@ -25,7 +25,7 @@ typedef struct {
   const char *name;
 } label;
 
-static const label WAYS[] = { { WAY_GIVE, "give" }, { WAY_TAKE, "take" } };
+static const label WAYS[] = { { WAY_GIVE, "give" }, { WAY_TAKE, "take" }, { WAY_MEET, "meet" } };
 static const label DROP_STATES[] = {
   { DROP_WAITING, "waiting" }, { DROP_CALLING, "calling" }, { DROP_DONE, "done" }, { DROP_DECLINED, "declined" },
   { DROP_FAILED, "failed" }, { DROP_EXPIRED, "expired" }, { DROP_CLOSED, "closed" }
@@ -44,6 +44,18 @@ static const char *name_of(const label *labels, size_t count, int32_t value) {
     }
   }
   return "";
+}
+
+const char *drop_way_name(drop_way way) { return NAME_OF(WAYS, way); }
+
+static int way_of(const char *name, drop_way *out) {
+  for (size_t i = 0u; name != NULL && i < sizeof(WAYS) / sizeof(WAYS[0]); ++i) {
+    if (strcmp(WAYS[i].name, name) == 0) {
+      *out = (drop_way)WAYS[i].value;
+      return 1;
+    }
+  }
+  return 0;
 }
 
 uint64_t drop_wall_ms(void) {
@@ -76,6 +88,10 @@ void drop_release(sdk_drop *d) {
     sdk_place_close(d->place);
     sdk_object_release(d->place);
   }
+  if (d->inbox != NULL) {
+    drop_release(d->inbox);
+  }
+  free(d->circle);
   free(d->objects);
   free(d->note);
   free(d->folder);
@@ -149,7 +165,9 @@ static void standing_root(const sdk_contact *c, int ours, char root_hex[65]) {
 
 static sdk_drop *new_drop(pudn_session *s, int hosts, drop_way way) {
   sdk_drop *d = (sdk_drop *)calloc(1u, sizeof(*d));
-  if (d == NULL || sdk_random_hex(d->id, PUDN_SDK_ID_BYTES - 1u) != PUDN_SDK_OK) {
+  sdk_circle *circle = d != NULL && way == WAY_MEET ? (sdk_circle *)calloc(1u, sizeof(*circle)) : NULL;
+  if (d == NULL || (circle == NULL && way == WAY_MEET) || sdk_random_hex(d->id, PUDN_SDK_ID_BYTES - 1u) != PUDN_SDK_OK) {
+    free(circle);
     free(d);
     return NULL;
   }
@@ -159,6 +177,7 @@ static sdk_drop *new_drop(pudn_session *s, int hosts, drop_way way) {
   d->way = way;
   d->state = hosts ? DROP_WAITING : DROP_CALLING;
   d->uses = 1u;
+  d->circle = circle;
   return d;
 }
 
@@ -299,28 +318,74 @@ static void put_request(pudn_buf *b, const sdk_drop *d) {
   pudn_buf_text(b, "]");
 }
 
+/* The ways we know to a place of somebody else */
+static void known_ways(sdk_object *place, pudn_parsed_uri *out) {
+  pthread_mutex_lock(&place->lock);
+  for (uint32_t i = 0u; i < place->peer_count; ++i) {
+    const sdk_peer *p = &place->peers[i];
+    if (p->kind == PEER_DIRECT && out->peer_count < PUDN_URI_MAX_PEERS) {
+      snprintf(out->peers[out->peer_count++], sizeof(out->peers[0]), "%s", p->address);
+    } else if (p->kind == PEER_RELAY && out->relay_count < PUDN_URI_MAX_RELAYS) {
+      snprintf(out->relays[out->relay_count++], sizeof(out->relays[0]), "%s", p->address);
+    }
+  }
+  pthread_mutex_unlock(&place->lock);
+}
+
+int drop_self(const sdk_drop *circle, sdk_device *out) {
+  const sdk_drops *all = circle->session->drops;
+  sdk_invite address;
+  memset(&address, 0, sizeof(address));
+  memcpy(address.code, circle->inbox->code, sizeof(address.code));
+  sdk_object_ways(circle->inbox->place, &address.hints);
+  return circle_make(all->name, all->kind, &address, out);
+}
+
+static void put_devices(pudn_buf *b, const sdk_drop *d) {
+  const sdk_circle *c = d->circle;
+  char self[PUDN_SDK_ID_BYTES];
+  if (c == NULL || d->inbox == NULL) {
+    return;
+  }
+  circle_id(d->inbox->code, self);
+  put_text(b, "self", self);
+  put_flag(b, "here", d->hosts || c->here);
+  pudn_buf_text(b, ",\"devices\":[");
+  for (uint32_t i = 0u; i < c->count; ++i) {
+    pudn_buf_text(b, i > 0u ? "," : "");
+    circle_put(b, &c->devices[i], 0);
+  }
+  pudn_buf_text(b, "]");
+}
+
 static void put_drop(pudn_buf *b, const sdk_drop *d) {
   pudn_buf_printf(b, "{\"id\":\"%s\",\"hosts\":%s,\"way\":\"%s\",\"state\":\"%s\"", d->id, d->hosts ? "true" : "false",
                   NAME_OF(WAYS, d->way), NAME_OF(DROP_STATES, d->state));
-  if (d->code[0] != '\0') {
+  put_text(b, "circle", d->inside);
+  put_text(b, "device", d->device);
+  if (d->code[0] != '\0' && d->inside[0] == '\0' && d->device[0] == '\0') {
     char shown[SDK_CODE_BYTES + 8u];
     pudn_parsed_uri hints;
     pudn_buf link = { NULL, 0u, 0u, 0 };
     sdk_invite_show(d->code, shown);
     put_text(b, "code", shown);
-    if (d->hosts) {
+    if (d->hosts || d->circle != NULL) {
       memset(&hints, 0, sizeof(hints));
-      sdk_object_ways(d->place, &hints);
+      (d->hosts ? sdk_object_ways : known_ways)(d->place, &hints);
       memcpy(hints.name, d->session->drops->name, DROP_NAME_BYTES);
       (void)sdk_invite_link(d->code, &hints, &link);
+      if (d->circle != NULL && link.data != NULL) {
+        pudn_buf_text(&link, strchr(link.data, '?') != NULL ? "&circle=1" : "?circle=1");
+      }
       put_text(b, "link", link.data);
       pudn_buf_free(&link);
     }
   }
   put_request(b, d);
   put_text(b, "error", d->error);
+  put_devices(b, d);
   pudn_buf_text(b, ",\"guests\":[");
-  for (const sdk_guest *g = d->guests; g != NULL; g = g->next) {
+  for (const sdk_guest *g = d->circle == NULL ? d->guests : NULL; g != NULL; g = g->next) {
     put_guest(b, g);
     pudn_buf_text(b, g->next != NULL ? "," : "");
   }
@@ -336,9 +401,9 @@ static int32_t take_text(pudn_buf *b, char **out) {
   return PUDN_SDK_OK;
 }
 
-/* A standing place shows only once somebody came */
+/* A standing place or an inbox shows only once somebody came */
 static int is_shown(const sdk_drop *d) {
-  return !d->hosts || d->contact[0] == '\0' || d->guests != NULL;
+  return !d->hosts || (d->contact[0] == '\0' && d->inside[0] == '\0') || d->guests != NULL;
 }
 
 int32_t pudn_session_drops_json(pudn_session *s, char **out) {
@@ -348,6 +413,7 @@ int32_t pudn_session_drops_json(pudn_session *s, char **out) {
   pthread_mutex_lock(&all->lock);
   pudn_buf_text(&b, "{\"name\":");
   pudn_buf_json(&b, all->name);
+  put_text(&b, "device", all->kind);
   pudn_buf_text(&b, ",\"drops\":[");
   for (const sdk_drop *d = all->list; d != NULL; d = d->next) {
     if (is_shown(d)) {
@@ -404,6 +470,7 @@ static void save(pudn_session *s) {
   pudn_buf_text(&b, due ? "{\"version\":1,\"name\":" : "");
   if (due) {
     pudn_buf_json(&b, all->name);
+    put_text(&b, "device", all->kind);
     pudn_buf_text(&b, ",\"contacts\":[");
   }
   for (const sdk_contact *c = all->contacts; due && c != NULL; c = c->next) {
@@ -418,9 +485,10 @@ static void save(pudn_session *s) {
   }
   pudn_buf_text(&b, due ? "],\"drops\":[" : "");
   for (const sdk_drop *d = all->list; due && d != NULL; d = d->next) {
-    if (drop_is_live(d) && (!d->hosts || d->contact[0] == '\0')) {
+    if (drop_is_live(d) && (!d->hosts || (d->contact[0] == '\0' && d->inside[0] == '\0'))) {
       pudn_buf_printf(&b, "%s{\"hosts\":%s,\"way\":\"%s\"", sep, d->hosts ? "true" : "false", NAME_OF(WAYS, d->way));
       put_text(&b, "code", d->code);
+      put_text(&b, "device", d->device);
       put_text(&b, "root", d->place->link.root_hex); /* Finding it again takes as long as the first time */
       put_request(&b, d);
       put_ways(&b, d);
@@ -514,6 +582,10 @@ static int32_t read_gifts(const asked *a, sdk_drop *d) {
   return rc;
 }
 
+static int brings(const asked *a) {
+  return list_in(a, "objects") != NULL || list_in(a, "paths") != NULL || text_in(a, "note") != NULL;
+}
+
 static int32_t read_drop(const asked *a, int hosts, drop_way way, uint64_t lifetime_s, sdk_drop **out) {
   sdk_drop *d = new_drop(a->session, hosts, way);
   if (d == NULL) {
@@ -554,16 +626,95 @@ static int32_t tell_drop(sdk_drop *d, char **out) {
   return take_text(&b, out);
 }
 
+/* Whether others said where it is, and not the person here */
+static int was_told(const sdk_drop *d) { return d->contact[0] != '\0' || d->device[0] != '\0'; }
+
 /* Enlist while holding on to it, so that it can still be told */
 static int32_t enlist_and_tell(sdk_drop *d, const char *root, const pudn_parsed_uri *hints, char **out) {
   d->refs++;
   int32_t rc = enlist(d, root);
   if (rc == PUDN_SDK_OK && hints != NULL) {
-    sdk_finder_meet(d->session, hints, d->contact[0] != '\0');
-    (d->contact[0] != '\0' ? sdk_object_add_told : sdk_object_add_hints)(d->place, hints);
+    sdk_finder_meet(d->session, hints, was_told(d));
+    (was_told(d) ? sdk_object_add_told : sdk_object_add_hints)(d->place, hints);
   }
   rc = rc == PUDN_SDK_OK ? tell_drop(d, out) : rc;
   drop_release(d);
+  return rc;
+}
+
+/* Take one off the list; its talks notice that it is closed */
+static int32_t close_drop(pudn_session *s, int (*picks)(const sdk_drop *d, const char *id), const char *id) {
+  sdk_drops *all = s->drops;
+  int32_t rc = PUDN_SDK_ERR_NOT_FOUND;
+  for (sdk_drop *gone = NULL;;) {
+    pthread_mutex_lock(&all->lock);
+    sdk_drop **p = &all->list;
+    while (*p != NULL && !picks(*p, id)) {
+      p = &(*p)->next;
+    }
+    gone = *p;
+    if (gone != NULL) {
+      *p = gone->next;
+      drop_end(gone, DROP_CLOSED, NULL);
+      gone->state = DROP_CLOSED;
+      all->dirty = 1;
+      rc = PUDN_SDK_OK;
+    }
+    pthread_mutex_unlock(&all->lock);
+    if (gone == NULL) {
+      return rc;
+    }
+    drop_release(gone);
+  }
+}
+
+/* Every visit to a circle has an address of its own, which ends with the visit */
+static int32_t open_inbox(sdk_drop *circle, const pudn_parsed_uri *hints) {
+  char root[65];
+  sdk_drop *d = new_drop(circle->session, 1, WAY_TAKE);
+  int32_t rc = d != NULL ? copy_optional(&d->folder, circle->folder) : PUDN_SDK_ERR_OOM;
+  rc = rc == PUDN_SDK_OK ? sdk_invite_make(1, d->code) : rc;
+  rc = rc == PUDN_SDK_OK ? sdk_invite_root(d->code, root) : rc;
+  if (rc != PUDN_SDK_OK) {
+    if (d != NULL) {
+      drop_release(d);
+    }
+    return rc;
+  }
+  d->uses = DROP_FOREVER;
+  d->take_all = circle->take_all;
+  d->most_bytes = circle->most_bytes;
+  memcpy(d->inside, circle->id, sizeof(d->inside));
+  d->refs++;
+  rc = enlist(d, root);
+  if (rc != PUDN_SDK_OK) {
+    drop_release(d);
+    return rc;
+  }
+  /* Without a relay of our own we are reached where the circle meets */
+  for (uint32_t i = 0u; hints != NULL && i < hints->relay_count; ++i) {
+    sdk_object_lend(d->place, hints->relays[i], 0);
+  }
+  circle->inbox = d;
+  return PUDN_SDK_OK;
+}
+
+static int is_inbox(const sdk_drop *d, const char *id) { return strcmp(d->inside, id) == 0; }
+
+static int32_t enlist_circle(sdk_drop *d, const char *root, const pudn_parsed_uri *hints, char **out) {
+  char id[PUDN_SDK_ID_BYTES];
+  pudn_session *s = d->session;
+  memcpy(id, d->id, sizeof(id));
+  d->uses = DROP_FOREVER;
+  int32_t rc = open_inbox(d, hints);
+  if (rc != PUDN_SDK_OK) {
+    drop_release(d);
+    return rc;
+  }
+  rc = enlist_and_tell(d, root, hints, out);
+  if (rc != PUDN_SDK_OK) {
+    (void)close_drop(s, is_inbox, id);
+  }
   return rc;
 }
 
@@ -571,35 +722,55 @@ static int32_t ask_open(const asked *a, char **out) {
   const char *way = text_in(a, "way");
   char root[65];
   sdk_drop *d = NULL;
-  int gives = way != NULL ? strcmp(way, "give") == 0 : list_in(a, "objects") != NULL || list_in(a, "paths") != NULL || text_in(a, "note") != NULL;
-  if (way != NULL && !gives && strcmp(way, "take") != 0) {
+  drop_way kind = brings(a) ? WAY_GIVE : WAY_TAKE;
+  if (way != NULL && !way_of(way, &kind)) {
     return PUDN_SDK_ERR_ARG;
   }
-  int32_t rc = read_drop(a, 1, gives ? WAY_GIVE : WAY_TAKE, HOUR_MS / 1000u, &d);
+  int32_t rc = read_drop(a, 1, kind, kind == WAY_MEET ? 0u : HOUR_MS / 1000u, &d);
   if (rc != PUDN_SDK_OK) {
     return rc;
   }
   /* A place that stays open gives a searcher more time, so its code is longer */
-  int stays = d->uses != 1u || d->expires == 0u || d->expires > drop_wall_ms() + HOUR_MS;
+  int stays = kind == WAY_MEET || d->uses != 1u || d->expires == 0u || d->expires > drop_wall_ms() + HOUR_MS;
   rc = sdk_invite_make(stays, d->code);
   rc = rc == PUDN_SDK_OK ? sdk_invite_root(d->code, root) : rc;
   if (rc != PUDN_SDK_OK) {
     drop_release(d);
     return rc;
   }
-  return enlist_and_tell(d, root, NULL, out);
+  return kind == WAY_MEET ? enlist_circle(d, root, NULL, out) : enlist_and_tell(d, root, NULL, out);
+}
+
+/* The address of a device that is in a circle with this one */
+static int32_t find_device(const asked *a, const char *id, sdk_invite *out) {
+  sdk_drops *all = a->session->drops;
+  int32_t rc = PUDN_SDK_ERR_NOT_FOUND;
+  pthread_mutex_lock(&all->lock);
+  for (const sdk_drop *d = all->list; d != NULL && rc != PUDN_SDK_OK; d = d->next) {
+    const sdk_device *device = d->circle != NULL && drop_is_live(d) ? circle_find(d->circle, id) : NULL;
+    rc = device != NULL ? sdk_invite_read(device->address, out) : rc;
+  }
+  pthread_mutex_unlock(&all->lock);
+  return rc;
 }
 
 static int32_t ask_call(const asked *a, char **out) {
   const char *to = text_in(a, "to");
+  const char *device = text_in(a, "device");
+  const char *way = text_in(a, "way");
   char root[65];
   sdk_invite invite;
   sdk_drop *d = NULL;
-  if (to == NULL || sdk_invite_read(to, &invite) != PUDN_SDK_OK) {
+  drop_way kind = brings(a) ? WAY_GIVE : WAY_TAKE;
+  if ((to == NULL) == (device == NULL) || (way != NULL && !way_of(way, &kind))) {
     return PUDN_SDK_ERR_ARG;
   }
-  int gives = list_in(a, "objects") != NULL || list_in(a, "paths") != NULL || text_in(a, "note") != NULL;
-  int32_t rc = read_drop(a, 0, gives ? WAY_GIVE : WAY_TAKE, HOUR_MS / 1000u, &d);
+  int32_t rc = device != NULL ? find_device(a, device, &invite) : sdk_invite_read(to, &invite);
+  if (rc != PUDN_SDK_OK || (device != NULL && kind != WAY_GIVE)) {
+    return rc != PUDN_SDK_OK ? rc : PUDN_SDK_ERR_ARG;
+  }
+  kind = invite.circle && device == NULL ? WAY_MEET : kind;
+  rc = read_drop(a, 0, kind, kind == WAY_MEET ? 0u : HOUR_MS / 1000u, &d);
   rc = rc == PUDN_SDK_OK ? sdk_invite_root(invite.code, root) : rc;
   if (rc != PUDN_SDK_OK) {
     if (d != NULL) {
@@ -608,8 +779,9 @@ static int32_t ask_call(const asked *a, char **out) {
     return rc;
   }
   memcpy(d->code, invite.code, sizeof(d->code));
+  snprintf(d->device, sizeof(d->device), "%s", device != NULL ? device : "");
   d->uses = 1u;
-  return enlist_and_tell(d, root, &invite.hints, out);
+  return kind == WAY_MEET ? enlist_circle(d, root, &invite.hints, out) : enlist_and_tell(d, root, &invite.hints, out);
 }
 
 /* One call for every contact, so that each may be answered when that person is there */
@@ -682,38 +854,15 @@ static int32_t ask_answer(const asked *a, char **out) {
   return tell_ok(rc, out);
 }
 
-/* Take one off the list; its talks notice that it is closed */
-static int32_t close_drop(pudn_session *s, int (*picks)(const sdk_drop *d, const char *id), const char *id) {
-  sdk_drops *all = s->drops;
-  int32_t rc = PUDN_SDK_ERR_NOT_FOUND;
-  for (sdk_drop *gone = NULL;;) {
-    pthread_mutex_lock(&all->lock);
-    sdk_drop **p = &all->list;
-    while (*p != NULL && !picks(*p, id)) {
-      p = &(*p)->next;
-    }
-    gone = *p;
-    if (gone != NULL) {
-      *p = gone->next;
-      drop_end(gone, DROP_CLOSED, NULL);
-      gone->state = DROP_CLOSED;
-      all->dirty = 1;
-      rc = PUDN_SDK_OK;
-    }
-    pthread_mutex_unlock(&all->lock);
-    if (gone == NULL) {
-      return rc;
-    }
-    drop_release(gone);
-  }
+/* A circle goes together with its inbox */
+static int has_id(const sdk_drop *d, const char *id) {
+  return is_inbox(d, id) || (strcmp(d->id, id) == 0 && (!d->hosts || (d->contact[0] == '\0' && d->inside[0] == '\0')));
 }
-
-static int has_id(const sdk_drop *d, const char *id) { return strcmp(d->id, id) == 0 && (!d->hosts || d->contact[0] == '\0'); }
 static int is_for(const sdk_drop *d, const char *id) { return strcmp(d->contact, id) == 0; }
 
 static int32_t ask_close(const asked *a, char **out) {
   const char *id = text_in(a, "drop");
-  return id != NULL ? tell_ok(close_drop(a->session, has_id, id), out) : PUDN_SDK_ERR_ARG;
+  return id != NULL && id[0] != '\0' ? tell_ok(close_drop(a->session, has_id, id), out) : PUDN_SDK_ERR_ARG;
 }
 
 static int32_t ask_contact(const asked *a, char **out) {
@@ -759,11 +908,17 @@ static int32_t ask_forget(const asked *a, char **out) {
 
 static int32_t ask_name(const asked *a, char **out) {
   const char *name = text_in(a, "name");
-  if (name == NULL) {
+  const char *kind = text_in(a, "device");
+  if (name == NULL && kind == NULL) {
     return PUDN_SDK_ERR_ARG;
   }
   pthread_mutex_lock(&a->session->drops->lock);
-  sdk_text_clean(a->session->drops->name, DROP_NAME_BYTES, name, 0);
+  if (name != NULL) {
+    sdk_text_clean(a->session->drops->name, DROP_NAME_BYTES, name, 0);
+  }
+  if (kind != NULL) {
+    snprintf(a->session->drops->kind, CIRCLE_KIND_BYTES, "%s", circle_kind(kind));
+  }
   a->session->drops->dirty = 1;
   pthread_mutex_unlock(&a->session->drops->lock);
   return tell_ok(PUDN_SDK_OK, out);
@@ -789,9 +944,10 @@ static const drop_action ACTIONS[] = {
  *
  * DESCRIPTION
  *      The request is a JSON object, and so is the answer. open waits at a new
- *      place, call goes to the place of a code or link, send goes to contacts,
+ *      place, or opens a circle of devices when the way is meet, call goes to
+ *      the place of a code or link or to a device of a circle, send goes to contacts,
  *      answer decides about a guest, close ends a drop, contact changes and
- *      forget removes somebody, and name sets what others are told.
+ *      forget removes somebody, and name sets what others are told about us.
  */
 int32_t pudn_session_drop(pudn_session *s, const char *action, const char *request, char **out) {
   int32_t rc = PUDN_SDK_ERR_ARG;
@@ -845,11 +1001,13 @@ static void restore_drop(pudn_session *s, const asked *a) {
   const char *code = text_in(a, "code");
   const char *contact = text_in(a, "contact");
   const char *kept = text_in(a, "root");
+  drop_way kind = WAY_TAKE;
   char root[65];
   pudn_parsed_uri hints;
   sdk_invite invite;
   uint64_t expires = number_in(a, "expires", 0u);
-  sdk_drop *d = new_drop(s, flag_in(a, "hosts"), way != NULL && strcmp(way, "give") == 0 ? WAY_GIVE : WAY_TAKE);
+  (void)way_of(way, &kind);
+  sdk_drop *d = new_drop(s, flag_in(a, "hosts"), kind);
   if (d == NULL) {
     return;
   }
@@ -881,9 +1039,14 @@ static void restore_drop(pudn_session *s, const asked *a) {
   memset(&hints, 0, sizeof(hints));
   hints.relay_count = relays_in(a, "relays", hints.relays);
   hints.peer_count = relays_in(a, "peers", hints.peers);
+  snprintf(d->device, sizeof(d->device), "%s", text_in(a, "device") != NULL ? text_in(a, "device") : "");
+  if (kind == WAY_MEET && open_inbox(d, d->hosts ? NULL : &hints) != PUDN_SDK_OK) {
+    drop_release(d);
+    return;
+  }
   d->refs++;
   if (enlist(d, root) == PUDN_SDK_OK && !d->hosts) {
-    (d->contact[0] != '\0' ? sdk_object_add_told : sdk_object_add_hints)(d->place, &hints);
+    (was_told(d) ? sdk_object_add_told : sdk_object_add_hints)(d->place, &hints);
   }
   drop_release(d);
 }
@@ -920,6 +1083,7 @@ int32_t sdk_drops_open(pudn_session *s) {
     return PUDN_SDK_ERR_OOM;
   }
   pthread_mutex_init(&s->drops->lock, NULL);
+  snprintf(s->drops->kind, CIRCLE_KIND_BYTES, "%s", circle_kind("computer"));
   char *text = read_file(path, &len);
   pudn_json_doc *doc = text != NULL ? pudn_json_parse(text, len) : NULL;
   if (doc == NULL && access(path, F_OK) == 0) {
@@ -932,6 +1096,9 @@ int32_t sdk_drops_open(pudn_session *s) {
     static const section SECTIONS[] = { { "contacts", restore_contact }, { "drops", restore_drop } };
     asked file = { s, doc, pudn_json_root(doc) };
     sdk_text_clean(s->drops->name, DROP_NAME_BYTES, text_in(&file, "name"), 0);
+    if (text_in(&file, "device") != NULL) {
+      snprintf(s->drops->kind, CIRCLE_KIND_BYTES, "%s", circle_kind(text_in(&file, "device")));
+    }
     for (size_t i = 0u; i < sizeof(SECTIONS) / sizeof(SECTIONS[0]); ++i) {
       for (const pudn_json_node *n = list_in(&file, SECTIONS[i].list); n != NULL; n = pudn_json_next(doc, n)) {
         asked one = { s, doc, n };

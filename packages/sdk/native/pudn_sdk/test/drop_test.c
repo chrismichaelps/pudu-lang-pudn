@@ -660,6 +660,144 @@ static void test_told_relays(void) {
   printf("relays that others name [OK]\n");
 }
 
+/* The device with this name in the circle a session is in; its id, or NULL when it is not there */
+static char *device_named(pudn_session *s, const char *name, uint32_t *count) {
+  char *text = NULL;
+  char *id = NULL;
+  CHECK(pudn_session_drops_json(s, &text) == PUDN_SDK_OK);
+  pudn_json_doc *doc = pudn_json_parse(text, strlen(text));
+  CHECK(doc != NULL);
+  *count = 0u;
+  const pudn_json_node *drops = pudn_json_get(doc, pudn_json_root(doc), "drops");
+  for (const pudn_json_node *d = pudn_json_first(doc, drops); d != NULL; d = pudn_json_next(doc, d)) {
+    const pudn_json_node *devices = pudn_json_get(doc, d, "devices");
+    for (const pudn_json_node *n = devices != NULL ? pudn_json_first(doc, devices) : NULL; n != NULL; n = pudn_json_next(doc, n)) {
+      ++*count;
+      CHECK(pudn_json_get(doc, n, "address") == NULL); /* Not for screens */
+      if (strcmp(pudn_json_str(doc, n, "name"), name) == 0 && id == NULL) {
+        id = sdk_strdup(pudn_json_str(doc, n, "id"));
+      }
+    }
+  }
+  pudn_json_free(doc);
+  free(text);
+  return id;
+}
+
+/* Wait until a circle holds so many others, one of them with this name */
+static char *wait_device(pudn_session *s, const char *name, uint32_t others) {
+  for (uint32_t waited = 0u; waited < WAIT_MS; waited += 50u) {
+    uint32_t count = 0u;
+    char *id = device_named(s, name, &count);
+    if (id != NULL && count == others) {
+      return id;
+    }
+    free(id);
+    usleep(50000u);
+  }
+  CHECK(!"the device never came");
+  return NULL;
+}
+
+static void wait_devices(pudn_session *s, uint32_t others) {
+  uint32_t count = others + 1u;
+  for (uint32_t waited = 0u; count != others && waited < WAIT_MS; waited += 50u) {
+    free(device_named(s, "", &count));
+    usleep(50000u);
+  }
+  CHECK(count == others);
+}
+
+static void test_circle(void) {
+  char *told = NULL;
+  write_file("across.bin", 300000u, 61u);
+  pudn_session *desk = start("circle-desk", NULL);
+  pudn_session *lap = start("circle-lap", NULL);
+  pudn_session *hand = start("circle-hand", NULL);
+  CHECK(ask(desk, NULL, "name", "{'name':'Desk'}") == PUDN_SDK_OK);
+  CHECK(ask(lap, NULL, "name", "{'name':'Lap','device':'laptop'}") == PUDN_SDK_OK);
+  CHECK(ask(hand, NULL, "name", "{'name':'Hand','device':'phone'}") == PUDN_SDK_OK);
+  CHECK(ask(desk, NULL, "open", "{'way':'meet','note':'x'}") == PUDN_SDK_ERR_ARG);
+  CHECK(ask(desk, &told, "open", "{'way':'meet'}") == PUDN_SDK_OK);
+  char *link = member(told, "link");
+  char *circle = member(told, "id");
+  CHECK(strstr(link, "circle=1") != NULL);
+  free(told);
+
+  CHECK(ask(lap, &told, "call", "{'to':'%s'}", link) == PUDN_SDK_OK);
+  char *lap_circle = member(told, "id");
+  char *way = member(told, "way");
+  CHECK(strcmp(way, "meet") == 0);
+  free(way);
+  free(told);
+  CHECK(ask(hand, NULL, "call", "{'to':'%s','way':'meet'}", link) == PUDN_SDK_OK);
+  free(wait_device(desk, "Lap", 2u));
+  free(wait_device(hand, "Desk", 2u));
+  free(wait_device(lap, "Desk", 2u));
+
+  /* From one member to another, and the one who keeps the circle holds nothing of it */
+  char *target = wait_device(hand, "Lap", 2u);
+  CHECK(ask(hand, NULL, "call", "{'device':'%s'}", target) == PUDN_SDK_ERR_ARG);
+  CHECK(ask(hand, NULL, "call", "{'device':'0123456789abcdef','note':'x'}") == PUDN_SDK_ERR_NOT_FOUND);
+  CHECK(ask(hand, &told, "call", "{'device':'%s','paths':['^/across.bin'],'note':'Look'}", target) == PUDN_SDK_OK);
+  char *sent = member(told, "id");
+  CHECK(strstr(told, "\"code\"") == NULL);
+  free(told);
+  seen_guest g = wait_guest(lap, NULL, "asking");
+  CHECK(strcmp(g.name, "Hand") == 0 && strcmp(g.note, "Look") == 0);
+  CHECK(ask(lap, NULL, "answer", "{'guest':'%s','accept':true}", g.id) == PUDN_SDK_OK);
+  g = wait_guest(hand, sent, "delivered");
+  CHECK(g.bytes == 300000u);
+  expect_got("circle-lap", "across.bin");
+  CHECK(objects_of(desk) == 0u);
+  free(sent);
+  free(target);
+
+  /* Somebody who restarts is back by itself, and one who closes the circle is gone */
+  pudn_session_close(hand);
+  wait_devices(desk, 1u);
+  hand = start("circle-hand", NULL);
+  free(wait_device(lap, "Hand", 2u));
+  CHECK(ask(lap, NULL, "close", "{'drop':'%s'}", lap_circle) == PUDN_SDK_OK);
+  wait_devices(desk, 1u);
+  wait_devices(lap, 0u);
+  free(wait_device(hand, "Desk", 1u));
+
+  /* The end of the circle is the end for everybody */
+  CHECK(ask(desk, NULL, "close", "{'drop':'%s'}", circle) == PUDN_SDK_OK);
+  wait_devices(hand, 0u);
+  free(link);
+  free(circle);
+  free(lap_circle);
+  pudn_session_close(desk);
+  pudn_session_close(lap);
+  pudn_session_close(hand);
+  printf("a circle of devices [OK]\n");
+}
+
+static void test_devices(void) {
+  sdk_circle *c = (sdk_circle *)calloc(1u, sizeof(*c));
+  sdk_invite address;
+  sdk_device device;
+  CHECK(c != NULL);
+  memset(&address, 0, sizeof(address));
+  for (uint32_t i = 0u; i < CIRCLE_MOST_DEVICES; ++i) {
+    CHECK(sdk_invite_make(1, address.code) == PUDN_SDK_OK);
+    CHECK(circle_make("A\nname\x1b[2J", "rocket", &address, &device));
+    CHECK(strcmp(device.kind, "device") == 0 && strchr(device.name, '\n') == NULL && strchr(device.name, '\x1b') == NULL);
+    CHECK(circle_add(c, &device) == (i < CIRCLE_MOST_DEVICES - 1u));
+  }
+  uint32_t version = c->version;
+  device = c->devices[3];
+  CHECK(circle_add(c, &device) && c->version == version && c->count == CIRCLE_MOST_DEVICES - 1u);
+  circle_remove(c, device.id);
+  CHECK(c->count == CIRCLE_MOST_DEVICES - 2u && circle_find(c, device.id) == NULL && c->version != version);
+  circle_remove(c, device.id);
+  CHECK(c->count == CIRCLE_MOST_DEVICES - 2u);
+  free(c);
+  printf("a list of devices [OK]\n");
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   snprintf(g_root, sizeof(g_root), "%s", argv[1]);
@@ -668,6 +806,8 @@ int main(int argc, char **argv) {
   test_codes();
   test_clean();
   test_terms();
+  test_devices();
+  test_circle();
   test_told_relays();
   test_give();
   test_take();

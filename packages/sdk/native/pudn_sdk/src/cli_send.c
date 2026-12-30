@@ -6,13 +6,15 @@
  */
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <termios.h>
 #include <unistd.h>
 #include "cli.h"
 #include "drop.h"
 
 #define LOOK_US 250000
 
-static const char SAME_NAME[] = "Several contacts have this name. Use the id that pudn contacts shows.";
+static const char SAME_NAME[] = "Several have this name. Use the id that pudn contacts or pudn drops --json shows.";
 
 /* The one drop this command is about, looked up again and again */
 typedef struct {
@@ -38,7 +40,7 @@ static int open_view(drops_view *v) {
 }
 
 static const pudn_json_node *first_of(const drops_view *v, const pudn_json_node *node, const char *key) {
-  const pudn_json_node *list = pudn_json_get(v->doc, node, key);
+  const pudn_json_node *list = node == NULL ? NULL : pudn_json_get(v->doc, node, key);
   return list != NULL && list->kind == PUDN_JSON_ARRAY ? pudn_json_first(v->doc, list) : NULL;
 }
 
@@ -54,10 +56,29 @@ static const char *or_somebody(const char *name) {
   return name[0] != '\0' ? name : "Somebody";
 }
 
+/*
+ * One line typed after the question was shown. What was typed before it was
+ * meant for something else, and only a whole yes is a yes.
+ */
+static int typed_yes(void) {
+  char line[8] = "";
+  size_t len = 0u;
+  char c = '\0';
+  if (isatty(STDIN_FILENO)) {
+    (void)tcflush(STDIN_FILENO, TCIFLUSH);
+  }
+  while (read(STDIN_FILENO, &c, 1u) == 1 && c != '\n') {
+    if (len < sizeof(line) - 1u) {
+      line[len] = c;
+    }
+    ++len;
+  }
+  return c == '\n' && len < sizeof(line) && (strcasecmp(line, "y") == 0 || strcasecmp(line, "yes") == 0);
+}
+
 /* Show what is offered or who came, and take a yes or a no */
 static int decide(const cli_args *a, const drops_view *v, const pudn_json_node *guest, int gives) {
   char size[24];
-  char line[16] = "";
   print_clean(stderr, or_somebody(text_of(v->doc, guest, "name")));
   fprintf(stderr, gives ? " wants what you give.\n" : " sends you:\n");
   for (const pudn_json_node *n = first_of(v, guest, "items"); n != NULL; n = pudn_json_next(v->doc, n)) {
@@ -74,7 +95,8 @@ static int decide(const cli_args *a, const drops_view *v, const pudn_json_node *
     return 1;
   }
   fprintf(stderr, gives ? "Go on? [y/N] " : "Take it? [y/N] ");
-  return fgets(line, sizeof(line), stdin) != NULL && (line[0] == 'y' || line[0] == 'Y');
+  fflush(stderr);
+  return typed_yes();
 }
 
 static int answer(const cli_args *a, const char *guest, int accept) {
@@ -124,14 +146,23 @@ static void print_taken(const drops_view *v, const pudn_json_node *guest) {
   }
 }
 
+static const int ENDINGS[] = { SIGINT, SIGTERM, SIGHUP, SIGQUIT };
+
 /* Let an interrupt also end the wait for an answer that is being typed */
 static void heed_interrupt(void) {
   struct sigaction act;
   memset(&act, 0, sizeof(act));
   act.sa_handler = on_signal;
   (void)sigemptyset(&act.sa_mask);
-  (void)sigaction(SIGINT, &act, NULL);
-  (void)sigaction(SIGTERM, &act, NULL);
+  for (size_t i = 0u; i < sizeof(ENDINGS) / sizeof(ENDINGS[0]); ++i) {
+    (void)sigaction(ENDINGS[i], &act, NULL);
+  }
+}
+
+static void ignore_interrupt(void) {
+  for (size_t i = 0u; i < sizeof(ENDINGS) / sizeof(ENDINGS[0]); ++i) {
+    (void)signal(ENDINGS[i], SIG_IGN);
+  }
 }
 
 /* Ask the person here and pass the answer on; one who leaves has not answered */
@@ -155,6 +186,9 @@ static int accompany(const cli_args *a, const char *id, int gives) {
     drops_view v;
     int rc = -1;
     if (!open_view(&v)) {
+      if (g_stop) {
+        break;
+      }
       return fail("The daemon stopped.");
     }
     const pudn_json_node *d = with_text(&v, "drops", "id", id);
@@ -190,27 +224,25 @@ static int accompany(const cli_args *a, const char *id, int gives) {
   return 130;
 }
 
-/* One who came to the box, and what was told about them already */
+/* One who came, and what was told about them already */
 typedef struct {
-  char id[24];
+  char id[PUDN_SDK_ID_BYTES];
+  char name[DROP_NAME_BYTES];
   int checked;
   int ended;
-} box_guest;
+  int seen;
+} known_one;
 
-static box_guest *known_guest(box_guest known[DROP_MOST_GUESTS], const drops_view *v, const pudn_json_node *drop, const char *id) {
-  box_guest *room = NULL;
-  for (uint32_t i = 0u; i < DROP_MOST_GUESTS; ++i) {
-    const pudn_json_node *n = first_of(v, drop, "guests");
+/* The entry for this id, or a new one in the place of somebody who is gone */
+static known_one *know(known_one *known, uint32_t most, const char *id) {
+  known_one *room = NULL;
+  for (uint32_t i = 0u; i < most; ++i) {
     if (strcmp(known[i].id, id) == 0) {
       return &known[i];
     }
-    while (n != NULL && strcmp(text_of(v->doc, n, "id"), known[i].id) != 0) {
-      n = pudn_json_next(v->doc, n);
-    }
-    room = n == NULL ? &known[i] : room;
+    room = known[i].id[0] == '\0' ? &known[i] : room;
   }
   if (room != NULL) {
-    memset(room, 0, sizeof(*room));
     snprintf(room->id, sizeof(room->id), "%s", id);
   }
   return room;
@@ -234,8 +266,8 @@ static void tell_failure(const drops_view *v, const pudn_json_node *guest) {
   fputc('\n', stderr);
 }
 
-/* Ask about one guest and tell what came of it, each thing once */
-static void attend_guest(const cli_args *a, const drops_view *v, const pudn_json_node *guest, box_guest *known) {
+/* Ask about one guest and tell what came of it, each thing once. 1 when a person was asked. */
+static int attend_guest(const cli_args *a, const drops_view *v, const pudn_json_node *guest, known_one *known) {
   const char *state = text_of(v->doc, guest, "state");
   if (!known->checked && text_of(v->doc, guest, "check")[0] != '\0') {
     known->checked = 1;
@@ -243,13 +275,67 @@ static void attend_guest(const cli_args *a, const drops_view *v, const pudn_json
   }
   if (strcmp(state, "asking") == 0) {
     settle(a, v, guest, 0);
-  } else if (!known->ended && strcmp(state, "delivered") == 0) {
+    return 1;
+  }
+  if (!known->ended && strcmp(state, "delivered") == 0) {
     known->ended = 1;
     tell_arrival(v, guest);
   } else if (!known->ended && strcmp(state, "failed") == 0) {
     known->ended = 1;
     tell_failure(v, guest);
   }
+  return 0;
+}
+
+/* Everybody who came to this place. What was seen is old after a question, so it ends there. */
+static void attend(const cli_args *a, const drops_view *v, const pudn_json_node *drop, known_one known[DROP_MOST_GUESTS]) {
+  for (const pudn_json_node *n = first_of(v, drop, "guests"); n != NULL; n = pudn_json_next(v->doc, n)) {
+    known_one *one = know(known, DROP_MOST_GUESTS, text_of(v->doc, n, "id"));
+    if (one != NULL) {
+      one->seen = 1;
+    }
+  }
+  for (const pudn_json_node *n = first_of(v, drop, "guests"); n != NULL && !g_stop; n = pudn_json_next(v->doc, n)) {
+    known_one *one = know(known, DROP_MOST_GUESTS, text_of(v->doc, n, "id"));
+    if (one != NULL && attend_guest(a, v, n, one)) {
+      break;
+    }
+  }
+}
+
+static void forget_unseen(known_one *known, uint32_t most) {
+  for (uint32_t i = 0u; i < most; ++i) {
+    if (!known[i].seen) {
+      memset(&known[i], 0, sizeof(known[i]));
+    }
+    known[i].seen = 0;
+  }
+}
+
+static void tell_device(const char *name, const char *kind, const char *what) {
+  print_clean(stderr, name[0] != '\0' ? name : "Somebody");
+  fprintf(stderr, kind[0] != '\0' ? " (%s) %s.\n" : "%s %s.\n", kind, what);
+}
+
+/* Tell who came to the circle and who left it */
+static void watch_devices(const drops_view *v, const pudn_json_node *circle, known_one known[CIRCLE_MOST_DEVICES]) {
+  for (const pudn_json_node *n = first_of(v, circle, "devices"); n != NULL; n = pudn_json_next(v->doc, n)) {
+    known_one *one = know(known, CIRCLE_MOST_DEVICES, text_of(v->doc, n, "id"));
+    if (one != NULL && !one->checked) {
+      one->checked = 1;
+      snprintf(one->name, sizeof(one->name), "%s", text_of(v->doc, n, "name"));
+      tell_device(one->name, text_of(v->doc, n, "device"), "is here");
+    }
+    if (one != NULL) {
+      one->seen = 1;
+    }
+  }
+  for (uint32_t i = 0u; i < CIRCLE_MOST_DEVICES; ++i) {
+    if (known[i].id[0] != '\0' && !known[i].seen) {
+      tell_device(known[i].name, "", "left");
+    }
+  }
+  forget_unseen(known, CIRCLE_MOST_DEVICES);
 }
 
 static int close_drop(const char *id) {
@@ -262,32 +348,46 @@ static int close_drop(const char *id) {
   return rc;
 }
 
-/* Stay with a box, take from everybody who comes, and close it at the end */
-static int keep_box(const cli_args *a, const char *id) {
-  box_guest known[DROP_MOST_GUESTS];
-  memset(known, 0, sizeof(known));
-  heed_interrupt();
+/*
+ * Stay with a box or a circle, take from everybody who comes, and close it at
+ * the end. However the command is made to end, the place does not outlive it.
+ */
+static int keep_open(const cli_args *a, const char *id) {
+  known_one guests[DROP_MOST_GUESTS];
+  known_one devices[CIRCLE_MOST_DEVICES];
+  memset(guests, 0, sizeof(guests));
+  memset(devices, 0, sizeof(devices));
   while (!g_stop) {
     drops_view v;
     if (!open_view(&v)) {
+      if (g_stop) {
+        break;
+      }
       return fail("The daemon stopped.");
     }
     const pudn_json_node *d = with_text(&v, "drops", "id", id);
-    int open = d != NULL && strcmp(text_of(v.doc, d, "state"), "waiting") == 0;
-    for (const pudn_json_node *n = open ? first_of(&v, d, "guests") : NULL; n != NULL && !g_stop; n = pudn_json_next(v.doc, n)) {
-      box_guest *one = known_guest(known, &v, d, text_of(v.doc, n, "id"));
-      if (one != NULL) {
-        attend_guest(a, &v, n, one);
-      }
+    const char *state = d != NULL ? text_of(v.doc, d, "state") : "";
+    int open = strcmp(state, "waiting") == 0 || strcmp(state, "calling") == 0;
+    if (open && pudn_json_get(v.doc, d, "devices") != NULL) {
+      watch_devices(&v, d, devices);
+      d = with_text(&v, "drops", "circle", id);
+    }
+    if (open) {
+      attend(a, &v, d, guests);
+      forget_unseen(guests, DROP_MOST_GUESTS);
     }
     close_view(&v);
     if (!open) {
-      return fail("The box was closed.");
+      return fail("It was closed.");
     }
     usleep(LOOK_US);
   }
-  fprintf(stderr, "\nThe box is closed.\n");
-  return close_drop(id);
+  ignore_interrupt();
+  int rc = close_drop(id);
+  if (rc == 0) {
+    fprintf(stderr, "\nIt is closed.\n");
+  }
+  return rc;
 }
 
 /* The files and words of a command as members of a request */
@@ -351,6 +451,32 @@ static char *find_contact(const char *who, int *many) {
   return id;
 }
 
+/* The id of a device that is in a circle with us, by its id or name */
+static char *find_device(const char *who, int *many) {
+  drops_view v;
+  char *id = NULL;
+  uint32_t same = 0u;
+  if (!open_view(&v)) {
+    return NULL;
+  }
+  for (const pudn_json_node *d = first_of(&v, v.root, "drops"); d != NULL; d = pudn_json_next(v.doc, d)) {
+    for (const pudn_json_node *n = first_of(&v, d, "devices"); n != NULL; n = pudn_json_next(v.doc, n)) {
+      if (strcmp(text_of(v.doc, n, "id"), who) == 0 || strcmp(text_of(v.doc, n, "name"), who) == 0) {
+        same += id == NULL || strcmp(id, text_of(v.doc, n, "id")) != 0;
+        free(id);
+        id = sdk_strdup(text_of(v.doc, n, "id"));
+      }
+    }
+  }
+  close_view(&v);
+  *many = same > 1u;
+  if (*many) {
+    free(id);
+    id = NULL;
+  }
+  return id;
+}
+
 static char *first_drop(const char *text) {
   pudn_json_doc *doc = pudn_json_parse(text, strlen(text));
   const pudn_json_node *list = doc != NULL ? pudn_json_get(doc, pudn_json_root(doc), "drops") : NULL;
@@ -374,13 +500,14 @@ int cmd_send(const cli_args *a) {
     return rc;
   }
   int many = 0;
-  char *contact = a->to != NULL ? find_contact(a->to, &many) : NULL;
+  char *device = a->to != NULL ? find_device(a->to, &many) : NULL;
+  char *contact = a->to != NULL && device == NULL && !many ? find_contact(a->to, &many) : NULL;
   if (many) {
     return fail(SAME_NAME);
   }
-  pudn_buf_text(&body, contact != NULL ? "{\"contacts\":[" : a->to != NULL ? "{\"to\":" : "{\"way\":\"give\"");
+  pudn_buf_text(&body, contact != NULL ? "{\"contacts\":[" : device != NULL ? "{\"device\":" : a->to != NULL ? "{\"to\":" : "{\"way\":\"give\"");
   if (a->to != NULL) {
-    pudn_buf_json(&body, contact != NULL ? contact : a->to);
+    pudn_buf_json(&body, contact != NULL ? contact : device != NULL ? device : a->to);
     pudn_buf_text(&body, contact != NULL ? "]" : "");
   }
   rc = put_gifts(a, &body) ? 0 : fail("One of the files cannot be read.");
@@ -397,6 +524,7 @@ int cmd_send(const cli_args *a) {
     }
     rc = a->detach || id == NULL ? id == NULL : accompany(a, id, 1);
   }
+  free(device);
   free(contact);
   free(id);
   free(text);
@@ -425,13 +553,51 @@ int cmd_receive(const cli_args *a) {
     pudn_buf_json(&body, to);
   }
   pudn_buf_printf(&body, ",\"remember\":%s}", a->remember ? "true" : "false");
+  if (a->box && !a->detach) {
+    heed_interrupt(); /* From before it is open, so that it is always closed */
+  }
   int rc = body.failed ? fail("Out of memory.") : request("POST", calls ? "/drops/call" : "/drops/open", body.data, &text);
   if (rc == 0) {
     id = member(text, "id");
     if (!calls) {
       (void)tell_code(a, text);
     }
-    rc = id == NULL ? 1 : a->detach ? 0 : a->box ? keep_box(a, id) : accompany(a, id, 0);
+    rc = id == NULL ? 1 : a->detach ? 0 : a->box ? keep_open(a, id) : accompany(a, id, 0);
+  }
+  free(to);
+  free(id);
+  free(text);
+  pudn_buf_free(&body);
+  return rc;
+}
+
+/* Open a circle, or join the one of a code or link, and stay in it */
+int cmd_circle(const cli_args *a) {
+  pudn_buf body = { NULL, 0u, 0u, 0 };
+  char *text = NULL;
+  int joins = a->operand_count > 0;
+  if (a->detach && !a->yes) {
+    return fail("Nobody could answer for a circle left alone. Add --yes to take everything.");
+  }
+  char *to = a->to != NULL ? absolute(a->to) : NULL;
+  pudn_buf_printf(&body, "{\"way\":\"meet\",\"takeAll\":%s", a->yes ? "true" : "false");
+  if (joins) {
+    pudn_buf_text(&body, ",\"to\":");
+    pudn_buf_json(&body, a->operands[0]);
+  }
+  if (to != NULL) {
+    pudn_buf_text(&body, ",\"downloadDir\":");
+    pudn_buf_json(&body, to);
+  }
+  pudn_buf_text(&body, "}");
+  if (!a->detach) {
+    heed_interrupt();
+  }
+  int rc = body.failed ? fail("Out of memory.") : request("POST", joins ? "/drops/call" : "/drops/open", body.data, &text);
+  char *id = rc == 0 ? member(text, "id") : NULL;
+  if (rc == 0) {
+    (void)tell_code(a, text);
+    rc = id == NULL ? 1 : a->detach ? 0 : keep_open(a, id);
   }
   free(to);
   free(id);

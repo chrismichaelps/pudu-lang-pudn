@@ -22,6 +22,7 @@
 #define STILL_MS 5000u              /* How often the one who waits is told so */
 #define ASK_MS (10u * 60u * 1000u)
 #define TELL_MS 1000u
+#define ROSTER_MS 500u              /* Between two tellings of who is there */
 #define NONCE_HEX 64u
 #define FROM_AFAR "8.0.0.1"         /* Stands for a giver we cannot see: such a one may name public addresses only */
 
@@ -599,6 +600,159 @@ static talk_end take(talk *t) {
   return TALK_PASSED;
 }
 
+/* Being in a circle */
+
+/* Keep of an address what may be told, and make a device of it */
+static int read_device(const talk *t, const message *m, const pudn_json_node *node, sdk_device *out) {
+  sdk_invite address;
+  const char *link = node->kind == PUDN_JSON_OBJECT ? pudn_json_str(m->doc, node, "address") : NULL;
+  if (link == NULL || sdk_invite_read(link, &address) != PUDN_SDK_OK || strlen(address.code) != SDK_CODE_LONG) {
+    return 0;
+  }
+  address.hints.peer_count = keep_allowed(t, address.hints.peers, address.hints.peer_count, 0);
+  address.hints.relay_count = keep_allowed(t, address.hints.relays, address.hints.relay_count, 1);
+  return circle_make(pudn_json_str(m->doc, node, "name"), pudn_json_str(m->doc, node, "device"), &address, out);
+}
+
+static int say_self(talk *t) {
+  pudn_buf b = { NULL, 0u, 0u, 0 };
+  sdk_device self;
+  for (uint32_t i = 0u; i < t->lent.relay_count; ++i) {
+    sdk_object_lend(t->drop->inbox->place, t->lent.relays[i], (int)(t->lent_told >> i & 1u));
+  }
+  pthread_mutex_lock(&t->session->drops->lock);
+  int ok = drop_self(t->drop, &self);
+  pthread_mutex_unlock(&t->session->drops->lock);
+  pudn_buf_text(&b, "{\"say\":\"here\",\"self\":");
+  circle_put(&b, &self, 1);
+  pudn_buf_text(&b, "}");
+  if (!ok) {
+    pudn_buf_free(&b);
+    return 0;
+  }
+  return say(t, &b);
+}
+
+/* Everybody but the one who is told */
+static int say_circle(talk *t, const char *to, uint32_t *version) {
+  pudn_buf b = { NULL, 0u, 0u, 0 };
+  sdk_device self;
+  pudn_buf_text(&b, "{\"say\":\"circle\",\"devices\":[");
+  pthread_mutex_lock(&t->session->drops->lock);
+  const sdk_circle *c = t->drop->circle;
+  int ok = drop_self(t->drop, &self);
+  *version = c->version;
+  circle_put(&b, &self, 1);
+  for (uint32_t i = 0u; i < c->count; ++i) {
+    if (strcmp(c->devices[i].id, to) != 0) {
+      pudn_buf_text(&b, ",");
+      circle_put(&b, &c->devices[i], 1);
+    }
+  }
+  pthread_mutex_unlock(&t->session->drops->lock);
+  pudn_buf_text(&b, "]}");
+  if (!ok) {
+    pudn_buf_free(&b);
+    return 0;
+  }
+  return say(t, &b);
+}
+
+/* A member says who it is; its address is the same for the whole visit */
+static int hear_self(talk *t, const message *m, char id[PUDN_SDK_ID_BYTES]) {
+  sdk_device device;
+  char ours[PUDN_SDK_ID_BYTES];
+  const pudn_json_node *self = pudn_json_get(m->doc, m->root, "self");
+  if (self == NULL) {
+    return 1;
+  }
+  circle_id(t->drop->inbox->code, ours);
+  if (!read_device(t, m, self, &device) || strcmp(device.id, ours) == 0 || (id[0] != '\0' && strcmp(id, device.id) != 0)) {
+    return 0;
+  }
+  pthread_mutex_lock(&t->session->drops->lock);
+  /* Members know the addresses of each other, so one that is here belongs to the line that told it first */
+  int ok = (id[0] != '\0' || circle_find(t->drop->circle, device.id) == NULL) && circle_add(t->drop->circle, &device);
+  pthread_mutex_unlock(&t->session->drops->lock);
+  if (ok) {
+    memcpy(id, device.id, sizeof(device.id)); /* Only what this line added goes with it */
+  }
+  return ok;
+}
+
+static int hear_circle(talk *t, const message *m) {
+  const pudn_json_node *list = pudn_json_get(m->doc, m->root, "devices");
+  uint32_t count = 0u;
+  if (list == NULL || list->kind != PUDN_JSON_ARRAY || list->count > CIRCLE_MOST_DEVICES) {
+    return 0;
+  }
+  sdk_device *devices = (sdk_device *)calloc((size_t)list->count + 1u, sizeof(*devices));
+  for (const pudn_json_node *n = devices != NULL ? pudn_json_first(m->doc, list) : NULL; n != NULL; n = pudn_json_next(m->doc, n)) {
+    count += read_device(t, m, n, &devices[count]) != 0;
+  }
+  if (devices != NULL) {
+    pthread_mutex_lock(&t->session->drops->lock);
+    circle_replace(t->drop->circle, devices, count);
+    t->drop->circle->here = 1;
+    pthread_mutex_unlock(&t->session->drops->lock);
+  }
+  free(devices);
+  return devices != NULL;
+}
+
+/*
+ * Stay in a circle until the line breaks. The one who keeps it tells who is
+ * there after each change, and both ends say now and then that they are here.
+ */
+static talk_end dwell(talk *t) {
+  char id[PUDN_SDK_ID_BYTES] = "";
+  uint32_t version = 0u;
+  int told = 0;
+  int ok = t->hosts || say_self(t);
+  uint64_t said = sdk_now_ms();
+  uint64_t heard = said;
+  uint64_t listed = 0u;
+  set_state(t, GUEST_WAITING);
+  while (ok) {
+    int came = listen_for(t, SDK_TICK_MS);
+    uint64_t now = sdk_now_ms();
+    message m;
+    if (came < 0 || now - heard >= HEAR_MS) {
+      break;
+    }
+    if (came > 0) {
+      ok = hear(t, &m);
+      if (ok) {
+        heard = now;
+        ok = t->hosts ? strcmp(m.says, "here") == 0 && hear_self(t, &m, id) :
+             strcmp(m.says, "circle") == 0 ? hear_circle(t, &m) : strcmp(m.says, "here") == 0;
+        message_free(&m);
+      }
+    }
+    pthread_mutex_lock(&t->session->drops->lock);
+    int changed = !told || version != t->drop->circle->version;
+    pthread_mutex_unlock(&t->session->drops->lock);
+    if (ok && t->hosts && id[0] != '\0' && changed && now - listed >= ROSTER_MS) {
+      ok = say_circle(t, id, &version);
+      told = 1;
+      listed = said = now;
+    }
+    if (ok && now - said >= STILL_MS) {
+      ok = t->hosts ? say_word(t, "here") : say_self(t);
+      said = now;
+    }
+  }
+  pthread_mutex_lock(&t->session->drops->lock);
+  if (t->hosts) {
+    circle_remove(t->drop->circle, id);
+  } else {
+    t->drop->circle->here = 0;
+    t->drop->circle->count = 0u;
+  }
+  pthread_mutex_unlock(&t->session->drops->lock);
+  return TALK_BROKEN;
+}
+
 /* The greeting */
 
 static void put_self(pudn_buf *b, const talk *t) {
@@ -695,7 +849,7 @@ static talk_end greet_host(talk *t) {
     return TALK_BROKEN;
   }
   commit_to(nonce, commit);
-  pudn_buf_printf(&b, "{\"say\":\"hello\",\"way\":\"%s\",\"commit\":\"%s\"", t->gives ? "give" : "take", commit);
+  pudn_buf_printf(&b, "{\"say\":\"hello\",\"way\":\"%s\",\"commit\":\"%s\"", drop_way_name(t->drop->way), commit);
   put_self(&b, t);
   pudn_buf_text(&b, "}");
   if (!say(t, &b)) {
@@ -779,8 +933,32 @@ static void conclude(talk *t, talk_end end) {
   pthread_mutex_unlock(&t->session->drops->lock);
 }
 
+typedef struct {
+  drop_way way;
+  drop_way other;                   /* What the other end has to want */
+  talk_end (*act)(talk *t);
+  void (*follow)(talk *t);          /* What is left after an agreement */
+  uint32_t most;                    /* People at once */
+  const char *otherwise;            /* Told to who wants something else */
+} part;
+
+static const part PARTS[] = {
+  { WAY_GIVE, WAY_TAKE, give, watch_taker, DROP_MOST_GUESTS, "They have something to give and take nothing here." },
+  { WAY_TAKE, WAY_GIVE, take, report, DROP_MOST_GUESTS, "They wait to be given something." },
+  { WAY_MEET, WAY_MEET, dwell, NULL, CIRCLE_MOST_DEVICES - 1u, "This is a circle of devices. Join it to send." }
+};
+
+static const part *part_of(const sdk_drop *d) {
+  size_t i = 0u;
+  while (i + 1u < sizeof(PARTS) / sizeof(PARTS[0]) && PARTS[i].way != d->way) {
+    ++i;
+  }
+  return &PARTS[i];
+}
+
 static talk_end converse(talk *t, talk_end greeted) {
-  talk_end end = greeted == TALK_PASSED ? (t->gives ? give(t) : take(t)) : greeted;
+  const part *ours = part_of(t->drop);
+  talk_end end = greeted == TALK_PASSED ? ours->act(t) : greeted;
   if (end == TALK_REFUSED && t->gives) {
     pudn_buf b = { NULL, 0u, 0u, 0 };
     pudn_buf_text(&b, "{\"say\":\"refused\",\"why\":");
@@ -789,14 +967,19 @@ static talk_end converse(talk *t, talk_end greeted) {
     (void)say(t, &b);
   }
   conclude(t, end);
-  if (end == TALK_PASSED) {
-    (t->gives ? watch_taker : report)(t);
+  if (end == TALK_PASSED && ours->follow != NULL) {
+    ours->follow(t);
   }
   return end;
 }
 
 /* Told apart from a refusal, because trying again helps */
 static const char BUSY[] = "busy";
+
+/* Those who stay in a circle do not take the room of those who send */
+static uint32_t *seats(sdk_drops *all, const sdk_drop *d) {
+  return d->circle != NULL ? &all->stays : &all->talks;
+}
 
 /* A limited drop is not promised to more guests than it has uses */
 static const char *admit(talk *t, const char *root_hex, const char *way) {
@@ -809,10 +992,11 @@ static const char *admit(talk *t, const char *root_hex, const char *way) {
   if (d == NULL || (d->expires != 0u && drop_wall_ms() >= d->expires)) {
     return "Nobody waits here any more.";
   }
-  if (way == NULL || strcmp(way, d->way == WAY_GIVE ? "take" : "give") != 0) {
-    return d->way == WAY_GIVE ? "They have something to give and take nothing here." : "They wait to be given something.";
+  const part *ours = part_of(d);
+  if (way == NULL || strcmp(way, drop_way_name(ours->other)) != 0) {
+    return ours->otherwise;
   }
-  if (busy >= DROP_MOST_GUESTS || (d->uses != DROP_FOREVER && busy >= d->uses) || all->talks >= DROP_MOST_TALKS) {
+  if (busy >= ours->most || (d->uses != DROP_FOREVER && busy >= d->uses) || *seats(all, d) >= DROP_MOST_TALKS) {
     return BUSY;
   }
   t->guest = drop_guest(d);
@@ -822,13 +1006,13 @@ static const char *admit(talk *t, const char *root_hex, const char *way) {
   t->drop = d;
   t->gives = d->way == WAY_GIVE;
   d->refs++;
-  all->talks++;
+  ++*seats(all, d);
   return NULL;
 }
 
 static void leave(talk *t) {
   pthread_mutex_lock(&t->session->drops->lock);
-  t->session->drops->talks--;
+  --*seats(t->session->drops, t->drop);
   pthread_mutex_unlock(&t->session->drops->lock);
 }
 
@@ -885,7 +1069,7 @@ talk_end sdk_talk_call(sdk_drop *d, pudn_secure_conn *conn, int relayed) {
   pthread_mutex_unlock(&d->place->lock);
   pthread_mutex_lock(&all->lock);
   t.guest = drop_is_live(d) ? drop_guest(d) : NULL;
-  all->talks += t.guest != NULL;
+  *seats(all, d) += t.guest != NULL;
   pthread_mutex_unlock(&all->lock);
   if (t.guest == NULL) {
     return TALK_BROKEN;

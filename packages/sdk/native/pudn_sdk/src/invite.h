@@ -18,6 +18,7 @@
 typedef struct {
   char code[SDK_CODE_BYTES];
   pudn_parsed_uri hints;            /* Only its name, peers and relays */
+  int circle;                       /* It leads to a circle of devices */
 } sdk_invite;
 
 int32_t sdk_invite_make(int stays_open, char code[SDK_CODE_BYTES]);

@@ -15,6 +15,7 @@
 #define PUDN_SDK_DROP_H
 
 #include "engine.h"
+#include "circle.h"
 #include "invite.h"
 
 #define DROP_MOST_ITEMS 32u
@@ -26,7 +27,7 @@
 #define DROP_NOTE_BYTES 4001u
 #define DROP_FOREVER UINT32_MAX
 
-typedef enum { WAY_GIVE = 0, WAY_TAKE = 1 } drop_way;
+typedef enum { WAY_GIVE = 0, WAY_TAKE = 1, WAY_MEET = 2 } drop_way;
 typedef enum { DROP_WAITING = 0, DROP_CALLING, DROP_DONE, DROP_DECLINED, DROP_FAILED, DROP_EXPIRED, DROP_CLOSED } drop_state;
 typedef enum { GUEST_GREETING = 0, GUEST_ASKING, GUEST_WAITING, GUEST_MOVING, GUEST_PASSED, GUEST_DELIVERED, GUEST_DECLINED, GUEST_FAILED } guest_state;
 typedef enum { ANSWER_NONE = 0, ANSWER_YES, ANSWER_NO } guest_answer;
@@ -79,6 +80,10 @@ typedef struct sdk_drop {
   int remember;
   sdk_guest *guests;                /* Newest first */
   uint32_t dials;
+  sdk_circle *circle;               /* Who is there, when this is a circle */
+  struct sdk_drop *inbox;           /* Where the devices of our circle call us */
+  char inside[PUDN_SDK_ID_BYTES];   /* The circle this is the inbox of */
+  char device[PUDN_SDK_ID_BYTES];   /* The device of a circle this calls */
   int talking;                      /* A caller speaks with one guest only */
   char error[96];
 } sdk_drop;
@@ -102,7 +107,9 @@ struct sdk_drops {
   sdk_drop *list;
   sdk_contact *contacts;
   char name[DROP_NAME_BYTES];       /* What others are told */
+  char kind[CIRCLE_KIND_BYTES];     /* What this device is */
   uint32_t talks;
+  uint32_t stays;                   /* Lines to and from circles */
   uint32_t dials;
   int dirty;
 };
@@ -113,6 +120,9 @@ typedef enum { TALK_PASSED = 0, TALK_DECLINED, TALK_REFUSED, TALK_BROKEN } talk_
 uint64_t drop_wall_ms(void);
 void drop_release(sdk_drop *d);
 int drop_is_live(const sdk_drop *d);
+const char *drop_way_name(drop_way way);
+/* How the other devices of a circle see this one */
+int drop_self(const sdk_drop *circle, sdk_device *out);
 /* All with the lock held */
 sdk_drop *drop_at_place(sdk_drops *all, const char *root_hex);
 sdk_contact *drop_contact(sdk_drops *all, const char *id);

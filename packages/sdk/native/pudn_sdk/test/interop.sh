@@ -98,3 +98,27 @@ CODE="$("${PUDN}" receive --box --detach --yes | head -1)"
 "${PUDN}" drops "${CODE}" --close
 if "${PUDN}" drops | grep -q waiting; then exit 1; fi
 echo "  [OK] a box left alone needs --yes, and can be found and closed"
+
+# Two devices see each other in a circle, and one sends to the other by picking it
+"${PUDN}" circle < "${WORK}/answers" > "${WORK}/circle.out" 2> "${WORK}/circle.err" &
+BOX_PID=$!
+wait_for "circle=1" "${WORK}/circle.out"
+LINK="$(grep -o 'pudn://[^ ]*' "${WORK}/circle.out" | head -1)"
+second circle "${LINK}" --yes --detach > "${WORK}/joined.out"
+wait_for "is here" "${WORK}/circle.err"
+for _ in $(seq 100); do
+  DEVICE="$(second drops --json | sed -n 's/.*"devices":\[{[^]]*"id":"\([0-9a-f]*\)"}\].*/\1/p')"
+  if [[ -n "${DEVICE}" ]]; then break; fi
+  sleep 0.1
+done
+echo "picked" > "${WORK}/picked.txt"
+echo y >&3
+second send "${WORK}/picked.txt" --to "${DEVICE}" > "${WORK}/give.log" 2>&1
+wait_for "picked.txt" "${WORK}/circle.out"
+cmp "${WORK}/picked.txt" "${WORK}/downloads/picked.txt"
+second stop > /dev/null
+wait_for "left" "${WORK}/circle.err"
+kill -HUP "${BOX_PID}"
+wait "${BOX_PID}"
+if "${PUDN}" drops | grep -q waiting; then exit 1; fi
+echo "  [OK] devices of a circle see each other come and go, and send by picking one"
