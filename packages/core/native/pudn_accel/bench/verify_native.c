@@ -199,6 +199,23 @@ static void verify_rfc8439_aead(void) {
 /*
  * Checks RFC 5869 Test Cases 1 and 3 plus boundary rejections.
  */
+/* RFC 8018 with the usual test inputs, and with the longest ones allowed */
+static void verify_stretch(void) {
+  static const struct { const char *secret; const char *salt; uint32_t rounds; uint8_t want[32]; } CASES[] = {
+    { "password", "salt", 1u, { 0x12u, 0x0fu, 0xb6u, 0xcfu, 0xfcu, 0xf8u, 0xb3u, 0x2cu, 0x43u, 0xe7u, 0x22u, 0x52u, 0x56u, 0xc4u, 0xf8u, 0x37u, 0xa8u, 0x65u, 0x48u, 0xc9u, 0x2cu, 0xccu, 0x35u, 0x48u, 0x08u, 0x05u, 0x98u, 0x7cu, 0xb7u, 0x0bu, 0xe1u, 0x7bu } },
+    { "password", "salt", 4096u, { 0xc5u, 0xe4u, 0x78u, 0xd5u, 0x92u, 0x88u, 0xc8u, 0x41u, 0xaau, 0x53u, 0x0du, 0xb6u, 0x84u, 0x5cu, 0x4cu, 0x8du, 0x96u, 0x28u, 0x93u, 0xa0u, 0x01u, 0xceu, 0x4eu, 0x11u, 0xa4u, 0x96u, 0x38u, 0x73u, 0xaau, 0x98u, 0x13u, 0x4au } },
+    { "0000000000000000000000000000000000000000000000000000000000000000", "ssssssssssssssssssssssssssssssssssssssssssssssss", 3u, { 0x64u, 0x01u, 0xd6u, 0xa9u, 0xceu, 0xb3u, 0x2cu, 0xf5u, 0x82u, 0xeau, 0x68u, 0x98u, 0xeeu, 0x03u, 0x20u, 0x87u, 0x37u, 0xbfu, 0xbdu, 0xc0u, 0x35u, 0x6au, 0xbcu, 0xa7u, 0x46u, 0xd3u, 0x39u, 0x6bu, 0x54u, 0xe3u, 0x75u, 0x78u } }
+  };
+  uint8_t out[32];
+  for (size_t i = 0; i < sizeof(CASES) / sizeof(CASES[0]); ++i) {
+    assert(pudn_accel_stretch_sha256(out, (const uint8_t *)CASES[i].secret, strlen(CASES[i].secret), (const uint8_t *)CASES[i].salt, strlen(CASES[i].salt), CASES[i].rounds) == PUDN_RC_OK);
+    assert(memcmp(out, CASES[i].want, sizeof(out)) == 0);
+  }
+  assert(pudn_accel_stretch_sha256(out, out, 65u, out, 4u, 1u) == PUDN_RC_INVALID_ARG);
+  assert(pudn_accel_stretch_sha256(out, out, 4u, out, 49u, 1u) == PUDN_RC_INVALID_ARG);
+  assert(pudn_accel_stretch_sha256(out, out, 4u, out, 4u, 0u) == PUDN_RC_INVALID_ARG);
+}
+
 static void verify_rfc5869_hkdf(void) {
   uint8_t ikm[22];
   memset(ikm, 0x0bu, sizeof(ikm));
@@ -445,6 +462,7 @@ int main(void) {
   verify_sha256_and_merkle();
   verify_rfc4231_hmac();
   verify_rfc8439_aead();
+  verify_stretch();
   verify_rfc5869_hkdf();
   verify_curve25519_rfcs();
   verify_lz_and_entropy();

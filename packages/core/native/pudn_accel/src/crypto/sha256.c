@@ -235,6 +235,87 @@ int32_t pudn_accel_sha256_raw(uint8_t out[32], const uint8_t *data, size_t len) 
   return PUDN_RC_OK;
 }
 
+static void write_state(const uint32_t state[8], uint8_t out[32]) {
+  for (int i = 0; i < 8; ++i) {
+    out[i * 4] = (uint8_t)(state[i] >> 24);
+    out[i * 4 + 1] = (uint8_t)(state[i] >> 16);
+    out[i * 4 + 2] = (uint8_t)(state[i] >> 8);
+    out[i * 4 + 3] = (uint8_t)(state[i]);
+  }
+}
+
+/* Begin a hash with one block of the secret, so each round costs two blocks and not four */
+static void begin_keyed(uint32_t state[8], const uint8_t *secret, size_t len, uint8_t pad) {
+  static const uint32_t FIRST[8] = {
+    0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+    0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+  };
+  uint8_t block[64];
+  for (size_t i = 0; i < sizeof(block); ++i) {
+    block[i] = (uint8_t)((i < len ? secret[i] : 0u) ^ pad);
+  }
+  memcpy(state, FIRST, sizeof(FIRST));
+  sha256_transform(state, block);
+}
+
+/* The last block of a hash that began with one block of the secret */
+static void end_keyed(const uint32_t begun[8], const uint8_t *text, size_t len, uint8_t out[32]) {
+  uint32_t state[8];
+  uint8_t block[64] = {0u};
+  size_t bits = (64u + len) * 8u;
+  memcpy(block, text, len);
+  block[len] = 0x80u;
+  block[62] = (uint8_t)(bits >> 8);
+  block[63] = (uint8_t)bits;
+  memcpy(state, begun, sizeof(state));
+  sha256_transform(state, block);
+  write_state(state, out);
+}
+
+/*
+ * NAME
+ *      pudn_accel_stretch_sha256 - make a short secret expensive to guess
+ *
+ * SYNOPSIS
+ *      int32_t pudn_accel_stretch_sha256(uint8_t out[32],
+ *                                        const uint8_t *secret, size_t secret_len,
+ *                                        const uint8_t *salt, size_t salt_len,
+ *                                        uint32_t rounds);
+ *
+ * DESCRIPTION
+ *      The first 32 bytes of PBKDF2 with HMAC-SHA-256 (RFC 8018). Touches no
+ *      staging arena, so threads may use it at once. The secret may have up to
+ *      64 bytes and the salt up to 48.
+ *
+ * RETURN VALUE
+ *      Returns PUDN_RC_OK, or PUDN_RC_INVALID_ARG on bad lengths.
+ */
+int32_t pudn_accel_stretch_sha256(uint8_t out[32], const uint8_t *secret, size_t secret_len, const uint8_t *salt, size_t salt_len, uint32_t rounds) {
+  uint32_t inner[8];
+  uint32_t outer[8];
+  uint8_t turn[52] = {0u};
+  if (out == NULL || secret == NULL || (salt == NULL && salt_len > 0u) || secret_len > 64u || salt_len > 48u || rounds == 0u) {
+    return PUDN_RC_INVALID_ARG;
+  }
+  begin_keyed(inner, secret, secret_len, 0x36u);
+  begin_keyed(outer, secret, secret_len, 0x5cu);
+  if (salt_len > 0u) {
+    memcpy(turn, salt, salt_len);
+  }
+  turn[salt_len + 3u] = 1u;
+  end_keyed(inner, turn, salt_len + 4u, turn);
+  end_keyed(outer, turn, 32u, turn);
+  memcpy(out, turn, 32u);
+  for (uint32_t i = 1u; i < rounds; ++i) {
+    end_keyed(inner, turn, 32u, turn);
+    end_keyed(outer, turn, 32u, turn);
+    for (int k = 0; k < 32; ++k) {
+      out[k] ^= turn[k];
+    }
+  }
+  return PUDN_RC_OK;
+}
+
 static void to_lower_hex32(const uint8_t digest[32], uint8_t hex64[64]) {
   static const char HEX[17] = "0123456789abcdef";
   for (int i = 0; i < 32; ++i) {
