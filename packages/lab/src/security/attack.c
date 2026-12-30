@@ -472,7 +472,7 @@ static void directory_amplifier(victim *v) {
   net_close(fd);
 }
 
-/* A record needs the token that was sent to that address, so nobody lists another */
+/* A record needs the token that was sent to its address */
 static void directory_forged_token(victim *v) {
   uint8_t find[DIRECTORY_FIND];
   uint8_t announce[DIRECTORY_ANNOUNCE];

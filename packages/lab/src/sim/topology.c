@@ -67,7 +67,7 @@ WITH_PEERS(star) {
   }
 }
 
-/* A full mesh of many thousands would be nothing but its list */
+/* Largest full mesh */
 #define MESH_MOST 512u
 WITH_PEERS(mesh) {
   if (count > MESH_MOST) {

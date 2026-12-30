@@ -110,12 +110,10 @@ typedef struct {
   uint32_t sessions;
   uint64_t bandwidth;
   uint64_t queue;
-  uint32_t pending;
   uint64_t idle;
   uint64_t lifetime;
   uint64_t request;        /* Largest message carried, in bytes */
   uint64_t certificate;    /* Valid for this long, 0 for ever */
-  uint64_t host_bandwidth;
   uint32_t host_connections;
 } lab_relay_limits;
 
@@ -234,6 +232,8 @@ int scenario_change(json *document, const char *place, const char *value, char w
 lab_scenario *scenario_load(const char *path, char why[256]);
 lab_scenario *scenario_from(json *document, char why[256]);
 void scenario_free(lab_scenario *scenario);
+/* Lists the settings of the document that have no effect in its mode */
+void scenario_unused(const lab_scenario *scenario, lab_text *out);
 int scenario_group(const lab_scenario *scenario, const char *name);
 uint32_t scenario_group_of(const lab_scenario *scenario, uint32_t node);
 /* The line from one group to another */

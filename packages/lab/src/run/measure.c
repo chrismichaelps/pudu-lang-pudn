@@ -105,7 +105,7 @@ static sample *repeat(const benchmark_plan *plan, const char *implementation, co
       return s;
     }
 
-    /* The first implementation and the second get the same seeds, so that only the program differs */
+    /* All implementations get the same seeds */
     (void)lab_format(seed, sizeof(seed), "%.0f", json_num(document, "seed", 1.0) + i);
     (void)scenario_change(document, "seed", seed, why);
     experiment_run(document, plan->path, options, &out);

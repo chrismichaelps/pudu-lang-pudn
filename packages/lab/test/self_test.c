@@ -19,6 +19,8 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "digest.h"
@@ -75,7 +77,7 @@ static void test_schedule(void) {
   lab_free(queue.events);
 }
 
-/* The same numbers for the same seed, with the first ones known, as they must not change between versions */
+/* The same numbers for the same seed, with the first ones known */
 static void test_random(void) {
   lab_random one = lab_random_from(7u, "lines");
   lab_random two = lab_random_from(7u, "lines");
@@ -118,7 +120,7 @@ typedef struct {
 } line_result;
 
 static line_result send_many(const lab_link *link, uint32_t messages, uint64_t bytes, uint64_t gap, int reliable) {
-  line_state state = { 0u, 0u, 0u, 0u };
+  line_state state = { 0u, 0u, 0u, 0u, 0u };
   lab_random random = lab_random_from(3u, "test");
   line_result r;
   uint64_t before = 0u;
@@ -209,7 +211,9 @@ static void test_documents(void) {
     "", "[]", "{", "{\"schema\":2}", "{\"schema\":1,\"id\":\"A\"}", SCENARIO(",\"nobody\":1"), SCENARIO(",\"seed\":-1"), SCENARIO(",\"seed\":1.5"), SCENARIO(",\"timeoutMs\":0"),
     SCENARIO(",\"links\":[{\"with\":{\"loss\":2}}]"), SCENARIO(",\"links\":[{\"profile\":\"moon\"}]"), SCENARIO(",\"links\":[{\"from\":\"x\"}]"),
     SCENARIO(",\"faults\":[{\"action\":\"explode\",\"group\":\"b\"}]"), SCENARIO(",\"faults\":[{\"action\":\"stop\"}]"), SCENARIO(",\"invariants\":[\"converges\"]"),
-    SCENARIO(",\"invariants\":[\"luck\"]"), SCENARIO(",\"seed\":1,\"seed\":2"), SCENARIO(",\"limits\":{\"connections\":1000}"), SCENARIO(",\"expect\":[{\"min\":1}]")
+    SCENARIO(",\"invariants\":[\"luck\"]"), SCENARIO(",\"seed\":1,\"seed\":2"), SCENARIO(",\"limits\":{\"connections\":1000}"), SCENARIO(",\"expect\":[{\"min\":1}]"),
+    SCENARIO(",\"links\":[{\"with\":{\"burstLoss\":0.9,\"burstLength\":4}}]"),
+    SCENARIO(",\"faults\":[{\"action\":\"link\",\"atMs\":1,\"line\":{\"with\":{\"burstLoss\":0.6,\"burstLength\":1}}}]")
   };
   char why[256] = "";
   lab_scenario *s = read_scenario(SCENARIO(""), why);
@@ -258,6 +262,24 @@ static void test_documents(void) {
   EXPECT(scenario_change(document, "limits.window", "4", why) == 0);
   s = scenario_from(document, why);
   EXPECT(s != NULL && s->groups[1].count == 9u && s->groups[0].region == 2u && s->limits.window == 4u);
+  scenario_free(s);
+}
+
+/* Settings without effect in a mode are listed */
+static void test_unused(void) {
+  char why[256] = "";
+  lab_text unused = { NULL, 0u, 0u };
+  lab_scenario *s = read_scenario(SCENARIO(",\"limits\":{\"window\":4,\"openFiles\":64}"), why);
+
+  EXPECT(s != NULL);
+  scenario_unused(s, &unused);
+  EXPECT(unused.len > 0u && strcmp(unused.data, "limits.openFiles") == 0);
+  lab_text_free(&unused);
+
+  s->mode = MODE_PROCESS;
+  scenario_unused(s, &unused);
+  EXPECT(unused.len > 0u && strstr(unused.data, "limits.window") != NULL && strstr(unused.data, "openFiles") == NULL);
+  lab_text_free(&unused);
   scenario_free(s);
 }
 
@@ -529,6 +551,67 @@ static int child(const char *what) {
     }
   }
 
+  /* The child takes the memory while the parent waits */
+  if (strcmp(what, "family") == 0) {
+    pid_t pid = fork();
+
+    if (pid == 0) {
+      what = "hungry";
+    } else {
+      (void)waitpid(pid, NULL, 0);
+
+      return 0;
+    }
+  }
+
+  /* Four children, each below the limit */
+  if (strcmp(what, "crew") == 0) {
+    for (uint32_t i = 0u; i < 4u; ++i) {
+      if (fork() == 0) {
+        clock_t begun = clock();
+
+        while ((double)(clock() - begun) / CLOCKS_PER_SEC < 0.7) {
+        }
+
+        return 0;
+      }
+    }
+
+    while (wait(NULL) > 0) {
+    }
+
+    lab_sleep_us(LAB_SECOND);
+
+    return 0;
+  }
+
+  /* A child outside the group, and a parent that ends first */
+  if (strcmp(what, "deserter") == 0 || strcmp(what, "quick deserter") == 0) {
+    pid_t pid = fork();
+
+    if (pid == 0) {
+      (void)setsid();
+    } else {
+      printf("left %ld\n", (long)pid);
+      fflush(stdout);
+      lab_sleep_us(what[0] == 'q' ? 0u : 500u * LAB_MS);
+
+      return 0;
+    }
+  }
+
+  if (strcmp(what, "files") == 0) {
+    uint32_t open_now = 0u;
+
+    for (int fd = 3; fd < 256; ++fd) {
+      open_now += fcntl(fd, F_GETFD) >= 0;
+    }
+
+    printf("open %u\n", open_now);
+
+    return 0;
+  }
+
   if (strcmp(what, "hungry") == 0) {
     for (uint32_t i = 0u; i < 4000u; ++i) {
       volatile char *more = (volatile char *)malloc(1u << 20);
@@ -635,6 +718,70 @@ static void test_programs(void) {
   EXPECT(process_measure(p).most_memory < 600u << 20);
   process_free(p);
   EXPECT(process_running_count() == 0u);
+}
+
+/* Use, limits and end of a program together with all it started */
+static void test_families(void) {
+  size_t len = 0u;
+  process_limits small = usual_limits();
+
+  small.memory = 200u << 20;
+
+  lab_process *p = start_child("family", small, 0, NULL);
+
+  EXPECT(process_wait(p, 60u * LAB_SECOND) == PROCESS_OVER_LIMIT);
+  EXPECT(process_measure(p).most_memory > 200u << 20 && process_measure(p).most_memory < 600u << 20);
+  process_free(p);
+
+  small = usual_limits();
+  small.processor = 2u;
+  p = start_child("crew", small, 0, NULL);
+  EXPECT(process_wait(p, 60u * LAB_SECOND) == PROCESS_OVER_LIMIT);
+  process_free(p);
+
+  /* Descriptors of the laboratory are not open in the program */
+  int mine = dup(1);
+
+  p = start_child("files", usual_limits(), 0, NULL);
+  (void)process_wait(p, 10u * LAB_SECOND);
+
+  char *said = process_output(p, &len);
+
+  EXPECT(strcmp(said, "open 0\n") == 0);
+  lab_free(said);
+  process_free(p);
+  (void)close(mine);
+
+  uint32_t before = process_escaped_count();
+
+  p = start_child("deserter", usual_limits(), 0, NULL);
+  (void)process_wait(p, 10u * LAB_SECOND);
+  said = process_output(p, &len);
+
+  long left = strncmp(said, "left ", 5u) == 0 ? strtol(said + 5, NULL, 10) : 0;
+
+  lab_free(said);
+  process_free(p);
+  lab_sleep_us(50u * LAB_MS);
+  EXPECT(left > 1 && kill((pid_t)left, 0) != 0);
+  EXPECT(process_escaped_count() == before + 1u);
+
+  if (left > 1) {
+    (void)kill((pid_t)left, SIGKILL);
+  }
+
+  /* A child that leaves the group at once is ended or reported */
+  p = start_child("quick deserter", usual_limits(), 0, NULL);
+  (void)process_wait(p, 10u * LAB_SECOND);
+  said = process_output(p, &len);
+  left = strncmp(said, "left ", 5u) == 0 ? strtol(said + 5, NULL, 10) : 0;
+  lab_free(said);
+  process_free(p);
+  EXPECT(process_escaped_count() == before + 2u);
+
+  if (left > 1) {
+    (void)kill((pid_t)left, SIGKILL);
+  }
 }
 
 /* A program cannot put a link where its folder was, and so choose what the next one may write */
@@ -801,6 +948,9 @@ static void test_bundles(void) {
   options.bundles = 1;
   experiment_run(json_read(TEXT, sizeof(TEXT) - 1u, reason), "test", &options, &out);
   EXPECT(out.verdict == CHECK_PASSED);
+  EXPECT(json_get(out.report, "implementations") != NULL);
+  EXPECT(strlen(json_str(json_get(out.report, "environment"), "program", "")) == 64u);
+  EXPECT(json_get(json_get(out.report, "environment"), "revision") != NULL);
   json_free(out.report);
   lab_join(bundle, out.folder, "bundle");
 
@@ -840,9 +990,9 @@ static void test_permission(void) {
 
 static const struct { const char *name; void (*run)(void); } TESTS[] = {
   { "events come in the order of their time", test_schedule }, { "equal seeds give equal chance", test_random }, { "lines do what arithmetic says", test_lines },
-  { "documents are strict", test_documents }, { "documents join", test_joining }, { "a history repeats", test_repeatable }, { "checks notice what is wrong", test_checks_notice },
+  { "documents are strict", test_documents }, { "settings without effect are listed", test_unused }, { "documents join", test_joining }, { "a history repeats", test_repeatable }, { "checks notice what is wrong", test_checks_notice },
   { "bytes add up", test_accounting }, { "reports agree", test_reports }, { "digests are the published ones", test_digests }, { "programs keep to their limits", test_programs },
-  { "walls hold", test_walls }, { "instruments are tried", test_instruments }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets },
+  { "what a program starts counts as the program", test_families }, { "walls hold", test_walls }, { "instruments are tried", test_instruments }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets },
   { "bundles repeat and cannot be changed", test_bundles }, { "the network asks first", test_permission }
 };
 

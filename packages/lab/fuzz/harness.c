@@ -29,7 +29,7 @@ void fuzz_broken(const char *what) {
 int fuzz_line(const uint8_t *data, size_t len, int *other) {
   int fds[2];
 
-  /* Always fits the buffer of the line, so writing never waits */
+  /* Fits the buffer of the line */
   size_t take = len < LINE_MOST ? len : LINE_MOST;
 
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
@@ -72,7 +72,7 @@ void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
   }
 }
 
-/* A copy of exactly this size, so that one byte too far is noticed */
+/* A copy of exactly this size */
 static void run_on_copy(const fuzz_target *t, const uint8_t *data, size_t len) {
   uint8_t *copy = (uint8_t *)malloc(len > 0u ? len : 1u);
 

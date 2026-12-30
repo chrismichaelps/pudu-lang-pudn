@@ -29,7 +29,7 @@ static int is_relay(const experiment *x, uint32_t who) { return HAS_ROLE(group_a
 
 static int is_directory(const experiment *x, uint32_t who) { return HAS_ROLE(group_at(x, who)->roles, ROLE_DIRECTORY); }
 
-/* Addresses of all relays or all directories, as a program takes them; NULL without any */
+/* Addresses of all relays or all directories; NULL without any */
 static char *addresses(const experiment *x, uint32_t group, int (*wanted)(const experiment *, uint32_t)) {
   lab_text out = { NULL, 0u, 0u };
 
@@ -53,7 +53,7 @@ static char *link_for(const experiment *x, uint32_t who) {
     return lab_copy(x->scenario->external);
   }
 
-  /* Honest ones and others take turns, as a link has room for eight */
+  /* Honest ones and others take turns */
   for (uint32_t pass = 0u; pass < 2u; ++pass) {
     for (uint32_t i = 0u; i < x->count && link.peer_count < (pass == 0u ? 4u : 8u); ++i) {
       uint32_t other = (who + i) % x->count;
@@ -270,7 +270,7 @@ void part_stop(experiment *x, uint32_t who, int crash) {
     experiment_event(x, crash ? "participant.crashed" : "participant.stopped", who, 0u, 1u);
   }
 
-  /* The one that serves goes first, so nobody starts it again */
+  /* The one that serves goes first */
   if (p->job != NULL) {
     if (crash || (p->daemon != NULL && !p->serves)) {
       process_kill(p->job);
@@ -342,7 +342,7 @@ static void find_copy(experiment *x, part *p, const char *said, char path[LAB_PA
   }
 }
 
-/* Compared at once, because a later fault may damage the copy on purpose */
+/* Compares the copy at the moment it is complete */
 static void finished(experiment *x, uint32_t who, const char *said) {
   part *p = &x->parts[who];
   char path[LAB_PATH_BYTES];

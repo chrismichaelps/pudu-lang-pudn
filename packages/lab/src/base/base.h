@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define LAB_VERSION "1.0.0"
+#define LAB_VERSION "1.1.0"
 #define LAB_PATH_BYTES 1024u
 #define LAB_COUNT(list) (sizeof(list) / sizeof((list)[0]))
 #define LAB_MS 1000ull

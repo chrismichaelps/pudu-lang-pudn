@@ -13,7 +13,7 @@
     {
       "group": "relay",
       "roles": [ "relay" ],
-      "relay": { "connections": 30, "sessions": 10, "bandwidth": 4000000, "queueBytes": 262144, "pending": 8 }
+      "relay": { "connections": 30, "sessions": 10, "bandwidth": 4000000, "queueBytes": 262144 }
     }
   ],
   "topology": { "kind": "relay" },

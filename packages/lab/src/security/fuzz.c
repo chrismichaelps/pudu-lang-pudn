@@ -187,7 +187,7 @@ static const change CHANGES[] = { flip_bit, any_byte, add_bytes, drop_bytes, rep
 
 /* Running the target */
 
-/* Asked once, before the first program starts, because some systems allow it only then */
+/* Asked once, before the first program starts */
 const char *fuzz_open_to_all(void) {
   static int asked;
   static int walled;
@@ -248,7 +248,7 @@ static process_state run_target(const char *program, const char *const args[4], 
   return state;
 }
 
-/* What went wrong, without addresses and numbers, so that the same bug always reads the same */
+/* The kind of a failure, without addresses and numbers */
 static void sign(process_state state, int status, const char *said, char signature[65], char plain[200]) {
   static const char *const SIGNS[] = { "broken promise: ", "ERROR: AddressSanitizer: ", "runtime error: ", "ERROR: UndefinedBehaviorSanitizer: ", NULL };
   lab_text text = { NULL, 0u, 0u };
@@ -358,7 +358,7 @@ static int keep(search *s, const uint8_t *data, size_t len) {
 
 static int by_name(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-/* In the order of their names, as folders are read in any order and a seed must repeat */
+/* In the order of their names */
 static void load_corpus(search *s) {
   char **names = (char **)lab_alloc(CORPUS_MOST, sizeof(char *));
   uint32_t count = 0u;
@@ -456,7 +456,7 @@ static void save_finding(search *s, uint8_t *data, size_t len, uint64_t run, lab
 
   memcpy(s->findings[s->counts.findings++], signature, 65u);
 
-  /* A hang takes its whole time at every try, so it stays as it is */
+  /* An input that hangs is not made smaller */
   if (strncmp(plain, "it did not end", 14u) != 0) {
     shorten(s, data, &len, signature);
   }
@@ -502,7 +502,7 @@ static void save_finding(search *s, uint8_t *data, size_t len, uint64_t run, lab
 /* The search */
 
 static size_t make_input(search *s, uint8_t *out, size_t cap) {
-  /* Half of the time one of the latest, as they stand where nobody has looked yet */
+  /* Half of the time one of the latest */
   uint32_t latest = s->corpus_count < 8u ? s->corpus_count : 8u;
   uint32_t which = lab_random_below(&s->random, 2u) == 0u ? s->corpus_count - 1u - lab_random_below(&s->random, latest) : lab_random_below(&s->random, s->corpus_count);
   const input *from = &s->corpus[which];
@@ -614,7 +614,7 @@ int fuzz_run(const fuzz_plan *plan, lab_result *result, fuzz_counts *counts) {
 
   uint32_t known = s->corpus_count;
 
-  /* First what is known, so that only what is new counts as interesting afterwards */
+  /* First the known inputs */
   for (uint32_t at = 0u; rc == 0 && at < known; at += BATCH) {
     rc = run_batch(s, s->corpus + at, known - at < BATCH ? known - at : BATCH, result);
   }

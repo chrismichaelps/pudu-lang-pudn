@@ -200,7 +200,7 @@ lab_process *adapter_start(const lab_adapter *a, command_kind kind, const adapte
     }
   }
 
-  /* Nothing of the caller's environment reaches a program, so no secret of it can end up in a report */
+  /* The environment of a program holds what the adapter gives and nothing of the caller's */
   static const char *const USUAL[] = { "PATH=/usr/bin:/bin", "HOME={folder}", "TMPDIR={folder}", "LC_ALL=C" };
 
   for (uint32_t i = 0u; i < LAB_COUNT(USUAL); ++i) {

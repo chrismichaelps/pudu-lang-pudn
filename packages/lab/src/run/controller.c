@@ -105,13 +105,23 @@ static check_status check_resources(run *r) {
 
 static check_status prepare(run *r) { return workspace_run(r->options->workspace, r->scenario->id, r->out->folder, r->why) == 0 ? CHECK_PASSED : CHECK_ENVIRONMENT; }
 
-/* Participants, topology, execution, events and judgement belong to whoever carries it out, as all of them need the live system */
+/* Participants, topology, execution, events and judgement */
 static check_status execute(run *r) {
   real_options real = r->options->real;
 
   real.folder = r->out->folder;
   workspace_note(r->options->workspace, "run %s, mode %s, seed %llu%s", r->scenario->id, MODE_NAMES[r->scenario->mode], (unsigned long long)r->scenario->seed,
                  real.allow_network ? ", other computers allowed" : "");
+
+  lab_text unused = { NULL, 0u, 0u };
+
+  scenario_unused(r->scenario, &unused);
+
+  if (unused.len > 0u) {
+    result_check(r->result, "settings carried out", CHECK_UNSUPPORTED, EVIDENCE_UNVERIFIED, "without effect in the %s mode: %.300s", MODE_NAMES[r->scenario->mode], unused.data);
+  }
+
+  lab_text_free(&unused);
   mode_make(r->scenario->mode)(r->scenario, &real, r->result);
 
   return CHECK_PASSED;
@@ -160,6 +170,10 @@ static void tell(run *r) {
   if (r->out->folder[0] != '\0') {
     result_set(r->result, "folder", json_text(r->out->folder));
     result_set(r->result, "environment", environment_json(r->options));
+
+    if (r->scenario != NULL) {
+      result_set(r->result, "implementations", implementations_json(r->scenario, r->options));
+    }
   }
 
   r->out->report = json_clone(result_json(r->result));

@@ -298,7 +298,7 @@ static house *at_home(void) {
   return &home;
 }
 
-/* Places take long to open, so only the target that needs them has them */
+/* Places are opened for the target that uses them */
 static const char *place_of(house *home, uint32_t which) {
   static const char *const ASKS[2] = { "{\"way\":\"take\",\"uses\":0,\"lifetime\":0}", "{\"way\":\"meet\",\"uses\":0,\"lifetime\":0}" };
   char *told = NULL;
@@ -445,7 +445,7 @@ void fuzz_replies(const uint8_t *data, size_t len) {
   must(pthread_create(&thread, NULL, speak, &called) == 0, "a thread");
 
   if (pudn_secure_handshake_client(fds[0], SDK_CAPS, home->object->link.root_hex, &conn) == PUDN_PLAYER_OK) {
-    /* Without a description it goes on to the greeting, as with a link that was open before */
+    /* Without a description it goes on to the greeting */
     if (len > 0u && data[0] == PUDN_WIRE_DESC && sdk_peer_descriptor(home->object, &peer, &conn, &json, &got) == PUDN_SDK_OK) {
       PROMISE(strlen(json) == got);
     }
@@ -514,7 +514,7 @@ static void take_away(call *c) {
   }
 }
 
-/* Those that open a place take a second to make its key, so they are left out */
+/* Commands that open a place are left out */
 static void speak_of_drops(call *c) {
   static const char *const ACTIONS[] = { "answer", "close", "contact", "forget", "name", "nothing" };
 

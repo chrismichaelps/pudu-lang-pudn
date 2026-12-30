@@ -357,7 +357,7 @@ int command_node(cli *c) {
 }
 
 int command_relay(cli *c) {
-  lab_relay_limits limits = { .connections = 1024u, .sessions = 512u, .queue = 1u << 20, .pending = 256u, .idle = 60u * LAB_SECOND };
+  lab_relay_limits limits = { .connections = 1024u, .sessions = 512u, .queue = 1u << 20, .idle = 60u * LAB_SECOND };
   behaviour_kind conduct;
 
   if (c->count > 0u || behaviour_option(c, &conduct) != 0) {

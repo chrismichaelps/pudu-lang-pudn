@@ -35,17 +35,29 @@ case "${KIND}" in
   *) echo "Usage: run.sh [plain|address|undefined|thread]" >&2; exit 2 ;;
 esac
 
-SOURCES=()
-
-for layer in "${LAYERS[@]}"; do
-  FLAGS+=("-I${LAB}/src/${layer}")
-  SOURCES+=("${LAB}/src/${layer}"/*.c)
-done
+for layer in "${LAYERS[@]}"; do FLAGS+=("-I${LAB}/src/${layer}"); done
 
 python3 -B "${HERE}/spacing.py" --check "${LAB}"/src/*/*.[ch] "${LAB}"/fuzz/*.[ch] "${HERE}"/*.c
 
-"${CC_BIN}" "${FLAGS[@]}" "${HERE}/self_test.c" "${SOURCES[@]}" -lm -o "${WORK}/self_test"
 mkdir "${WORK}/self"
+
+for layer in "${LAYERS[@]}"; do
+  mkdir -p "${WORK}/objects/${layer}"
+  printf '%s\0' "${LAB}/src/${layer}"/*.c |
+    (cd "${WORK}/objects/${layer}" && xargs -0 -n 2 -P 4 "${CC_BIN}" "${FLAGS[@]}" -c)
+done
+
+for program in self_test calibration_test; do
+  "${CC_BIN}" "${FLAGS[@]}" "${HERE}/${program}.c" "${WORK}/objects"/*/*.o -lm -o "${WORK}/${program}"
+done
+
 "${WORK}/self_test" "${WORK}/self" "${LAB}/adapters"
+
+# Times on real sockets are held against the clock, so they are measured without an instrument
+if [[ "${KIND}" == "plain" ]]; then
+  "${WORK}/calibration_test"
+else
+  for part in delay rate loss bursts order times partitions shares; do "${WORK}/calibration_test" "${part}"; done
+fi
 
 if [[ "${TIER}" -ge 1 ]]; then bash "${HERE}/criteria.sh" "${TIER}" "${WORK}/workspace"; fi

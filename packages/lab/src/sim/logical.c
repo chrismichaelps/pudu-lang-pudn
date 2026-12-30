@@ -35,7 +35,7 @@ static void authorized(const world *w, int ending, finding *out) {
 static void recovers(const world *w, int ending, finding *out) {
   FOUND(out, w->waiting == 0u, "%u participants were still without the object at the end", w->waiting);
 
-  if (out->status == CHECK_FAILED && ending == 2) {
+  if (out->status == CHECK_FAILED && (ending == 2 || ending == 4)) {
     out->status = CHECK_INCONCLUSIVE; /* It was the laboratory that gave up */
   }
 }
@@ -79,17 +79,36 @@ static void alive(const world *w, int ending, finding *out) {
 }
 
 static void clean(const world *w, int ending, finding *out) {
+  uint32_t *kept = (uint32_t *)lab_alloc((size_t)w->node_count * 3u, sizeof(uint32_t));
   uint32_t open = 0u;
+  uint32_t wrong = 0u;
 
   (void)ending;
 
+  /* Compares the counts of each participant with those taken from the connections */
   for (uint32_t i = 0u; i < w->connection_count; ++i) {
-    open += w->connections[i].state != LINE_FREE;
+    const connection *c = &w->connections[i];
+
+    if (c->state != LINE_FREE) {
+      ++open;
+      kept[3u * c->a]++;
+      kept[3u * c->b + 1u] += c->counted;
+      wrong += w->nodes[c->a].state != NODE_LIVE;
+
+      if (c->relay != NOBODY) {
+        kept[3u * c->relay + 2u] += c->admitted;
+      }
+    }
   }
 
-  uint32_t held = w->connection_count - w->free_count;
+  for (uint32_t i = 0u; i < w->node_count; ++i) {
+    const sim_node *n = &w->nodes[i];
 
-  FOUND(out, open == held, "%u connections open and %u accounted for", open, held);
+    wrong += n->outgoing != kept[3u * i] || n->inbound != kept[3u * i + 1u] || n->sessions != kept[3u * i + 2u];
+  }
+
+  lab_free(kept);
+  FOUND(out, wrong == 0u && open == w->connection_count - w->free_count, "%u connections open at the end, and %u participants or lines that count them otherwise", open, wrong);
 }
 
 static void revocation(const world *w, int ending, finding *out) {
@@ -141,7 +160,7 @@ static void measure(const world *w, lab_result *r, uint64_t took) {
     { "sim_network_bytes_received", (double)l->bytes_received, "bytes" },
     { "sim_network_packets_dropped", (double)l->packets_dropped, "packets" },
     { "sim_network_packets_reordered", (double)l->messages_reordered, "messages" },
-    { "sim_network_latency", l->messages > 0u ? (double)l->delay_total / (double)l->messages / 1e3 : 0.0, "ms" },
+    { "sim_network_latency", l->arrived > 0u ? (double)l->delay_total / (double)l->arrived / 1e3 : 0.0, "ms" },
     { "sim_network_bandwidth", w->now > 0u ? (double)l->bytes_received * 1e6 / (double)w->now : 0.0, "bytes/s" },
     { "sim_peer_count", w->node_count, "participants" },
     { "sim_peer_connections", (double)c->connects, "connections" },
@@ -194,7 +213,7 @@ static void measure(const world *w, lab_result *r, uint64_t took) {
 }
 
 void logical_run(const lab_scenario *s, const char *folder, uint64_t trace_lines, lab_result *r) {
-  static const char *const ENDINGS[] = { "nothing was left to do", "the simulated time ran out", "it needed more events than allowed", "somebody stopped it" };
+  static const char *const ENDINGS[] = { "nothing was left to do", "the simulated time ran out", "it needed more events than allowed", "somebody stopped it", "more events waited at once than this laboratory keeps" };
   char path[LAB_PATH_BYTES];
   char digest[65];
 
@@ -221,7 +240,7 @@ void logical_run(const lab_scenario *s, const char *folder, uint64_t trace_lines
   result_set(r, "trace", json_text(digest));
   result_set(r, "ending", json_text(ENDINGS[ending]));
 
-  if (ending == 2) {
+  if (ending == 2 || ending == 4) {
     result_check(r, "finished", CHECK_INCONCLUSIVE, EVIDENCE_SIMULATED, "%s", ENDINGS[ending]);
   }
 
@@ -243,6 +262,11 @@ void logical_run(const lab_scenario *s, const char *folder, uint64_t trace_lines
 
   measure(w, r, took);
   result_expect(r, s, EVIDENCE_SIMULATED);
+
+  if (w->waiting > 0u && (s->invariants >> INVARIANT_RECOVERS & 1u) == 0u) {
+    result_note(r, "%u participants did not finish, and this scenario does not demand it. The check called recovers would.", w->waiting);
+  }
+
   result_note(r, "This is a model of the protocol. No socket was opened and no PUDN program ran, so it says nothing about their code.");
   world_free(w);
 }

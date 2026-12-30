@@ -18,6 +18,7 @@
 #define DISK_AGAIN LAB_SECOND
 #define ASK_BYTES (64u + FRAME_BYTES)
 #define PERSIST_EXPIRES 1u
+#define EVENTS_WAITING (1u << 24) /* Most events that may wait at once */
 
 void world_note(world *w, const char *kind, uint32_t who, uint32_t other, uint64_t value, uint8_t severity) {
   trace_event(w->trace, w->now, kind, who, other, value, severity);
@@ -44,19 +45,29 @@ static const lab_link *line_between(const world *w, uint32_t from, uint32_t to) 
 
 static int apart(const world *w, uint32_t from, uint32_t to) { return w->apart[w->nodes[from].group][w->nodes[to].group]; }
 
-/* The time at which the receiver has read it */
-static uint64_t received_at(world *w, uint32_t to, uint64_t arrives, uint64_t bytes) {
-  uint64_t rate = group_of(w, to)->download;
-  sim_node *n = &w->nodes[to];
+/* Sends one message over the line between two participants */
+static transit send_over(world *w, uint32_t from, uint32_t to, line_state *line, uint64_t at, uint64_t bytes, uint64_t *sender_free, uint64_t rate, int reliable) {
+  static const lab_link NOTHING = { .mtu = 1500u, .down = 1 };
 
-  if (rate == 0u) {
-    return arrives;
+  return line_send(apart(w, from, to) ? &NOTHING : line_between(w, from, to), line, at, bytes, sender_free, rate, reliable, &w->line_random, &w->line_counts);
+}
+
+/* Books the receiver's own line for a message that arrived. Returns 1 when it is read later. */
+static int still_reading(world *w, uint32_t who, const sim_event *e) {
+  uint64_t rate = group_of(w, who)->download;
+  sim_node *n = &w->nodes[who];
+  sim_event later = *e;
+
+  if (rate == 0u || (e->flags & FLAG_READ) != 0u) {
+    return 0;
   }
 
-  arrives = (arrives > n->down_free ? arrives : n->down_free) + bytes * LAB_SECOND / rate;
-  n->down_free = arrives;
+  n->down_free = (w->now > n->down_free ? w->now : n->down_free) + e->bytes * LAB_SECOND / rate;
+  later.at = n->down_free;
+  later.flags |= FLAG_READ;
+  queue_push(&w->queue, later);
 
-  return arrives;
+  return 1;
 }
 
 static void hold(sim_node *n, uint32_t c) {
@@ -89,14 +100,13 @@ static void say(world *w, uint32_t index, int back, message_kind message, uint8_
   uint32_t to = c->relay != NOBODY ? c->relay : back ? c->a : c->b;
   sim_event e = { .kind = c->relay != NOBODY ? EVENT_HOP : EVENT_MESSAGE, .message = (uint8_t)message, .flags = (uint8_t)(flags | (back ? FLAG_BACK : 0u)),
                   .a = index, .turn = c->turn, .block = block, .bytes = bytes, .count = c->sent[back]++ };
-  transit t = line_send(line_between(w, from, to), &c->lines[back], w->now, bytes, &w->nodes[from].up_free, group_of(w, from)->upload, 1,
-                        &w->line_random, &w->line_counts);
+  transit t = send_over(w, from, to, &c->lines[back], w->now, bytes, &w->nodes[from].up_free, group_of(w, from)->upload, 1);
 
-  if (t.lost || apart(w, from, to)) {
+  if (t.lost) {
     return;
   }
 
-  e.at = received_at(w, to, t.arrives, bytes);
+  e.at = t.arrives;
 
   if (t.broken) {
     e.message = MESSAGE_CLOSE;
@@ -110,14 +120,18 @@ static void say(world *w, uint32_t index, int back, message_kind message, uint8_
   }
 }
 
-/* The other side notices an end after the time a packet takes, unless nothing passes */
+/* Tells the other side of the end of a connection, in order with the messages before it */
 static void tell_end(world *w, uint32_t index, int back) {
   const connection *c = &w->connections[index];
   uint32_t from = back ? c->b : c->a;
   uint32_t to = back ? c->a : c->b;
 
-  if (!apart(w, from, to)) {
-    sim_event e = { .at = w->now + line_between(w, from, to)->latency, .kind = EVENT_MESSAGE, .message = MESSAGE_CLOSE, .flags = back ? FLAG_BACK : 0u, .a = index, .turn = c->turn };
+  int passes = c->relay == NOBODY ? !apart(w, from, to) : !apart(w, from, c->relay) && !apart(w, c->relay, to);
+
+  if (passes) {
+    uint64_t takes = c->relay == NOBODY ? line_between(w, from, to)->latency : line_between(w, from, c->relay)->latency + line_between(w, c->relay, to)->latency;
+    const line_state *last = &c->lines[c->relay == NOBODY ? back : 2 + back];
+    sim_event e = { .at = w->now + takes > last->last_at ? w->now + takes : last->last_at, .kind = EVENT_MESSAGE, .message = MESSAGE_CLOSE, .flags = back ? FLAG_BACK : 0u, .a = index, .turn = c->turn };
 
     queue_push(&w->queue, e);
   }
@@ -179,7 +193,7 @@ static uint32_t pick_relay(world *w, uint32_t who) {
     uint32_t relay = w->relays[(who + w->nodes[who].relay_turn + i) % w->relay_count];
 
     if (w->nodes[relay].state == NODE_LIVE || i + 1u == w->relay_count) {
-      return relay; /* The last one is tried even when it is down, as nobody can tell */
+      return relay; /* The last one is tried in any state */
     }
   }
 
@@ -408,7 +422,7 @@ void world_drop_block(world *w, uint32_t who, uint32_t block) {
   }
 }
 
-/* A cache lets go of a block for good: to fetch it again at once would never end */
+/* A block that a cache drops is not fetched again */
 static void evict(world *w, uint32_t who, uint32_t block) {
   world_drop_block(w, who, block);
   bit_set(w->nodes[who].asked, block);
@@ -872,6 +886,10 @@ static void hear(world *w, const sim_event *e) {
   int back = (e->flags & FLAG_BACK) != 0u;
   uint32_t who = back ? c->a : c->b;
 
+  if (still_reading(w, who, e)) {
+    return;
+  }
+
   if (e->message == MESSAGE_CLOSE) {
     close_line(w, e->a, back || c->state != LINE_OPEN);
 
@@ -911,6 +929,10 @@ static void hop(world *w, const sim_event *e) {
   const lab_relay_limits *limits = &g->relay;
   int back = (e->flags & FLAG_BACK) != 0u;
   uint32_t to = back ? c->a : c->b;
+
+  if (still_reading(w, c->relay, e)) {
+    return;
+  }
 
   if (relay->state != NODE_LIVE || e->message == MESSAGE_CLOSE) {
     close_line(w, e->a, 1);
@@ -985,17 +1007,22 @@ static void hop(world *w, const sim_event *e) {
   /* A relay cannot forge what is sealed. All it can do to a message is to spoil it. */
   next.flags |= (plan.flags & (FLAG_FORGED | FLAG_MALFORMED | FLAG_EMPTY)) != 0u ? FLAG_DAMAGED : 0u;
 
-  transit t = line_send(line_between(w, c->relay, to), &c->lines[2 + back], w->now + plan.delay, e->bytes, &relay->relay_free, rate, 1, &w->line_random, &w->line_counts);
+  transit t = send_over(w, c->relay, to, &c->lines[2 + back], w->now + plan.delay, e->bytes, &relay->relay_free, rate, 1);
 
-  if (t.lost || apart(w, c->relay, to)) {
+  if (t.lost) {
     return;
   }
 
   next.kind = EVENT_MESSAGE;
-  next.at = received_at(w, to, t.arrives, e->bytes);
+  next.at = t.arrives;
+  next.flags &= (uint8_t)~FLAG_READ;
   next.message = t.broken ? (uint8_t)MESSAGE_CLOSE : next.message;
   next.flags |= t.damaged ? FLAG_DAMAGED : 0u;
   queue_push(&w->queue, next);
+
+  if (t.twice) {
+    queue_push(&w->queue, next);
+  }
 }
 
 static void on_watch(world *w, const sim_event *e) {
@@ -1051,11 +1078,25 @@ static void on_watch(world *w, const sim_event *e) {
 
 /* The directory: who has the object, told by those who have it */
 
-static void datagram(world *w, uint32_t from, uint32_t to, message_kind message, uint32_t bytes) {
-  line_state fresh = { 0u, 0u, 0u, 0u };
-  transit t = line_send(line_between(w, from, to), &fresh, w->now, bytes, &w->nodes[from].up_free, group_of(w, from)->upload, 0, &w->line_random, &w->line_counts);
+/* The line of datagrams between a participant and a directory */
+static line_state *mail_between(world *w, uint32_t from, uint32_t to) {
+  for (uint32_t i = 0u; i < w->directory_count; ++i) {
+    if (w->directories[i] == to) {
+      return &w->mail[2u * ((size_t)from * w->directory_count + i)];
+    }
 
-  if (!t.lost && !t.damaged && !apart(w, from, to)) {
+    if (w->directories[i] == from) {
+      return &w->mail[2u * ((size_t)to * w->directory_count + i) + 1u];
+    }
+  }
+
+  return w->mail;
+}
+
+static void datagram(world *w, uint32_t from, uint32_t to, message_kind message, uint32_t bytes) {
+  transit t = send_over(w, from, to, mail_between(w, from, to), w->now, bytes, &w->nodes[from].up_free, group_of(w, from)->upload, 0);
+
+  if (!t.lost && !t.damaged) {
     sim_event e = { .at = t.arrives, .kind = EVENT_MESSAGE, .message = (uint8_t)message, .a = from, .b = to, .bytes = bytes, .turn = w->nodes[to].turn };
 
     queue_push(&w->queue, e);
@@ -1097,7 +1138,7 @@ static void keep_record(world *w, sim_node *directory, uint32_t who) {
 static void hear_datagram(world *w, const sim_event *e) {
   sim_node *to = &w->nodes[e->b];
 
-  if (to->state != NODE_LIVE || to->turn != e->turn) {
+  if (to->state != NODE_LIVE || to->turn != e->turn || still_reading(w, e->b, e)) {
     return;
   }
 
@@ -1146,6 +1187,12 @@ static void look(world *w, uint32_t who) {
   }
 }
 
+uint64_t world_start_time(const world *w, uint32_t who) {
+  const lab_group *g = group_of(w, who);
+
+  return g->start + (g->spread > 0u ? g->spread * (who - g->first) / g->count : 0u);
+}
+
 void world_start_node(world *w, uint32_t who) {
   sim_node *n = &w->nodes[who];
   const lab_group *g = group_of(w, who);
@@ -1189,7 +1236,7 @@ void world_stop_node(world *w, uint32_t who, int crash, int remove) {
     return;
   }
 
-  n->state = NODE_STOPPED; /* First, so that closing does not make it connect again */
+  n->state = NODE_STOPPED;
   n->turn++;
   w->counts.failures++;
   world_note(w, remove ? "participant.removed" : crash ? "participant.crashed" : "participant.stopped", who, TRACE_NOBODY, n->have_count, 1u);
@@ -1310,7 +1357,12 @@ static void on_event(world *w, const sim_event *e) {
 
     case EVENT_WATCH: on_watch(w, e); return;
 
-    case EVENT_START: world_start_node(w, e->a); return;
+    case EVENT_START:
+      if (!fault_stops(w, e->a)) {
+        world_start_node(w, e->a);
+      }
+
+      return;
 
     case EVENT_CONNECT:
       if (!stale) {
@@ -1351,22 +1403,25 @@ static void on_event(world *w, const sim_event *e) {
       w->faults_left--;
 
       if (e->kind == EVENT_UNDO) {
-        fault_undo(w, f, e->block);
+        fault_end(w, e->block, e->count);
 
         return;
       }
 
       world_note(w, "fault", TRACE_NOBODY, TRACE_NOBODY, e->block, 1u);
-      fault_make(f->action)(w, f, e->block);
+
+      uint32_t number = fault_begin(w, e->block);
 
       if (f->every > 0u && w->now + f->every <= f->until) {
         w->faults_left++;
         world_later(w, f->every, EVENT_FAULT, NOBODY, e->block);
       }
 
-      if (f->lasts > 0u) {
+      if (f->lasts > 0u && fault_lasts(f->action)) {
+        sim_event end = { .at = w->now + f->lasts, .kind = EVENT_UNDO, .a = NOBODY, .block = e->block, .count = number };
+
         w->faults_left++;
-        world_later(w, f->lasts, EVENT_UNDO, NOBODY, e->block);
+        queue_push(&w->queue, end);
       }
 
       return;
@@ -1422,6 +1477,12 @@ world *world_new(const lab_scenario *s, lab_trace *trace) {
   w->directories = (uint32_t *)lab_alloc(w->node_count, sizeof(uint32_t));
   world_set_lines(w);
 
+  /* Faults come before what else is planned for the same moment */
+  for (uint32_t i = 0u; i < s->fault_count; ++i) {
+    w->faults_left++;
+    world_later(w, s->faults[i].at, EVENT_FAULT, NOBODY, i);
+  }
+
   for (uint32_t i = 0u; i < w->node_count; ++i) {
     sim_node *n = &w->nodes[i];
 
@@ -1459,15 +1520,11 @@ world *world_new(const lab_scenario *s, lab_trace *trace) {
       w->directories[w->directory_count++] = i;
     }
 
-    world_later(w, g->start + (g->spread > 0u ? g->spread * (i - g->first) / g->count : 0u), EVENT_START, i, 0u);
+    world_later(w, world_start_time(w, i), EVENT_START, i, 0u);
   }
 
+  w->mail = (line_state *)lab_alloc(2u * (size_t)w->node_count * w->directory_count + 1u, sizeof(line_state));
   topology_make(s->topology.kind)(w);
-
-  for (uint32_t i = 0u; i < s->fault_count; ++i) {
-    w->faults_left++;
-    world_later(w, s->faults[i].at, EVENT_FAULT, NOBODY, i);
-  }
 
   if (s->updates > 0u) {
     world_later(w, s->update_every, EVENT_UPDATE, NOBODY, 0u);
@@ -1485,6 +1542,8 @@ void world_free(world *w) {
 
   lab_free(w->nodes);
   lab_free(w->bits);
+  strokes_clear(&w->strokes);
+  lab_free(w->mail);
   lab_free(w->relays);
   lab_free(w->directories);
   lab_free(w->queue.events);
@@ -1506,6 +1565,10 @@ int world_run(world *w) {
 
     if (++w->counts.processed > w->scenario->limits.events) {
       return 2;
+    }
+
+    if (w->queue.count > EVENTS_WAITING) {
+      return 4;
     }
 
     if (w->counts.processed % 4096u == 0u && lab_stopping()) {

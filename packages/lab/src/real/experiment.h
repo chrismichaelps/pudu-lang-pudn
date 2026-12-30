@@ -49,6 +49,7 @@ typedef struct {
 typedef struct {
   uint64_t at;
   uint32_t fault;
+  uint32_t number;               /* Of the stroke, for an end */
   int undo;
   int used;
 } planned_fault;
@@ -69,10 +70,12 @@ typedef struct {
   char object_file[LAB_PATH_BYTES];
   wire_link link;                /* Of the object, without addresses */
   process_limits limits;
-  planned_fault planned[LAB_FAULTS * 2u];
+  planned_fault *planned;
+  uint32_t planned_cap;
   uint32_t planned_count;
   uint8_t apart[LAB_GROUPS][LAB_GROUPS];
-  uint64_t active_faults;
+  strokes strokes;               /* Faults in effect */
+  uint32_t escaped;              /* Escaped programs counted before this experiment */
   uint64_t last_fault_at;
   lab_random fault_random;
   peer_counts peers;
@@ -86,7 +89,7 @@ void part_stop(experiment *x, uint32_t who, int crash);
 void part_look(experiment *x, uint32_t who);
 void experiment_event(experiment *x, const char *kind, uint32_t who, uint64_t value, uint8_t severity);
 void experiment_lines(experiment *x);
-/* Carries out what is due; the time of the next is not told, as the loop looks often */
+/* Carries out what is due */
 void experiment_faults(experiment *x);
 void experiment_judge(experiment *x, int cancelled);
 

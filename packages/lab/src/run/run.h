@@ -66,6 +66,9 @@ char **scenario_files(const char *path, uint32_t *count);
 /* A report on other reports adds what the computer, the compiler and the revisions were */
 json *environment_json(const run_options *options);
 
+/* The programs that a scenario runs, each with the digest of its file */
+json *implementations_json(const lab_scenario *scenario, const run_options *options);
+
 /* Text without links, tokens and home folders */
 void redact(lab_text *out, const char *text, size_t len);
 

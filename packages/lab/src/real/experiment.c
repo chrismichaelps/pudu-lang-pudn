@@ -123,7 +123,7 @@ static int same_layout(const wire_object *a, const wire_object *b) {
   return same;
 }
 
-/* Programs write descriptors of their own, so the link comes from one that shares */
+/* The link comes from a program that shares */
 static int adopt_link(experiment *x, const part *p, char why[256]) {
   char *link_text = strstr(p->shared, "pudn://");
   wire_link link;
@@ -162,7 +162,7 @@ static int adopt_link(experiment *x, const part *p, char why[256]) {
       return -1;
     }
 
-    /* The root covers what the blocks hold and not where they lie, so that is compared before the bytes are used by it */
+    /* Compares the places of the blocks */
     if (!same_layout(&theirs, &x->object)) {
       object_free(&theirs);
       (void)lab_format(why, 256u, "%s describes the same bytes with other lengths", p->adapter->name);
@@ -284,6 +284,8 @@ static void clear(experiment *x) {
     adapter_free(x->adapters[g]);
   }
 
+  strokes_clear(&x->strokes);
+  lab_free(x->planned);
   lab_free(x->parts);
   lab_free(x->proxies);
   object_free(&x->object);
@@ -362,6 +364,7 @@ void real_run(const lab_scenario *s, const real_options *options, lab_result *r)
   process_ledger(path);
   lab_join(path, options->folder, "events.csv");
   x->trace = trace_new(path, options->trace_lines, s->id);
+  x->escaped = process_escaped_count();
   x->opened = lab_now_us();
   x->begun = x->opened;
 

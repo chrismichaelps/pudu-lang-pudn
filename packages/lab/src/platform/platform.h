@@ -17,7 +17,7 @@ void platform_catch_signals(void);
 int platform_cancelled(void);
 void platform_cancel(void);
 
-/* A thread with a small stack, as there may be many. 0 when it runs. */
+/* Starts a thread with a small stack. 0 when it runs. */
 int platform_thread(pthread_t *thread, void *(*work)(void *), void *context);
 
 /* Sockets. Only this computer is ever reached. Deadlines are moments of lab_now_us. */
@@ -46,8 +46,8 @@ uint16_t net_free_port(void);
 /* Programs */
 
 typedef struct {
-  uint64_t memory;               /* Bytes resident; watched, as not every system enforces it */
-  uint64_t processor;            /* Seconds */
+  uint64_t memory;               /* Bytes, of the program and all it started */
+  uint64_t processor;            /* Seconds, of the program and all it started */
   uint64_t open_files;
   uint64_t file_bytes;           /* Largest file it may write, 0 for no limit */
   uint64_t output;               /* Kept of what it prints; the rest is dropped */
@@ -94,10 +94,12 @@ void process_free(lab_process *process); /* Ends it when it still runs */
 /* Runs to the end. Returns its exit status, or -1 when it did not end by itself. */
 int process_run(const process_plan *plan, uint64_t timeout, char **output, char why[256]);
 
-/* Every program is written down in this file, so that a later run can end what is left */
+/* The file in which every program is recorded */
 void process_ledger(const char *path);
 uint32_t process_end_leftovers(const char *path);
 uint32_t process_running_count(void);
+/* Programs found outside the group of the program that started them, since the laboratory began */
+uint32_t process_escaped_count(void);
 
 /* Walls */
 
@@ -136,5 +138,7 @@ uint32_t instruments_look(const char *folder, instrument *out, uint32_t cap);
 void platform_describe(char system[128], char machine[64], uint32_t *processors, uint64_t *memory);
 /* The folder of this program */
 int platform_self(char out[LAB_PATH_BYTES]);
+/* The file of this program */
+int platform_program(char out[LAB_PATH_BYTES]);
 
 #endif

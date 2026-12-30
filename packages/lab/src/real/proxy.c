@@ -285,6 +285,8 @@ void proxy_counts(lab_proxy *p, line_counts *add) {
   add->messages_twice += p->counts.messages_twice;
   add->messages_reordered += p->counts.messages_reordered;
   add->messages += p->counts.messages;
+  add->arrived += p->counts.arrived;
+  add->queue_most = p->counts.queue_most > add->queue_most ? p->counts.queue_most : add->queue_most;
   add->delay_total += p->counts.delay_total;
   (void)pthread_mutex_unlock(&p->lock);
 }

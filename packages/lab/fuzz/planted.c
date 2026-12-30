@@ -12,7 +12,7 @@
 
 static volatile int g_sink = 0;
 
-/* Each condition lies behind the one before, so only a search that notices progress gets there */
+/* Each condition lies behind the one before */
 static void deep(const uint8_t *data, size_t len) {
   if (len > 3u && data[0] == 'P') {
     g_sink = 1;

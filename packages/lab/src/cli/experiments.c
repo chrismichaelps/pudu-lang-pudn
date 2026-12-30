@@ -210,7 +210,7 @@ static int wanted(const cli *c, const char *path) {
   char why[256];
   lab_scenario *s = scenario_load(path, why);
 
-  /* A scenario that is wrong is run, so that the report tells of it */
+  /* An invalid scenario is reported by its run */
   if (s == NULL) {
     return 1;
   }

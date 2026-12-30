@@ -57,7 +57,7 @@ int channel_show(wire_session *session, lab_random *random, const uint8_t *notic
     return -1;
   }
 
-  /* A new mark each time, or the other side would take us for itself */
+  /* A new mark for each connection */
   lab_random_fill(random, frame, NOTICE_MARK);
 
   if (len > 0u) {

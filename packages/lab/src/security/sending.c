@@ -560,7 +560,7 @@ static uint32_t count_lists(wire_session *s) {
   return count;
 }
 
-/* Every change is told to everybody, so one who changes all the time must not make the keeper shout */
+/* A member that changes all the time */
 static void restless_device(victim *v) {
   char quiet[64];
   char loud[64];

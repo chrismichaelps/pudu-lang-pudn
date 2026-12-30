@@ -12,6 +12,32 @@
 
 #include "usage.h"
 
+static uint32_t forget_ended(relative *list, uint32_t count) {
+  uint32_t kept = 0u;
+
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (usage_started(list[i].pid) == list[i].started) {
+      list[kept++] = list[i];
+    }
+  }
+
+  return kept;
+}
+
+static uint32_t add_relative(relative *list, uint32_t count, uint32_t cap, pid_t pid) {
+  uint64_t started = pid > 1 && count < cap ? usage_started(pid) : 0u;
+
+  for (uint32_t i = 0u; i < count; ++i) {
+    started = list[i].pid == pid ? 0u : started;
+  }
+
+  if (started != 0u) {
+    list[count++] = (relative){ pid, started };
+  }
+
+  return count;
+}
+
 #ifdef __APPLE__
 #include <libproc.h>
 #include <mach-o/dyld.h>
@@ -38,8 +64,9 @@ int usage_of(pid_t pid, process_usage *out) {
   struct rusage_info_v2 all;
 
   /* What the system pressed together or moved away is still used */
-  if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&all) == 0 && all.ri_phys_footprint > out->memory) {
-    out->memory = all.ri_phys_footprint;
+  if (proc_pid_rusage(pid, RUSAGE_INFO_V2, (rusage_info_t *)&all) == 0) {
+    out->memory = all.ri_phys_footprint > out->memory ? all.ri_phys_footprint : out->memory;
+    out->processor += (double)(all.ri_child_user_time + all.ri_child_system_time) * base.numer / base.denom / 1e9;
   }
 
   int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0u, NULL, 0);
@@ -60,6 +87,66 @@ uint64_t usage_started(pid_t pid) {
   }
 
   return info.pbi_start_tvsec * 1000000u + info.pbi_start_tvusec;
+}
+
+/* Numbers of programs of one kind, for the caller to free */
+static pid_t *numbers(uint32_t kind, uint32_t of, uint32_t *count) {
+  int bytes = proc_listpids(kind, of, NULL, 0);
+  size_t room = bytes > 0 ? (size_t)bytes + 32u * sizeof(pid_t) : sizeof(pid_t);
+  pid_t *list = (pid_t *)lab_alloc(room, 1u);
+
+  bytes = proc_listpids(kind, of, list, (int)room);
+  *count = bytes > 0 ? (uint32_t)((size_t)bytes / sizeof(pid_t)) : 0u;
+
+  return list;
+}
+
+static uint32_t add_all(uint32_t kind, uint32_t of, relative *list, uint32_t count, uint32_t cap) {
+  uint32_t found = 0u;
+  pid_t *some = numbers(kind, of, &found);
+
+  for (uint32_t i = 0u; i < found; ++i) {
+    count = add_relative(list, count, cap, some[i]);
+  }
+
+  lab_free(some);
+
+  return count;
+}
+
+uint32_t usage_relatives(pid_t leader, relative *list, uint32_t count, uint32_t cap) {
+  count = add_all(PROC_PGRP_ONLY, (uint32_t)leader, list, forget_ended(list, count), cap);
+
+  /* The list grows while it is read, which covers all generations */
+  for (uint32_t i = 0u; i < count; ++i) {
+    count = add_all(PROC_PPID_ONLY, (uint32_t)list[i].pid, list, count, cap);
+  }
+
+  return count;
+}
+
+static int works_in(pid_t pid, const char *folder, const char *program) {
+  struct proc_vnodepathinfo where;
+  char path[PROC_PIDPATHINFO_MAXSIZE];
+  size_t len = strlen(folder);
+
+  return proc_pidpath(pid, path, sizeof(path)) > 0 && strcmp(path, program) == 0 && proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0u, &where, (int)sizeof(where)) == (int)sizeof(where) &&
+         strncmp(where.pvi_cdir.vip_path, folder, len) == 0 && (where.pvi_cdir.vip_path[len] == '\0' || where.pvi_cdir.vip_path[len] == '/');
+}
+
+uint32_t usage_settlers(const char *folder, const char *program, uint64_t since, relative *list, uint32_t count, uint32_t cap) {
+  uint32_t found = 0u;
+  pid_t *all = numbers(PROC_UID_ONLY, (uint32_t)getuid(), &found);
+
+  for (uint32_t i = 0u; i < found; ++i) {
+    if (all[i] > 1 && usage_started(all[i]) >= since && works_in(all[i], folder, program)) {
+      count = add_relative(list, count, cap, all[i]);
+    }
+  }
+
+  lab_free(all);
+
+  return count;
 }
 
 const wall *isolation_walls(uint32_t *count) {
@@ -197,7 +284,7 @@ int usage_of(pid_t pid, process_usage *out) {
     return -1;
   }
 
-  out->processor = (double)(stat_field(stat, 14u) + stat_field(stat, 15u)) / (double)sysconf(_SC_CLK_TCK);
+  out->processor = (double)(stat_field(stat, 14u) + stat_field(stat, 15u) + stat_field(stat, 16u) + stat_field(stat, 17u)) / (double)sysconf(_SC_CLK_TCK);
   out->memory = stat_field(stat, 24u) * (uint64_t)sysconf(_SC_PAGESIZE);
 
   char status[4096];
@@ -229,7 +316,102 @@ uint64_t usage_started(pid_t pid) {
   return proc_text(pid, "stat", stat, sizeof(stat)) == 0 ? stat_field(stat, 22u) : 0u;
 }
 
-/* Access rules by their numbers, as not every system brings a header for them */
+/* Calls for each program there is, with a context */
+static void each_program(void (*look)(pid_t pid, void *context), void *context) {
+  DIR *dir = opendir("/proc");
+  struct dirent *e;
+
+  while (dir != NULL && (e = readdir(dir)) != NULL) {
+    long pid = strtol(e->d_name, NULL, 10);
+
+    if (pid > 1) {
+      look((pid_t)pid, context);
+    }
+  }
+
+  if (dir != NULL) {
+    closedir(dir);
+  }
+}
+
+typedef struct {
+  pid_t leader;
+  relative *list;
+  uint32_t count;
+  uint32_t cap;
+  const char *folder;
+  const char *program;
+  uint64_t since;
+} search;
+
+static void look_for_relative(pid_t pid, void *context) {
+  search *s = (search *)context;
+  char stat[1024];
+
+  if (proc_text(pid, "stat", stat, sizeof(stat)) != 0) {
+    return;
+  }
+
+  int related = (pid_t)stat_field(stat, 5u) == s->leader;
+
+  for (uint32_t i = 0u; i < s->count; ++i) {
+    related |= (pid_t)stat_field(stat, 4u) == s->list[i].pid;
+  }
+
+  s->count = related ? add_relative(s->list, s->count, s->cap, pid) : s->count;
+}
+
+uint32_t usage_relatives(pid_t leader, relative *list, uint32_t count, uint32_t cap) {
+  search s = { .leader = leader, .list = list, .count = forget_ended(list, count), .cap = cap };
+  uint32_t before;
+
+  /* Repeated until a pass adds nobody, which covers all generations */
+  do {
+    before = s.count;
+    each_program(look_for_relative, &s);
+  } while (s.count > before);
+
+  return s.count;
+}
+
+static void look_for_settler(pid_t pid, void *context) {
+  search *s = (search *)context;
+  char name[64];
+  char path[LAB_PATH_BYTES];
+  size_t len = strlen(s->folder);
+
+  if (usage_started(pid) < s->since) {
+    return;
+  }
+
+  (void)lab_format(name, sizeof(name), "/proc/%ld/exe", (long)pid);
+
+  ssize_t n = readlink(name, path, sizeof(path) - 1u);
+
+  path[n > 0 ? n : 0] = '\0';
+
+  if (strcmp(path, s->program) != 0) {
+    return;
+  }
+
+  (void)lab_format(name, sizeof(name), "/proc/%ld/cwd", (long)pid);
+  n = readlink(name, path, sizeof(path) - 1u);
+  path[n > 0 ? n : 0] = '\0';
+
+  if (strncmp(path, s->folder, len) == 0 && (path[len] == '\0' || path[len] == '/')) {
+    s->count = add_relative(s->list, s->count, s->cap, pid);
+  }
+}
+
+uint32_t usage_settlers(const char *folder, const char *program, uint64_t since, relative *list, uint32_t count, uint32_t cap) {
+  search s = { .list = list, .count = count, .cap = cap, .folder = folder, .program = program, .since = since };
+
+  each_program(look_for_settler, &s);
+
+  return s.count;
+}
+
+/* Access rules by their numbers */
 #define LANDLOCK_CREATE 444
 #define LANDLOCK_ADD 445
 #define LANDLOCK_RESTRICT 446
@@ -511,7 +693,7 @@ void platform_describe(char system[128], char machine[64], uint32_t *processors,
   machine_facts(processors, memory);
 }
 
-int platform_self(char out[LAB_PATH_BYTES]) {
+int platform_program(char out[LAB_PATH_BYTES]) {
   char path[LAB_PATH_BYTES];
   char real[LAB_PATH_BYTES * 4u];
 
@@ -519,7 +701,11 @@ int platform_self(char out[LAB_PATH_BYTES]) {
     return -1;
   }
 
-  char *slash = strrchr(real, '/');
+  return lab_format(out, LAB_PATH_BYTES, "%s", real) ? 0 : -1;
+}
+
+int platform_self(char out[LAB_PATH_BYTES]) {
+  char *slash = platform_program(out) == 0 ? strrchr(out, '/') : NULL;
 
   if (slash == NULL) {
     return -1;
@@ -527,5 +713,5 @@ int platform_self(char out[LAB_PATH_BYTES]) {
 
   *slash = '\0';
 
-  return lab_format(out, LAB_PATH_BYTES, "%s", real) ? 0 : -1;
+  return 0;
 }

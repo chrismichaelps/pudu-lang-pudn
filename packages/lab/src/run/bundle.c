@@ -33,10 +33,66 @@ static int trimmed_file(const char *folder, const char *name, char *out, size_t 
   return 0;
 }
 
-/* Read from the files of the repository above a folder, as running its tools would be one more dependency */
+/* The commit of a branch that is kept in the list of packed references */
+static int packed_reference(const char *git, const char *name, char out[80]) {
+  char path[LAB_PATH_BYTES];
+  char *data = NULL;
+  size_t len = 0u;
+  size_t wanted = strlen(name);
+  int rc = -1;
+
+  lab_join(path, git, "packed-refs");
+
+  if (lab_read_file(path, PART_MOST, &data, &len) != 0) {
+    return -1;
+  }
+
+  for (const char *line = data; rc != 0 && line != NULL && *line != '\0';) {
+    size_t long_as = strcspn(line, "\n");
+
+    if (long_as == 41u + wanted && line[40] == ' ' && memcmp(line + 41, name, wanted) == 0) {
+      (void)lab_format(out, 80u, "%.40s", line);
+      rc = 0;
+    }
+
+    line += long_as + (line[long_as] == '\n');
+  }
+
+  lab_free(data);
+
+  return rc;
+}
+
+/* The folder of a repository, for a separate checkout as well, and the one with its branches */
+static void find_repository(char git[LAB_PATH_BYTES], char common[LAB_PATH_BYTES], const char *at) {
+  char text[LAB_PATH_BYTES];
+
+  lab_join(git, at, ".git");
+
+  if (trimmed_file(at, ".git", text, sizeof(text)) == 0 && strncmp(text, "gitdir: ", 8u) == 0) {
+    if (text[8] == '/') {
+      (void)lab_format(git, LAB_PATH_BYTES, "%s", text + 8);
+    } else {
+      lab_join(git, at, text + 8);
+    }
+  }
+
+  (void)lab_format(common, LAB_PATH_BYTES, "%s", git);
+
+  if (trimmed_file(git, "commondir", text, sizeof(text)) == 0) {
+    if (text[0] == '/') {
+      (void)lab_format(common, LAB_PATH_BYTES, "%s", text);
+    } else {
+      lab_join(common, git, text);
+    }
+  }
+}
+
+/* The commit of the repository above a folder, read from its files */
 static void revision_of(const char *folder, char out[80]) {
   char at[LAB_PATH_BYTES];
   char git[LAB_PATH_BYTES];
+  char common[LAB_PATH_BYTES];
   char head[256];
 
   (void)lab_format(out, 80u, "unknown");
@@ -47,11 +103,13 @@ static void revision_of(const char *folder, char out[80]) {
 
   for (char *slash = at + strlen(at); slash != NULL && slash != at; slash = strrchr(at, '/')) {
     *slash = '\0';
-    lab_join(git, at, ".git");
+    find_repository(git, common, at);
 
     if (trimmed_file(git, "HEAD", head, sizeof(head)) == 0) {
-      if (strncmp(head, "ref: ", 5u) != 0 || trimmed_file(git, head + 5, out, 80u) != 0) {
-        (void)lab_format(out, 80u, "%.70s", strncmp(head, "ref: ", 5u) == 0 ? "packed" : head);
+      if (strncmp(head, "ref: ", 5u) != 0) {
+        (void)lab_format(out, 80u, "%.70s", head);
+      } else if (trimmed_file(common, head + 5, out, 80u) != 0 && packed_reference(common, head + 5, out) != 0) {
+        (void)lab_format(out, 80u, "unknown");
       }
 
       return;
@@ -64,6 +122,8 @@ json *environment_json(const run_options *options) {
   char system[128];
   char machine[64];
   char revision[80];
+  char self[LAB_PATH_BYTES];
+  char digest[65];
   uint32_t processors = 0u;
   uint64_t memory = 0u;
 
@@ -81,6 +141,7 @@ json *environment_json(const run_options *options) {
 #endif
   json_set(out, "revision", json_text(revision));
   json_set(out, "laboratory", json_text(LAB_VERSION));
+  json_set(out, "program", json_text(platform_program(self) == 0 && sha256_file(self, digest) == 0 ? digest : "unreadable"));
 
   return out;
 }
@@ -154,13 +215,11 @@ static int carry(const char *from, const char *to, const char *name, json *files
   return rc;
 }
 
-static void carry_adapters(const lab_scenario *s, const run_options *options, const char *to, json *about, json *files) {
-  json *programs = json_set(about, "implementations", json_new(JSON_ARRAY));
+json *implementations_json(const lab_scenario *s, const run_options *options) {
+  json *programs = json_new(JSON_ARRAY);
 
   for (uint32_t g = 0u; g < s->group_count; ++g) {
     const char *name = s->groups[g].implementation;
-    char leaf[LAB_NAME_BYTES + 16u];
-    char path[LAB_PATH_BYTES];
     char digest[65];
     char why[256];
     int known = strcmp(name, "model") == 0;
@@ -171,19 +230,27 @@ static void carry_adapters(const lab_scenario *s, const run_options *options, co
 
     lab_adapter *a = known ? NULL : adapter_load(&options->real, name, why);
 
-    if (a == NULL) {
-      continue;
+    if (a != NULL) {
+      json *one = json_add(programs, json_new(JSON_OBJECT));
+
+      json_set(one, "name", json_text(name));
+      json_set(one, "program", json_text(sha256_file(a->program, digest) == 0 ? digest : "unreadable"));
+      adapter_free(a);
     }
+  }
 
-    json *one = json_add(programs, json_new(JSON_OBJECT));
+  return programs;
+}
 
-    json_set(one, "name", json_text(name));
-    json_set(one, "program", json_text(sha256_file(a->program, digest) == 0 ? digest : "unreadable"));
-    (void)lab_format(leaf, sizeof(leaf), "%s.json", name);
+static void carry_adapters(const json *programs, const run_options *options, const char *to, json *files) {
+  for (const json *p = programs->first; p != NULL; p = p->next) {
+    char leaf[LAB_NAME_BYTES + 16u];
+    char path[LAB_PATH_BYTES];
+
+    (void)lab_format(leaf, sizeof(leaf), "%s.json", json_str(p, "name", ""));
     lab_join(path, options->real.adapters, leaf);
-    (void)lab_format(leaf, sizeof(leaf), "adapter-%s.json", name);
+    (void)lab_format(leaf, sizeof(leaf), "adapter-%s.json", json_str(p, "name", ""));
     (void)carry(path, to, leaf, files);
-    adapter_free(a);
   }
 }
 
@@ -235,7 +302,7 @@ int bundle_write(const json *report, const lab_scenario *s, const run_options *o
     json_set(about, "missing", json_text("the link to the outside was left out; give it with --set object.link=LINK"));
   }
 
-  carry_adapters(s, options, to, about, files);
+  carry_adapters(json_set(about, "implementations", implementations_json(s, options)), options, to, files);
   json_set(about, "files", files);
   json_write(&text, about, 1);
   lab_join(path, to, "bundle.json");
@@ -284,7 +351,7 @@ static void compare(const json *before, const json *now, lab_result *r) {
   evidence_kind how = logical ? EVIDENCE_SIMULATED : EVIDENCE_PROCESS;
   const json *checks = json_get(before, "checks");
 
-  /* Real programs run at their own pace, so their events differ while the outcome must not */
+  /* Events are compared for the logical mode, outcomes for all */
   if (logical) {
     int same = strcmp(json_str(before, "trace", "-"), json_str(now, "trace", "+")) == 0;
     int comparable = strcmp(json_str(before, "laboratory", ""), LAB_VERSION) == 0;
@@ -299,6 +366,20 @@ static void compare(const json *before, const json *now, lab_result *r) {
     const char *is = status_of(now, name);
 
     result_check(r, name, strcmp(was, is) == 0 ? CHECK_PASSED : CHECK_FAILED, how, "it was %s, and now it is %s", was, is);
+  }
+}
+
+/* Names the programs whose files are not those of the first run */
+static void compare_programs(const json *before, const json *now, lab_result *r) {
+  const json *old = json_get(before, "implementations");
+  const json *new = json_get(now, "implementations");
+
+  for (const json *a = old != NULL ? old->first : NULL; a != NULL; a = a->next) {
+    for (const json *b = new != NULL ? new->first : NULL; b != NULL; b = b->next) {
+      if (strcmp(json_str(a, "name", ""), json_str(b, "name", "")) == 0 && strcmp(json_str(a, "program", ""), json_str(b, "program", "")) != 0) {
+        result_note(r, "%s is another build than in the first run: %.12s then, %.12s now.", json_str(a, "name", ""), json_str(a, "program", ""), json_str(b, "program", ""));
+      }
+    }
   }
 }
 
@@ -338,6 +419,7 @@ void replay_run(const char *path, const run_options *options, lab_result *r) {
   result_set(r, "now", json_text(STATUS_NAMES[out.verdict]));
   result_set(r, "folder", json_text(out.folder));
   compare(before, out.report, r);
+  compare_programs(before, out.report, r);
   result_note(r, "Passed means that the same happened as before, which may well be a failure.");
   json_free(before);
   json_free(out.report);

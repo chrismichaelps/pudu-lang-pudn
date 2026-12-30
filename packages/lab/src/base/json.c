@@ -472,7 +472,7 @@ static json *read_value(reader *r) {
 }
 
 json *json_read(const char *text, size_t len, char why[160]) {
-  /* A copy with a NUL behind it, so that looking one character ahead is safe */
+  /* A copy that ends with a NUL */
   char *copy = (char *)lab_alloc(len + 1u, 1u);
 
   if (len > 0u) {

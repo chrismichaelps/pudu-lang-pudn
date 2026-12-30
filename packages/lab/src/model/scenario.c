@@ -249,9 +249,9 @@ static const field STORAGE_FIELDS[] = {
 static const field RELAY_FIELDS[] = {
   WHOLE32(lab_relay_limits, connections, "connections", 1, 1e6), WHOLE32(lab_relay_limits, sessions, "sessions", 1, 1e6),
   WHOLE(lab_relay_limits, bandwidth, "bandwidth", 0, NO_LIMIT), WHOLE(lab_relay_limits, queue, "queueBytes", 0, NO_LIMIT),
-  WHOLE32(lab_relay_limits, pending, "pending", 1, 1e6), MS(lab_relay_limits, idle, "idleMs", HOUR_MS),
+  MS(lab_relay_limits, idle, "idleMs", HOUR_MS),
   MS(lab_relay_limits, lifetime, "lifetimeMs", 24 * HOUR_MS), WHOLE(lab_relay_limits, request, "requestBytes", 0, NO_LIMIT),
-  MS(lab_relay_limits, certificate, "certificateMs", 24 * HOUR_MS), WHOLE(lab_relay_limits, host_bandwidth, "bandwidthPerHost", 0, NO_LIMIT),
+  MS(lab_relay_limits, certificate, "certificateMs", 24 * HOUR_MS),
   WHOLE32(lab_relay_limits, host_connections, "connectionsPerHost", 1, 1e6), END
 };
 
@@ -395,7 +395,7 @@ static int read_group(checker *c, lab_scenario *s, const json *value) {
   lab_group *g = &s->groups[s->group_count];
 
   *g = (lab_group){ .implementation = "model", .count = 1u, .misbehaves = 1.0, .holds = 1.0, .first = s->node_count,
-                    .relay = { .connections = 512u, .sessions = 256u, .pending = 256u, .idle = 60u * LAB_SECOND, .host_connections = 32u } };
+                    .relay = { .connections = 512u, .sessions = 256u, .idle = 60u * LAB_SECOND, .host_connections = 32u } };
 
   if (!read_fields(c, value, GROUP_FIELDS, g)) {
     return 0;
@@ -493,6 +493,19 @@ static int read_expect(checker *c, lab_scenario *s, const json *value) {
   return read_fields(c, value, EXPECT_FIELDS, e) && (e->metric[0] != '\0' || wrong(c, "metric", "is missing"));
 }
 
+/* The largest share of time that bursts of a length can fill is length / (length + 1) */
+static int check_bursts(checker *c, const lab_scenario *s) {
+  for (uint32_t i = 0u; i < s->line_count + s->fault_count; ++i) {
+    const lab_link *l = i < s->line_count ? &s->lines[i].link : &s->faults[i - s->line_count].line.link;
+
+    if (l->burst_loss < 1.0 && l->burst_loss * (l->burst_length + 1.0) > l->burst_length) {
+      return wrong(c, "burstLoss", "cannot be reached with bursts as short as burstLength says");
+    }
+  }
+
+  return 1;
+}
+
 static int check_whole(checker *c, const lab_scenario *s) {
   uint32_t roles = 0u;
   uint32_t real = 0u;
@@ -542,7 +555,7 @@ static int check_whole(checker *c, const lab_scenario *s) {
     return wrong(c, "invariants", "has converges, which needs updates to spread");
   }
 
-  return s->timeout > 0u ? 1 : wrong(c, "timeoutMs", "must be more than 0");
+  return s->timeout > 0u ? check_bursts(c, s) : wrong(c, "timeoutMs", "must be more than 0");
 }
 
 lab_scenario *scenario_from(json *document, char why[256]) {
@@ -570,7 +583,7 @@ lab_scenario *scenario_from(json *document, char why[256]) {
   } else if (read_fields(&c, document, SCENARIO_FIELDS, s) && read_list(&c, s, "participants", LAB_GROUPS, read_group) &&
              read_list(&c, s, "links", LAB_LINKS - 1u, read_link_item) && read_list(&c, s, "faults", LAB_FAULTS, read_fault) &&
              read_list(&c, s, "expect", LAB_EXPECTS, read_expect) && check_whole(&c, s)) {
-    /* Steps of a session are seen in the model only, so nobody asks for them unsaid elsewhere */
+    /* Steps of a session are checked in the logical mode */
     if (s->mode != MODE_LOGICAL && json_get(document, "invariants") == NULL) {
       s->invariants &= ~(1u << INVARIANT_TRANSITIONS);
     }
@@ -657,7 +670,7 @@ static json *join_at(const char *path, uint32_t depth, char why[256]) {
 
 json *scenario_join(const char *path, char why[256]) { return join_at(path, 0u, why); }
 
-/* Takes the place of an item in its list, as the list keeps its order */
+/* Replaces an item at its place in the list */
 static void replace_item(json *item, const json *value) {
   json *fresh = json_clone(value);
   json old = *item;
@@ -739,6 +752,55 @@ lab_scenario *scenario_load(const char *path, char why[256]) {
   json *document = scenario_join(path, why);
 
   return document != NULL ? scenario_from(document, why) : NULL;
+}
+
+/* The settings of a scenario and the kinds of experiment that carry them out */
+
+#define IN_MODEL 1u
+#define IN_PEERS 2u              /* The laboratory's own participants over real sockets */
+#define IN_PROGRAMS 4u
+
+static const struct { const char *in; const char *name; uint32_t where; } SETTINGS[] = {
+  { "relay", "queueBytes", IN_MODEL }, { "relay", "requestBytes", IN_MODEL }, { "relay", "connectionsPerHost", IN_MODEL },
+  { "relay", "connections", IN_MODEL | IN_PEERS }, { "relay", "sessions", IN_MODEL | IN_PEERS }, { "relay", "lifetimeMs", IN_MODEL | IN_PEERS },
+  { "relay", "certificateMs", IN_MODEL | IN_PEERS }, { "relay", "idleMs", IN_PEERS },
+  { NULL, "storage", IN_MODEL }, { NULL, "region", IN_MODEL }, { NULL, "holds", IN_MODEL }, { NULL, "misbehaves", IN_MODEL | IN_PEERS },
+  { NULL, "defects", IN_MODEL | IN_PEERS }, { NULL, "download", IN_MODEL | IN_PROGRAMS }
+};
+
+static const struct { const char *in; const char *name; uint32_t where; } WHOLES[] = {
+  { "limits", "connections", IN_MODEL }, { "limits", "inbound", IN_MODEL }, { "limits", "window", IN_MODEL }, { "limits", "requestTimeoutMs", IN_MODEL },
+  { "limits", "handshakeTimeoutMs", IN_MODEL }, { "limits", "events", IN_MODEL }, { "limits", "memory", IN_PROGRAMS }, { "limits", "processorSeconds", IN_PROGRAMS },
+  { "limits", "openFiles", IN_PROGRAMS }, { "limits", "fileBytes", IN_PROGRAMS }, { "limits", "outputBytes", IN_PROGRAMS },
+  { "topology", "degree", IN_MODEL }, { "topology", "regions", IN_MODEL }, { "topology", "rewireMs", IN_MODEL }, { "object", "order", IN_MODEL }
+};
+
+static void tell_unused(lab_text *out, const char *of, const char *in, const char *name) {
+  lab_printf(out, "%s%s%s%s%s%s", out->len > 0u ? ", " : "", of, of[0] != '\0' ? "." : "", in != NULL ? in : "", in != NULL ? "." : "", name);
+}
+
+void scenario_unused(const lab_scenario *s, lab_text *out) {
+  const json *groups = json_get(s->source, "participants");
+  uint32_t mode = s->mode == MODE_LOGICAL ? IN_MODEL : IN_PEERS | IN_PROGRAMS;
+  uint32_t number = 0u;
+
+  for (uint32_t i = 0u; i < LAB_COUNT(WHOLES); ++i) {
+    if (json_get(json_get(s->source, WHOLES[i].in), WHOLES[i].name) != NULL && (WHOLES[i].where & mode) == 0u) {
+      tell_unused(out, "", WHOLES[i].in, WHOLES[i].name);
+    }
+  }
+
+  for (const json *g = groups != NULL ? groups->first : NULL; g != NULL && number < s->group_count; g = g->next, ++number) {
+    uint32_t here = s->mode == MODE_LOGICAL ? IN_MODEL : strcmp(s->groups[number].implementation, "model") == 0 ? IN_PEERS : IN_PROGRAMS;
+
+    for (uint32_t i = 0u; i < LAB_COUNT(SETTINGS); ++i) {
+      const json *place = SETTINGS[i].in != NULL ? json_get(g, SETTINGS[i].in) : g;
+
+      if (json_get(place, SETTINGS[i].name) != NULL && (SETTINGS[i].where & here) == 0u) {
+        tell_unused(out, s->groups[number].name, SETTINGS[i].in, SETTINGS[i].name);
+      }
+    }
+  }
 }
 
 void scenario_free(lab_scenario *s) {

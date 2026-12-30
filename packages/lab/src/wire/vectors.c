@@ -146,7 +146,7 @@ static int frame_fits(const char *root, const uint8_t secret[32], const uint8_t 
     ok = sealed.len == frame_len && memcmp(sealed.data, frame, frame_len) == 0;
     lab_text_free(&sealed);
   } else if (ok) {
-    /* How something is compressed is free, so only the way back can be compared */
+    /* Compression is compared by unpacking */
     lab_text plain = { NULL, 0u, 0u };
     uint8_t nonce[12] = { 0u };
     size_t inner = frame_len - WIRE_HEAD - WIRE_TAG;

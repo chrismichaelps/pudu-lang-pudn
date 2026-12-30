@@ -59,7 +59,7 @@ typedef struct {
 
 typedef int (*command)(cli *c);
 
-/* Opens the workspace, as only some commands need one. Returns 0, or says why not. */
+/* Opens the workspace. Returns 0, or says why not. */
 int cli_workspace(cli *c);
 
 /* Shows a report in the format asked for, and gives the exit status for its verdict */

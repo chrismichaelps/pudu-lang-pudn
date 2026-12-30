@@ -74,7 +74,7 @@ limits() {
   "${PSSL}" network walls > /dev/null
 }
 
-memory_safety() { bash "${HERE}/run.sh" address > "${WORK}.out" 2>&1 && bash "${HERE}/run.sh" undefined > "${WORK}.out" 2>&1; }
+memory_safety() { TIER=0 bash "${HERE}/run.sh" address > "${WORK}.out" 2>&1 && TIER=0 bash "${HERE}/run.sh" undefined > "${WORK}.out" 2>&1; }
 
 fuzzing() {
   # First it has to find what was planted, then it may say that it found nothing elsewhere
@@ -106,7 +106,7 @@ reproduction() {
 }
 
 interoperability() { passes "${PSSL}" conformance model pudn pudn-node reference-peer --only transfer && passes "${PSSL}" conformance --only serialization; }
-itself() { bash "${HERE}/run.sh" plain > "${WORK}.out" 2>&1; }
+itself() { TIER=0 bash "${HERE}/run.sh" plain > "${WORK}.out" 2>&1; }
 
 evidence() {
   run_quiet one-to-one && grep -q 'No socket was opened' "$(last_run one-to-one)/report.txt" || return 1

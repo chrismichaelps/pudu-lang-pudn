@@ -156,7 +156,7 @@ static void put_metrics(experiment *x) {
     result_metric(r, "sim_network_bytes_sent", (double)x->lines.bytes_sent, "bytes", HOW);
     result_metric(r, "sim_network_bytes_received", (double)x->lines.bytes_received, "bytes", HOW);
     result_metric(r, "sim_network_packets_dropped", (double)x->lines.packets_dropped, "packets", HOW);
-    result_metric(r, "sim_network_latency", (double)x->lines.delay_total / (double)x->lines.messages / 1e3, "ms", HOW);
+    result_metric(r, "sim_network_latency", x->lines.arrived > 0u ? (double)x->lines.delay_total / (double)x->lines.arrived / 1e3 : 0.0, "ms", HOW);
   }
 }
 
@@ -186,7 +186,7 @@ void experiment_judge(experiment *x, int cancelled) {
   const char *said = "";
 
 #define WANTED(invariant) ((x->scenario->invariants >> (invariant) & 1u) != 0u)
-  /* Callers end before the probes, so their attempts are counted as well */
+  /* Callers end before the probes */
   for (uint32_t i = 0u; i < x->count; ++i) {
     if (x->parts[i].caller != NULL) {
       part_stop(x, i, 0);
@@ -225,6 +225,7 @@ void experiment_judge(experiment *x, int cancelled) {
   }
 
   uint32_t running = process_running_count();
+  uint32_t escaped = process_escaped_count() - x->escaped;
   uint32_t open = ports_open(x);
 
   put_metrics(x);
@@ -266,8 +267,8 @@ void experiment_judge(experiment *x, int cancelled) {
   }
 
   if (WANTED(INVARIANT_CLEAN)) {
-    result_check(r, INVARIANT_NAMES[INVARIANT_CLEAN], running > 0u || open > 0u ? CHECK_FAILED : CHECK_PASSED, HOW,
-                 "%u programs still ran after the end and %u ports still answered", running, open);
+    result_check(r, INVARIANT_NAMES[INVARIANT_CLEAN], running > 0u || open > 0u || escaped > 0u ? CHECK_FAILED : CHECK_PASSED, HOW,
+                 "%u programs still ran after the end, %u ports still answered and %u programs had left their group", running, open, escaped);
   }
 
   if (WANTED(INVARIANT_CONVERGES) || WANTED(INVARIANT_TRANSITIONS)) {
@@ -276,6 +277,10 @@ void experiment_judge(experiment *x, int cancelled) {
 
   if (WANTED(INVARIANT_REVOCATION)) {
     result_check(r, INVARIANT_NAMES[INVARIANT_REVOCATION], CHECK_UNSUPPORTED, HOW, "whoever has the link of an object keeps the access it gives; a channel can take back, and pssl security tries that");
+  }
+
+  if (done < wanted && !WANTED(INVARIANT_RECOVERS)) {
+    result_note(r, "%u participants did not finish, and this scenario does not demand it. The check called recovers would.", wanted - done);
   }
 
   if (x->scenario->mode == MODE_NETWORK) {

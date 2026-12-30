@@ -397,7 +397,7 @@ void calibrate_run(const char *implementation, const run_options *options, lab_r
     if (first != CHECK_PASSED || second != CHECK_PASSED) {
       result_check(r, CALIBRATIONS[i].name, first != CHECK_PASSED ? first : second, HOW, "one of the two transfers did not pass");
     } else {
-      /* The model leaves out starting programs and their own waiting, so only the order of size has to fit */
+      /* Compares the order of size */
       result_check(r, CALIBRATIONS[i].name, ratio > 0.5 && ratio < 2.0 ? CHECK_PASSED : CHECK_FAILED, HOW, "%.0f ms in the model, %.0f ms between programs", model, real);
     }
   }

@@ -27,6 +27,13 @@ static int packet_lost(const lab_link *link, line_state *state, lab_random *rand
     double leave = 1.0 / link->burst_length;
     double enter = link->burst_loss >= 1.0 ? 1.0 : leave * link->burst_loss / (1.0 - link->burst_loss);
 
+    if (!state->used) {
+      state->used = 1u;
+      state->bursting = (uint8_t)lab_random_chance(random, link->burst_loss);
+
+      return state->bursting ? 1 : lab_random_chance(random, link->loss);
+    }
+
     state->bursting = state->bursting ? !lab_random_chance(random, link->burst_loss >= 1.0 ? 0.0 : leave) : lab_random_chance(random, enter);
 
     if (state->bursting) {
@@ -51,6 +58,7 @@ transit line_send(const lab_link *link, line_state *state, uint64_t now, uint64_
   if (link->down) {
     t.lost = 1u;
     t.broken = 1u;
+    counts->messages_lost++;
 
     return t;
   }
@@ -64,6 +72,7 @@ transit line_send(const lab_link *link, line_state *state, uint64_t now, uint64_
   if (link->queue > 0u && waiting + whole > link->queue && waiting > 0u) {
     if (link->queue_drops && !reliable) {
       counts->packets_dropped += packets;
+      counts->messages_lost++;
       t.lost = 1u;
 
       return t;
@@ -75,18 +84,19 @@ transit line_send(const lab_link *link, line_state *state, uint64_t now, uint64_
   }
 
   uint64_t carried = whole;
-  uint64_t left = packets < PACKETS_DRAWN ? packets : PACKETS_DRAWN;
-  uint64_t scale = left > 0u ? packets / left : 1u;
+  uint64_t left = packets;
   int can_lose = link->loss > 0.0 || link->burst_loss > 0.0 || link->drop_every > 0u;
 
   for (uint32_t round = 0u; can_lose && left > 0u; ++round) {
+    uint64_t drawn = left < PACKETS_DRAWN ? left : PACKETS_DRAWN;
     uint64_t lost = 0u;
 
-    for (uint64_t i = 0u; i < left; ++i) {
+    for (uint64_t i = 0u; i < drawn; ++i) {
       lost += (uint64_t)packet_lost(link, state, random);
     }
 
-    counts->packets_dropped += lost * scale;
+    lost = (lost * left + drawn / 2u) / drawn;
+    counts->packets_dropped += lost;
 
     if (lost > 0u && (!reliable || round == RESEND_ROUNDS)) {
       t.lost = 1u;
@@ -98,8 +108,8 @@ transit line_send(const lab_link *link, line_state *state, uint64_t now, uint64_
       uint64_t wait = round_trip > RESEND_LEAST ? round_trip : RESEND_LEAST;
 
       recovery += wait << (round < 6u ? round : 6u);
-      carried += lost * scale * (link->mtu + PACKET_HEAD);
-      counts->packets_resent += lost * scale;
+      carried += lost * (link->mtu + PACKET_HEAD);
+      counts->packets_resent += lost;
     }
 
     left = lost;
@@ -133,7 +143,8 @@ transit line_send(const lab_link *link, line_state *state, uint64_t now, uint64_
   counts->messages_damaged += t.damaged;
   counts->messages_twice += t.twice;
 
-  if (!t.lost) {
+  if (!t.lost && !t.broken) {
+    counts->arrived++;
     counts->bytes_received += bytes;
     counts->delay_total += t.arrives - now;
   }

@@ -16,14 +16,20 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
 #include "platform.h"
 #include "usage.h"
 
 #define PROCESSES 1024u
+#define DESCRIPTORS 65536
 #define WATCH_EVERY 100
 #define WORDS 64u
+#define RELATIVES 256u
+#define LAST_WORDS (300u * LAB_MS) /* Time to wait for the end of the output */
 
 const char *const PROCESS_STATE_NAMES[] = { "running", "ended", "stopped", "crashed", "stopped for using too much", NULL };
 
@@ -37,6 +43,11 @@ struct lab_process {
   process_state state;
   process_limits limits;
   process_usage usage;
+  uint64_t started;
+  uint32_t relative_count;
+  relative relatives[RELATIVES]; /* The program and all it started */
+  char folder[LAB_PATH_BYTES];
+  char program[LAB_PATH_BYTES];
   lab_text text;
   pthread_t watcher;
   pthread_mutex_t lock;
@@ -45,6 +56,7 @@ struct lab_process {
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static lab_process *g_running[PROCESSES];
+static uint32_t g_escaped;
 static char g_ledger[LAB_PATH_BYTES];
 static int g_hooked;
 
@@ -130,6 +142,51 @@ uint32_t process_running_count(void) {
   return count;
 }
 
+uint32_t process_escaped_count(void) {
+  (void)pthread_mutex_lock(&g_lock);
+
+  uint32_t count = g_escaped;
+
+  (void)pthread_mutex_unlock(&g_lock);
+
+  return count;
+}
+
+/* Whether a group is that of a program that runs */
+static int is_ours(pid_t group) {
+  int found = 0;
+
+  (void)pthread_mutex_lock(&g_lock);
+
+  for (uint32_t i = 0u; i < PROCESSES; ++i) {
+    found |= g_running[i] != NULL && g_running[i]->pid == group;
+  }
+
+  (void)pthread_mutex_unlock(&g_lock);
+
+  return found;
+}
+
+/* Ends the relatives of a program that are outside its group. Returns how many there were. */
+static uint32_t end_escaped(lab_process *p) {
+  uint32_t ended = 0u;
+
+  if (p->folder[0] != '\0') {
+    p->relative_count = usage_settlers(p->folder, p->program, p->started, p->relatives, p->relative_count, RELATIVES);
+  }
+
+  for (uint32_t i = 0u; i < p->relative_count; ++i) {
+    relative one = p->relatives[i];
+    pid_t group = getpgid(one.pid);
+
+    if (group > 0 && group != p->pid && !is_ours(group) && usage_started(one.pid) == one.started && kill(one.pid, SIGKILL) == 0) {
+      ++ended;
+    }
+  }
+
+  return ended;
+}
+
 void process_ledger(const char *path) { (void)lab_format(g_ledger, sizeof(g_ledger), "%s", path); }
 
 static void write_down(pid_t pid) {
@@ -146,7 +203,7 @@ static void write_down(pid_t pid) {
   }
 }
 
-/* A number can belong to somebody else by now, so its start must agree as well */
+/* A program is identified by its number and its start */
 uint32_t process_end_leftovers(const char *path) {
   char *text = NULL;
   size_t len = 0u;
@@ -184,6 +241,22 @@ static void set_limit(int which, uint64_t most) {
   }
 }
 
+/* Closes every descriptor beyond the three standard ones */
+static void close_others(void) {
+#if defined(__linux__) && defined(SYS_close_range)
+  if (syscall(SYS_close_range, 3u, ~0u, 0u) == 0) {
+    return;
+  }
+#endif
+
+  struct rlimit most;
+  int last = getrlimit(RLIMIT_NOFILE, &most) == 0 && most.rlim_cur < DESCRIPTORS ? (int)most.rlim_cur : DESCRIPTORS;
+
+  for (int fd = 3; fd < last; ++fd) {
+    (void)close(fd);
+  }
+}
+
 /* Between fork and exec: nothing here may take a lock or memory */
 static void become(const process_plan *plan, const char *const *argv, int out, int in) {
   static const int USUAL[] = { SIGINT, SIGTERM, SIGHUP, SIGPIPE };
@@ -202,6 +275,7 @@ static void become(const process_plan *plan, const char *const *argv, int out, i
     _exit(126);
   }
 
+  close_others();
   set_limit(RLIMIT_CORE, 0u);
 
   if (plan->limits.processor > 0u) {
@@ -240,19 +314,37 @@ static void keep(lab_process *p, const char *data, size_t len) {
   (void)pthread_mutex_unlock(&p->lock);
 }
 
+/* The use of a program and of all it started */
 static void watch_usage(lab_process *p) {
   process_usage now = { 0.0, 0u, 0u, 0u, 0u };
+  uint32_t seen = 0u;
 
-  if (usage_of(p->pid, &now) != 0) {
+  p->relative_count = usage_relatives(p->pid, p->relatives, p->relative_count, RELATIVES);
+
+  for (uint32_t i = 0u; i < p->relative_count; ++i) {
+    process_usage one = { 0.0, 0u, 0u, 0u, 0u };
+
+    if (usage_of(p->relatives[i].pid, &one) == 0) {
+      now.processor += one.processor;
+      now.memory += one.memory;
+      now.files += one.files;
+      ++seen;
+    }
+  }
+
+  if (seen == 0u) {
     return;
   }
 
   (void)pthread_mutex_lock(&p->lock);
+  now.processor = now.processor > p->usage.processor ? now.processor : p->usage.processor;
   now.most_memory = now.memory > p->usage.most_memory ? now.memory : p->usage.most_memory;
   now.most_files = now.files > p->usage.most_files ? now.files : p->usage.most_files;
   p->usage = now;
 
-  if (p->limits.memory > 0u && now.memory > p->limits.memory && !p->over) {
+  int over = (p->limits.memory > 0u && now.memory > p->limits.memory) || (p->limits.processor > 0u && now.processor > (double)p->limits.processor);
+
+  if (over && !p->over) {
     p->over = 1;
     (void)kill(-p->pid, SIGKILL);
   }
@@ -267,7 +359,11 @@ static void finish(lab_process *p) {
   memset(&used, 0, sizeof(used));
   (void)pthread_mutex_lock(&p->lock);
   (void)wait4(p->pid, &status, 0, &used);
-  p->usage.processor = (double)used.ru_utime.tv_sec + (double)used.ru_utime.tv_usec / 1e6 + (double)used.ru_stime.tv_sec + (double)used.ru_stime.tv_usec / 1e6;
+
+  double whole = (double)used.ru_utime.tv_sec + (double)used.ru_utime.tv_usec / 1e6 + (double)used.ru_stime.tv_sec + (double)used.ru_stime.tv_usec / 1e6;
+
+  /* The larger of what the system reports and what the watch measured */
+  p->usage.processor = whole > p->usage.processor ? whole : p->usage.processor;
 
   if (WIFEXITED(status)) {
     p->status = WEXITSTATUS(status);
@@ -311,16 +407,28 @@ static void *watch(void *arg) {
 
     ended.si_pid = 0;
 
-    /* It is looked at first and collected last, so its number stays its own until then */
+    /* Examined without being collected */
     if (waitid(P_PID, (id_t)p->pid, &ended, WEXITED | WNOHANG | WNOWAIT) == 0 && ended.si_pid == p->pid) {
       ssize_t n;
 
       (void)kill(-p->pid, SIGKILL); /* Whatever it left behind in its group */
 
-      while (open_end && poll(&f, 1u, 0) > 0 && (n = read(p->out, buffer, sizeof(buffer))) > 0) {
-        keep(p, buffer, (size_t)n);
+      uint32_t escaped = end_escaped(p);
+      uint64_t deadline = lab_now_us() + LAST_WORDS;
+
+      while (open_end && lab_now_us() < deadline) {
+        if (poll(&f, 1u, 10) > 0) {
+          n = read(p->out, buffer, sizeof(buffer));
+          open_end = n > 0 || (n < 0 && errno == EINTR);
+          keep(p, buffer, n > 0 ? (size_t)n : 0u);
+        }
       }
 
+      /* The output is still open after the wait */
+      escaped += escaped == 0u && open_end;
+      (void)pthread_mutex_lock(&g_lock);
+      g_escaped += escaped;
+      (void)pthread_mutex_unlock(&g_lock);
       finish(p);
 
       return NULL;
@@ -375,6 +483,11 @@ lab_process *process_start(const process_plan *plan, char why[256]) {
   p->out = pipe_ends[0];
   p->log = plan->log != NULL ? open(plan->log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600) : -1;
   p->state = PROCESS_RUNNING;
+
+  if (plan->folder == NULL || realpath(plan->folder, p->folder) == NULL || realpath(plan->argv[0], p->program) == NULL) {
+    p->folder[0] = '\0';
+  }
+
   p->pid = listed(p, 1) ? fork() : -1;
 
   if (p->pid == 0) {
@@ -386,6 +499,7 @@ lab_process *process_start(const process_plan *plan, char why[256]) {
 
   if (p->pid > 0) {
     (void)setpgid(p->pid, p->pid);
+    p->started = usage_started(p->pid);
     write_down(p->pid);
   }
 

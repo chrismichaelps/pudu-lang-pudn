@@ -220,7 +220,7 @@ static int still_serves(const campaign *c, const started *s, victim_kind kind) {
 
     directory_find(find, transaction, id, id);
 
-    /* A directory may rest between answers to one address, so it is asked a few times */
+    /* A directory is asked a few times */
     for (uint32_t i = 0u; !ok && i < 10u; ++i) {
       ok = net_udp_send(fd, s->port, find, sizeof(find)) == 0 && net_udp_read(fd, out, sizeof(out), &from, lab_now_us() + LAB_SECOND) > 0;
     }
@@ -431,6 +431,7 @@ void attacks_run(const real_options *options, const char *adapter, const char *o
   char why[256] = "";
   char path[LAB_PATH_BYTES];
   uint32_t ran = 0u;
+  uint32_t escaped = process_escaped_count();
 
   memset(&c, 0, sizeof(c));
   c.options = options;
@@ -475,7 +476,11 @@ void attacks_run(const real_options *options, const char *adapter, const char *o
   }
 
   result_metric(result, "sim_attacks_total", ran, "attacks", HOW);
-  result_check(result, "leaves-nothing", process_running_count() > 0u ? CHECK_FAILED : CHECK_PASSED, HOW, "%u programs still run", process_running_count());
+
+  uint32_t left = process_running_count();
+
+  escaped = process_escaped_count() - escaped;
+  result_check(result, "leaves-nothing", left > 0u || escaped > 0u ? CHECK_FAILED : CHECK_PASSED, HOW, "%u programs still run and %u had left their group", left, escaped);
   result_note(result, "Known attacks were tried. That they fail does not show that no other works.");
   (void)lab_remove_tree(c.input);
   adapter_free(c.adapter);

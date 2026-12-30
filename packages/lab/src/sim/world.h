@@ -13,6 +13,7 @@
 
 #include "report.h"
 #include "scenario.h"
+#include "stroke.h"
 
 #define NOBODY 0xffffffffu
 #define FRAME_BYTES 26u          /* Length, header and tag of a sealed frame */
@@ -29,6 +30,7 @@ typedef struct {
   uint64_t last_at;              /* When the latest one arrives */
   uint32_t packets;
   uint8_t bursting;
+  uint8_t used;                  /* Whether a packet has passed */
 } line_state;
 
 typedef struct {
@@ -42,7 +44,7 @@ typedef struct {
 
 typedef struct {
   uint64_t bytes_sent, bytes_received, packets_dropped, packets_resent, messages_lost, messages_reordered, messages_twice, messages_damaged;
-  uint64_t delay_total, messages, queue_most;
+  uint64_t delay_total, messages, arrived, queue_most; /* The delay is the sum over those that arrived */
 } line_counts;
 
 /* Reliable lines send lost packets again; a datagram that is lost stays lost */
@@ -68,10 +70,11 @@ typedef enum {
 #define FLAG_NO_PROOF 16u
 #define FLAG_BACK 32u            /* From the one who was called to the one who called */
 #define FLAG_LEAKED 64u          /* Holds what the asker had no right to */
+#define FLAG_READ 128u           /* Has gone through the line of the receiver */
 
 typedef struct {
   uint64_t at;
-  uint64_t order;                /* Breaks ties, so that history does not depend on the heap */
+  uint64_t order;                /* Orders events of the same moment */
   uint8_t kind;
   uint8_t message;
   uint8_t flags;
@@ -206,9 +209,10 @@ typedef struct {
   uint32_t faults_left;
   uint32_t updates_told;
   uint64_t last_fault_at;
-  uint64_t active_faults;
+  strokes strokes;               /* Faults in effect */
   uint8_t apart[LAB_GROUPS][LAB_GROUPS];
   lab_link lines[LAB_GROUPS][LAB_GROUPS];
+  line_state *mail;              /* Lines of datagrams: to and from each directory, for each participant */
   lab_random line_random;
   lab_random choice_random;
   lab_random fault_random;
@@ -220,7 +224,7 @@ typedef struct {
 
 world *world_new(const lab_scenario *scenario, lab_trace *trace);
 void world_free(world *w);
-/* Returns 0 at the end of the history, 1 when time ran out, 2 when it had too many events */
+/* Returns 0 at the end of the history, 1 when time ran out, 2 when it had too many events, 3 when somebody stopped it, 4 when too many waited at once */
 int world_run(world *w);
 
 static inline const lab_group *group_of(const world *w, uint32_t node) { return &w->scenario->groups[w->nodes[node].group]; }
@@ -235,6 +239,8 @@ void world_note(world *w, const char *kind, uint32_t who, uint32_t other, uint64
 void world_later(world *w, uint64_t after, event_kind kind, uint32_t a, uint32_t block);
 void world_know(world *w, uint32_t who, uint32_t other);
 void world_start_node(world *w, uint32_t who);
+/* The moment at which a participant starts by the scenario */
+uint64_t world_start_time(const world *w, uint32_t who);
 void world_stop_node(world *w, uint32_t who, int crash, int remove);
 void world_connect(world *w, uint32_t who);
 void world_drop_block(world *w, uint32_t who, uint32_t block);
@@ -265,9 +271,14 @@ void behaviour_attack(world *w, uint32_t who);
 typedef void (*topology_builder)(world *w);
 topology_builder topology_make(topology_kind kind);
 
-typedef void (*fault_action)(world *w, const lab_fault *fault, uint32_t index);
-fault_action fault_make(fault_kind kind);
-void fault_undo(world *w, const lab_fault *fault, uint32_t index);
+typedef void (*fault_action)(world *w, const lab_fault *fault, uint32_t number);
+/* Carries out a fault of the scenario and returns the number of its stroke */
+uint32_t fault_begin(world *w, uint32_t index);
+/* Whether a kind has an end */
+int fault_lasts(fault_kind kind);
+/* Whether a fault keeps a participant stopped */
+int fault_stops(const world *w, uint32_t who);
+void fault_end(world *w, uint32_t index, uint32_t number);
 
 /* What a simulation shows of a rule the protocol states */
 typedef struct {
