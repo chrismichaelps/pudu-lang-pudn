@@ -41,6 +41,7 @@ typedef struct {
   char address[PUDN_URI_SOURCE_BYTES];
   peer_kind kind;
   int active;
+  int told;                         /* Somebody else named this relay, so it may lead to the internet only */
   int banned;                       /* Sent bytes that failed verification */
   uint32_t failures;
   uint32_t number;                  /* Counted from 1 within the object, never given twice */
@@ -71,7 +72,8 @@ typedef struct sdk_object {
   int removed;
   place_kind place;                 /* Set once, before anybody else sees it */
   uint32_t lent;                    /* One bit for every relay it may be met at besides our own */
-  uint64_t promised;                /* One more than the bytes the sender told, 0 when nobody did */
+  char terms[65];                   /* What the person here agreed to, empty when nobody was asked */
+  int told;                         /* Its link came from somebody else and not from the person here */
   int runner_live;
   int rerun;                        /* Work arrived while the runner was busy */
   char error[160];
@@ -223,6 +225,19 @@ void sdk_reader_free(sdk_reader *reader);
 void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind);
 void sdk_object_info(sdk_object *o, pudn_object_info *out);
 void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link);
+/* The same for places that somebody else named */
+void sdk_object_add_told(sdk_object *o, const pudn_parsed_uri *link);
+int sdk_relay_is_ours(pudn_session *s, const char *relay);
+/* Text of others, fit to be shown: valid, short, and without anything that commands a screen */
+void sdk_text_clean(char *out, size_t cap, const char *text, int lines);
+/* One value for what an offer says, compared later with what really comes */
+void sdk_terms(const char *name, uint64_t bytes, uint32_t files, char out[65]);
+/*
+ * Follow a link that somebody else sent and the person here agreed to. An object
+ * that is here already stays as its owner left it, and one that is known to be
+ * something else is refused with PUDN_SDK_ERR_INTEGRITY.
+ */
+int32_t sdk_session_take(pudn_session *s, const pudn_parsed_uri *link, const char *folder, const char terms[65], char out_id[PUDN_SDK_ID_BYTES]);
 int32_t sdk_object_link(sdk_object *o, pudn_buf *out);
 
 /* peer.c */
@@ -241,7 +256,7 @@ void sdk_peer_pace(void *user, int32_t sending, size_t bytes);
 /* relay.c */
 int32_t sdk_relay_meeting_id(const char *root_hex, uint8_t out[32]);
 int32_t sdk_relay_directory_key(const char *root_hex, uint8_t out[DIRECTORY_KEY_BYTES]);
-int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32]);
+int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32], int public_only);
 
 /* drop.c */
 int32_t sdk_drops_open(pudn_session *s);

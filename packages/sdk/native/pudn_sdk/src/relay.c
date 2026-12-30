@@ -159,14 +159,15 @@ static void set_wait(int fd, int sec) {
 }
 
 /* Client side of a join; returns a socket ready for use, or an error code */
-int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32]) {
+int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32], int public_only) {
   pudn_endpoint ep;
   uint8_t hello[RELAY_JOIN_BYTES];
   uint8_t reply = 0u;
   if (pudn_endpoint_parse(relay, &ep) != PUDN_PLAYER_OK) {
     return PUDN_SDK_ERR_ARG;
   }
-  int32_t fd = sdk_tunnel_leads_to(&ep) ? sdk_tunnel_open(&ep) : pudn_net_connect(ep.host, ep.port, PUDN_NET_CONNECT_TIMEOUT_MS);
+  int32_t fd = sdk_tunnel_leads_to(&ep) ? sdk_tunnel_open(&ep, public_only)
+                                         : (public_only ? pudn_net_connect_public : pudn_net_connect)(ep.host, ep.port, PUDN_NET_CONNECT_TIMEOUT_MS);
   if (fd < 0) {
     return PUDN_SDK_ERR_NET;
   }

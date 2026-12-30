@@ -11,6 +11,8 @@
 
 #define LOOK_US 250000
 
+static const char SAME_NAME[] = "Several contacts have this name. Use the id that pudn contacts shows.";
+
 /* The one drop this command is about, looked up again and again */
 typedef struct {
   char *text;
@@ -56,7 +58,7 @@ static int decide(const cli_args *a, const drops_view *v, const pudn_json_node *
   char size[24];
   char line[16] = "";
   print_clean(stderr, or_somebody(text_of(v->doc, guest, "name")));
-  fprintf(stderr, gives ? " is here.\n" : " sends you:\n");
+  fprintf(stderr, gives ? " wants what you give.\n" : " sends you:\n");
   for (const pudn_json_node *n = first_of(v, guest, "items"); n != NULL; n = pudn_json_next(v->doc, n)) {
     fputs("  ", stderr);
     print_clean(stderr, text_of(v->doc, n, "name"));
@@ -67,7 +69,6 @@ static int decide(const cli_args *a, const drops_view *v, const pudn_json_node *
     print_clean(stderr, text_of(v->doc, guest, "note"));
     fputc('\n', stderr);
   }
-  fprintf(stderr, "Both screens show %s when nobody is in between.\n", text_of(v->doc, guest, "check"));
   if (a->yes) {
     return 1;
   }
@@ -124,6 +125,7 @@ static void print_taken(const drops_view *v, const pudn_json_node *guest) {
 
 /* Go with one drop to its end. A code taken by nobody ends by itself. */
 static int accompany(const cli_args *a, const char *id, int gives) {
+  char shown[8] = "";               /* The digits, told as soon as somebody is there */
   signal(SIGINT, on_signal);
   while (!g_stop) {
     drops_view v;
@@ -135,6 +137,12 @@ static int accompany(const cli_args *a, const char *id, int gives) {
     const pudn_json_node *guest = d != NULL ? first_of(&v, d, "guests") : NULL;
     const char *state = guest != NULL ? text_of(v.doc, guest, "state") : "";
     const char *ended = d != NULL ? text_of(v.doc, d, "state") : "closed";
+    const char *check = guest != NULL ? text_of(v.doc, guest, "check") : "";
+    if (check[0] != '\0' && strcmp(check, shown) != 0) {
+      snprintf(shown, sizeof(shown), "%s", check);
+      print_clean(stderr, or_somebody(text_of(v.doc, guest, "name")));
+      fprintf(stderr, " is there. Both screens show %s when nobody is in between.\n", check);
+    }
     if (strcmp(state, "asking") == 0) {
       (void)answer(a, text_of(v.doc, guest, "id"), decide(a, &v, guest, gives));
     } else if (strcmp(state, "moving") == 0) {
@@ -194,14 +202,27 @@ static int tell_code(const cli_args *a, const char *text) {
   return ok;
 }
 
-/* The id of a contact with this id or name, NULL when there is none */
-static char *find_contact(const char *who) {
+/*
+ * The id of a contact with this id or name, NULL when there is none. People
+ * choose their own names, so two of them may have the same; then *many is set.
+ */
+static char *find_contact(const char *who, int *many) {
   drops_view v;
   char *id = NULL;
+  *many = 0;
   if (open_view(&v)) {
     const pudn_json_node *c = with_text(&v, "contacts", "id", who);
-    c = c != NULL ? c : with_text(&v, "contacts", "name", who);
-    id = c != NULL ? sdk_strdup(text_of(v.doc, c, "id")) : NULL;
+    if (c == NULL) {
+      uint32_t same = 0u;
+      for (const pudn_json_node *n = first_of(&v, v.root, "contacts"); n != NULL; n = pudn_json_next(v.doc, n)) {
+        if (strcmp(text_of(v.doc, n, "name"), who) == 0) {
+          c = n;
+          ++same;
+        }
+      }
+      *many = same > 1u;
+    }
+    id = c != NULL && !*many ? sdk_strdup(text_of(v.doc, c, "id")) : NULL;
     close_view(&v);
   }
   return id;
@@ -229,7 +250,11 @@ int cmd_send(const cli_args *a) {
   if (rc != 0) {
     return rc;
   }
-  char *contact = a->to != NULL ? find_contact(a->to) : NULL;
+  int many = 0;
+  char *contact = a->to != NULL ? find_contact(a->to, &many) : NULL;
+  if (many) {
+    return fail(SAME_NAME);
+  }
   pudn_buf_text(&body, contact != NULL ? "{\"contacts\":[" : a->to != NULL ? "{\"to\":" : "{\"way\":\"give\"");
   if (a->to != NULL) {
     pudn_buf_json(&body, contact != NULL ? contact : a->to);
@@ -316,8 +341,9 @@ int cmd_contacts(const cli_args *a) {
     return rc;
   }
   if (a->operand_count > 0) {
-    char *id = find_contact(a->operands[0]);
-    rc = id != NULL ? change_contact(a, id) : fail("There is no such contact.");
+    int many = 0;
+    char *id = find_contact(a->operands[0], &many);
+    rc = id != NULL ? change_contact(a, id) : fail(many ? SAME_NAME : "There is no such contact.");
     free(id);
     return rc;
   }

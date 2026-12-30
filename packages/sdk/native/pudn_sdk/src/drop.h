@@ -36,6 +36,7 @@ typedef struct {
   char object[PUDN_SDK_ID_BYTES];   /* Ours, once there is one */
   uint64_t bytes;
   uint32_t files;
+  char seal[65];                    /* Binds the offer to the link that follows */
 } drop_item;
 
 typedef struct sdk_guest {
@@ -109,7 +110,6 @@ typedef enum { TALK_PASSED = 0, TALK_DECLINED, TALK_REFUSED, TALK_BROKEN } talk_
 
 /* drop.c */
 uint64_t drop_wall_ms(void);
-void drop_clean(char *out, size_t cap, const char *text, int lines);
 void drop_release(sdk_drop *d);
 int drop_is_live(const sdk_drop *d);
 /* All with the lock held */

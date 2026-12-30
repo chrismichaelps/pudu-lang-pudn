@@ -14,6 +14,6 @@
 /* Port 443 speaks TLS, as it does for pages; an address in digits has no certificate to check */
 int sdk_tunnel_leads_to(const pudn_endpoint *ep);
 /* Returns an ordinary socket whose bytes come out at the other end, or an error code */
-int32_t sdk_tunnel_open(const pudn_endpoint *ep);
+int32_t sdk_tunnel_open(const pudn_endpoint *ep, int public_only);
 
 #endif /* PUDN_SDK_TUNNEL_H */

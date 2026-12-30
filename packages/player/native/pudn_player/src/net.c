@@ -124,6 +124,19 @@ static int connect_within(int fd, const struct sockaddr *addr, socklen_t len, in
   return fcntl(fd, F_SETFL, flags) == 0;
 }
 
+/* Judges the address that is dialled, so a name cannot lead elsewhere between two lookups */
+static int is_public(const struct sockaddr *addr) {
+  uint8_t ip[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+  if (addr->sa_family == AF_INET) {
+    memcpy(ip + 12, &((const struct sockaddr_in *)(const void *)addr)->sin_addr, 4u);
+  } else if (addr->sa_family == AF_INET6) {
+    memcpy(ip, &((const struct sockaddr_in6 *)(const void *)addr)->sin6_addr, 16u);
+  } else {
+    return 0;
+  }
+  return pudn_net_scope_of(ip) == PUDN_SCOPE_PUBLIC;
+}
+
 /*
  * NAME
  *      pudn_net_connect - open a TCP connection with a deadline
@@ -139,7 +152,7 @@ static int connect_within(int fd, const struct sockaddr *addr, socklen_t len, in
  * RETURN VALUE
  *      Returns a blocking socket, or PUDN_PLAYER_ERR_NET.
  */
-int32_t pudn_net_connect(const char *host, uint16_t port, int32_t timeout_ms) {
+static int32_t connect_to(const char *host, uint16_t port, int32_t timeout_ms, int public_only) {
   char service[8];
   struct addrinfo hints;
   struct addrinfo *list = NULL;
@@ -155,7 +168,7 @@ int32_t pudn_net_connect(const char *host, uint16_t port, int32_t timeout_ms) {
   }
   int32_t found = PUDN_PLAYER_ERR_NET;
   for (const struct addrinfo *a = list; a != NULL && found < 0; a = a->ai_next) {
-    int fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    int fd = public_only && !is_public(a->ai_addr) ? -1 : socket(a->ai_family, a->ai_socktype, a->ai_protocol);
     if (fd < 0) {
       continue;
     }
@@ -168,6 +181,14 @@ int32_t pudn_net_connect(const char *host, uint16_t port, int32_t timeout_ms) {
   }
   freeaddrinfo(list);
   return found;
+}
+
+int32_t pudn_net_connect(const char *host, uint16_t port, int32_t timeout_ms) {
+  return connect_to(host, port, timeout_ms, 0);
+}
+
+int32_t pudn_net_connect_public(const char *host, uint16_t port, int32_t timeout_ms) {
+  return connect_to(host, port, timeout_ms, 1);
 }
 
 /*
@@ -207,7 +228,7 @@ int32_t pudn_net_listen_any(uint16_t port, uint16_t *bound_port) {
 }
 
 /* The part after % only names an interface on this machine */
-static int read_ip(const char *host, uint8_t ip[16]) {
+int32_t pudn_net_ip(const char *host, uint8_t ip[16]) {
   char text[PUDN_NET_HOST_BYTES];
   size_t len = host != NULL ? strcspn(host, "%") : 0u;
   if (len == 0u || len >= sizeof(text)) {
@@ -237,7 +258,7 @@ static int32_t find_interface(const uint8_t *want, char out[PUDN_NET_HOST_BYTES]
       continue;
     }
     if (want != NULL) {
-      found = read_ip(text, have) && memcmp(want, have, sizeof(have)) == 0;
+      found = pudn_net_ip(text, have) && memcmp(want, have, sizeof(have)) == 0;
     } else if (family == AF_INET && (a->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) == 0u) {
       memcpy(out, text, sizeof(text));
       found = 1;
@@ -250,7 +271,7 @@ static int32_t find_interface(const uint8_t *want, char out[PUDN_NET_HOST_BYTES]
 /* Whether host is a numeric address of this machine, in any spelling */
 int32_t pudn_net_is_local(const char *host) {
   uint8_t ip[16];
-  return read_ip(host, ip) && find_interface(ip, NULL);
+  return pudn_net_ip(host, ip) && find_interface(ip, NULL);
 }
 
 int32_t pudn_net_lan_address(char out[PUDN_NET_HOST_BYTES]) {
@@ -328,7 +349,7 @@ pudn_net_scope pudn_net_scope_of(const uint8_t ip[16]) {
  */
 int32_t pudn_net_may_share(const char *with, const char *what) {
   uint8_t to[16], ip[16];
-  if (what == NULL || strchr(what, '%') != NULL || !read_ip(with, to) || !read_ip(what, ip)) {
+  if (what == NULL || strchr(what, '%') != NULL || !pudn_net_ip(with, to) || !pudn_net_ip(what, ip)) {
     return 0;
   }
   pudn_net_scope scope = pudn_net_scope_of(ip);
@@ -338,7 +359,7 @@ int32_t pudn_net_may_share(const char *with, const char *what) {
 /* Whether to connect where a peer sends us; only this machine may name its own addresses */
 int32_t pudn_net_may_dial(const char *told_by, const char *what) {
   uint8_t ip[16];
-  if (!pudn_net_may_share(told_by, what) || !read_ip(what, ip)) {
+  if (!pudn_net_may_share(told_by, what) || !pudn_net_ip(what, ip)) {
     return 0;
   }
   return pudn_net_is_local(told_by) || (!find_interface(ip, NULL) && !(unwrap_v4(ip) && find_interface(ip, NULL)));

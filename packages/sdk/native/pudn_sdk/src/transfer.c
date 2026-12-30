@@ -782,12 +782,14 @@ static void resolve_object(sdk_object *o) {
       continue;
     }
     pthread_mutex_lock(&o->lock);
-    int kept = o->promised == 0u || o->promised - 1u == desc->total_bytes;
+    char terms[65];
+    sdk_terms(desc->name, desc->total_bytes, desc->file_count, terms);
+    int kept = o->terms[0] == '\0' || strcmp(o->terms, terms) == 0;
     pthread_mutex_unlock(&o->lock);
     if (!kept) { /* The person here agreed to something else */
       pudn_descriptor_free(desc);
       free(json);
-      sdk_object_set_state(o, PUDN_STATE_ERROR, "The sender announced another size.");
+      sdk_object_set_state(o, PUDN_STATE_ERROR, "This is not what the sender announced.");
       return;
     }
     if (sdk_object_set_descriptor(o, desc, json, len) != PUDN_SDK_OK || sdk_persist_descriptor(o) != PUDN_SDK_OK) {

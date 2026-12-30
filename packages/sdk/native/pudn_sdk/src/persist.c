@@ -122,8 +122,8 @@ static void put_object(pudn_buf *buf, sdk_object *o) {
     put_bits(buf, "have", o->have, o->desc->block_count);
     put_bits(buf, "want", o->want, o->desc->block_count);
   }
-  if (o->promised != 0u) {
-    pudn_buf_printf(buf, ",\"promised\":%llu", (unsigned long long)(o->promised - 1u));
+  if (o->told) {
+    pudn_buf_printf(buf, ",\"terms\":\"%s\"", o->terms);
   }
   pthread_mutex_unlock(&o->lock);
   put_lent(buf, o);
@@ -259,9 +259,10 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
     o->path = NULL;
     o->part = NULL;
   }
-  uint64_t promised = 0u;
-  if (pudn_json_u64(doc, node, "promised", &promised) == PUDN_PLAYER_OK) {
-    o->promised = promised + 1u;
+  const char *terms = pudn_json_str(doc, node, "terms");
+  if (terms != NULL) {
+    o->told = 1;
+    memcpy(o->terms, pudn_is_digest_hex(terms, strlen(terms)) ? terms : "", pudn_is_digest_hex(terms, strlen(terms)) ? sizeof(o->terms) : 1u);
   }
   const pudn_json_node *lent = pudn_json_get(doc, node, "lent");
   for (const pudn_json_node *n = lent != NULL && lent->kind == PUDN_JSON_ARRAY ? pudn_json_first(doc, lent) : NULL; n != NULL; n = pudn_json_next(doc, n)) {
@@ -270,7 +271,7 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
     }
   }
   o->state = o->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
-  sdk_object_add_hints(o, &o->link);
+  (o->told ? sdk_object_add_told : sdk_object_add_hints)(o, &o->link);
   for (uint32_t i = 0u; i < s->own_relays; ++i) {
     sdk_object_add_peer(o, s->relays[i], PEER_RELAY);
   }

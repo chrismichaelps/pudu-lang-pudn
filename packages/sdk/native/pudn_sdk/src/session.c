@@ -370,6 +370,7 @@ static int has_failed(sdk_object *o) {
 static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BYTES]) {
   pudn_parsed_uri link = o->link;
   int waits = o->paused;
+  int told = o->told;
   pthread_mutex_lock(&s->lock);
   sdk_object **tail = &s->objects;
   while (*tail != NULL && !same_target(*tail, o)) {
@@ -395,7 +396,7 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
     sdk_object_free(o);
   }
   sdk_finder_meet(s, &link);
-  sdk_object_add_hints(kept, &link);
+  (told ? sdk_object_add_told : sdk_object_add_hints)(kept, &link);
   for (uint32_t i = 0u; fresh && i < s->own_relays; ++i) {
     sdk_object_add_peer(kept, s->relays[i], PEER_RELAY);
   }
@@ -464,6 +465,37 @@ int32_t pudn_session_add_link(pudn_session *s, const char *link, const pudn_add_
   o->link = uri;
   snprintf(o->name, sizeof(o->name), "%s", uri.name);
   return enlist(s, o, out_id);
+}
+
+/* Whether an object that is here already is what the offer said */
+static int is_as_agreed(pudn_session *s, const char *id, const char terms[65]) {
+  char here[65];
+  sdk_object *o = sdk_object_find(s, id);
+  int same = o != NULL;
+  if (o != NULL) {
+    pthread_mutex_lock(&o->lock);
+    if (o->desc != NULL) {
+      sdk_terms(o->desc->name, o->desc->total_bytes, o->desc->file_count, here);
+      same = strcmp(here, terms) == 0;
+    }
+    pthread_mutex_unlock(&o->lock);
+    sdk_object_release(o);
+  }
+  return same;
+}
+
+int32_t sdk_session_take(pudn_session *s, const pudn_parsed_uri *link, const char *folder, const char terms[65], char out_id[PUDN_SDK_ID_BYTES]) {
+  pudn_add_options options = { NULL, 0u, 0, folder, 0 };
+  sdk_object *o = new_object(s, &options, 1);
+  if (o == NULL) {
+    return PUDN_SDK_ERR_ARG;
+  }
+  o->link = *link;
+  o->told = 1;
+  memcpy(o->terms, terms, sizeof(o->terms));
+  snprintf(o->name, sizeof(o->name), "%s", link->name);
+  int32_t rc = enlist(s, o, out_id);
+  return rc == PUDN_SDK_OK && !is_as_agreed(s, out_id, terms) ? PUDN_SDK_ERR_INTEGRITY : rc;
 }
 
 int32_t pudn_session_add_descriptor(pudn_session *s, const char *json, size_t len, const pudn_add_options *options, char out_id[PUDN_SDK_ID_BYTES]) {

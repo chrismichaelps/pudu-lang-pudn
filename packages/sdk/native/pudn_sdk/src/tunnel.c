@@ -88,8 +88,8 @@ static int32_t extend(sdk_tls *tls, int far) {
   return pair[0];
 }
 
-int32_t sdk_tunnel_open(const pudn_endpoint *ep) {
-  int32_t fd = pudn_net_connect(ep->host, ep->port, PUDN_NET_CONNECT_TIMEOUT_MS);
+int32_t sdk_tunnel_open(const pudn_endpoint *ep, int public_only) {
+  int32_t fd = (public_only ? pudn_net_connect_public : pudn_net_connect)(ep->host, ep->port, PUDN_NET_CONNECT_TIMEOUT_MS);
   struct timeval tick = { 0, TUNNEL_TICK_US };
   struct timeval wait = { TUNNEL_OPEN_MS / 1000u, 0 };
   sdk_tls *tls = NULL;

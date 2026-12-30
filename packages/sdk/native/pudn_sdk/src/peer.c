@@ -62,22 +62,22 @@ static void set_reply_wait(int fd) {
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 }
 
-static int32_t dial_direct(sdk_object *o, const char *address) {
+static int32_t dial_direct(sdk_object *o, const sdk_peer *peer) {
   pudn_endpoint ep;
   (void)o;
-  return pudn_endpoint_parse(address, &ep) == PUDN_PLAYER_OK ? pudn_net_connect(ep.host, ep.port, PUDN_NET_CONNECT_TIMEOUT_MS)
+  return pudn_endpoint_parse(peer->address, &ep) == PUDN_PLAYER_OK ? pudn_net_connect(ep.host, ep.port, PUDN_NET_CONNECT_TIMEOUT_MS)
                                                              : PUDN_SDK_ERR_ARG;
 }
 
-static int32_t dial_relay(sdk_object *o, const char *address) {
+static int32_t dial_relay(sdk_object *o, const sdk_peer *peer) {
   uint8_t id[32];
   int32_t rc = sdk_relay_meeting_id(o->link.root_hex, id);
-  return rc == PUDN_SDK_OK ? sdk_relay_join(address, 'G', id) : rc;
+  return rc == PUDN_SDK_OK ? sdk_relay_join(peer->address, 'G', id, peer->told) : rc;
 }
 
 typedef struct {
   peer_kind kind;
-  int32_t (*dial)(sdk_object *o, const char *address);
+  int32_t (*dial)(sdk_object *o, const sdk_peer *peer);
 } dialer;
 
 static const dialer DIALERS[] = { { PEER_DIRECT, dial_direct }, { PEER_RELAY, dial_relay } };
@@ -86,7 +86,7 @@ int32_t sdk_peer_dial(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *con
   int32_t fd = PUDN_SDK_ERR_ARG;
   for (size_t i = 0u; i < sizeof(DIALERS) / sizeof(DIALERS[0]); ++i) {
     if (DIALERS[i].kind == peer->kind) {
-      fd = DIALERS[i].dial(o, peer->address);
+      fd = DIALERS[i].dial(o, peer);
     }
   }
   if (fd < 0) {
@@ -545,7 +545,7 @@ static void *inbound_main(void *arg) {
 static void *answer_main(void *arg) {
   peer_job job = *(peer_job *)arg;
   free(arg);
-  int32_t fd = sdk_relay_join(job.session->relays[job.relay], 'A', job.secret);
+  int32_t fd = sdk_relay_join(job.session->relays[job.relay], 'A', job.secret, 0);
   if (fd >= 0 && sdk_gate_line(&job.session->gate, job.pass, fd)) {
     sdk_peer_serve(job.session, fd, 1, job.pass);
   } else {
@@ -713,7 +713,7 @@ static void *attend_main(void *arg) {
   free(arg);
   id_set *sets = (id_set *)calloc(2u, sizeof(*sets));
   while (sets != NULL && !atomic_load(&s->stopping)) {
-    int32_t fd = sdk_relay_join(s->relays[relay], 'C', NOBODY);
+    int32_t fd = sdk_relay_join(s->relays[relay], 'C', NOBODY, 0);
     uint64_t pinged = sdk_now_ms();
     sets[0].count = 0u;
     while (fd >= 0 && !atomic_load(&s->stopping) && sync_offers(s, relay, fd, &sets[0], &sets[1])) {

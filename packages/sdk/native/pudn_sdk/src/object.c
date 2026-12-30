@@ -546,7 +546,60 @@ static int read_address(const sdk_object *o, const char *address, peer_kind kind
 }
 
 /* Remember a peer unless it is this session or already known */
-void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
+/* Marks that turn the direction of text can make a name look like another */
+static size_t hidden_mark(const unsigned char *p) {
+  if (p[0] == 0xE2u && p[1] == 0x80u && (p[2] == 0x8Eu || p[2] == 0x8Fu || (p[2] >= 0xA8u && p[2] <= 0xAEu))) {
+    return 3u;
+  }
+  if (p[0] == 0xE2u && p[1] == 0x81u && p[2] >= 0xA6u && p[2] <= 0xA9u) {
+    return 3u;
+  }
+  return p[0] == 0xC2u && p[1] >= 0x80u && p[1] < 0xA0u ? 2u : 0u;
+}
+
+/* Text of others, fit to be shown: valid, short, and without anything that commands a screen */
+void sdk_text_clean(char *out, size_t cap, const char *text, int lines) {
+  size_t n = 0u;
+  out[0] = '\0';
+  if (text == NULL || !pudn_text_is_utf8(text)) {
+    return;
+  }
+  for (const unsigned char *p = (const unsigned char *)text; *p != '\0';) {
+    size_t skip = hidden_mark(p);
+    size_t len = *p < 0x80u ? 1u : *p < 0xE0u ? 2u : *p < 0xF0u ? 3u : 4u;
+    if (skip > 0u || ((*p < 0x20u || *p == 0x7Fu) && !(lines && *p == '\n'))) {
+      p += skip > 0u ? skip : 1u;
+      continue;
+    }
+    if (n + len >= cap) {
+      break;
+    }
+    memcpy(out + n, p, len);
+    n += len;
+    p += len;
+  }
+  out[n] = '\0';
+}
+
+void sdk_terms(const char *name, uint64_t bytes, uint32_t files, char out[65]) {
+  char shown[256];
+  char text[384];
+  sdk_text_clean(shown, sizeof(shown), name, 0);
+  int len = snprintf(text, sizeof(text), "%llu|%u|%s", (unsigned long long)bytes, files, shown);
+  (void)pudn_secure_sha256_hex((const uint8_t *)text, (size_t)len, out);
+}
+
+/* One that the person here set up, or meets others at already */
+int sdk_relay_is_ours(pudn_session *s, const char *relay) {
+  for (uint32_t i = 0u; i < s->relay_count; ++i) {
+    if (strcmp(s->relays[i], relay) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+static void add_peer(sdk_object *o, const char *address, peer_kind kind, int told) {
   char text[PUDN_URI_SOURCE_BYTES] = "";
   if (!read_address(o, address, kind, text)) {
     return;
@@ -570,6 +623,7 @@ void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
   if (i < SDK_MAX_PEERS && o->peers[i].address[0] == '\0') {
     memcpy(o->peers[i].address, text, sizeof(text));
     o->peers[i].kind = kind;
+    o->peers[i].told = told;
     o->peers[i].number = number = ++o->peer_numbers;
     pthread_cond_broadcast(&o->changed);
   }
@@ -579,17 +633,29 @@ void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
   }
 }
 
+void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind) {
+  add_peer(o, address, kind, 0);
+}
+
 /* Remember every place a link names */
-void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link) {
+static void add_hints(sdk_object *o, const pudn_parsed_uri *link, int told) {
   for (uint32_t i = 0u; i < link->peer_count; ++i) {
-    sdk_object_add_peer(o, link->peers[i], PEER_DIRECT);
+    add_peer(o, link->peers[i], PEER_DIRECT, told);
   }
   for (uint32_t i = 0u; i < link->relay_count; ++i) {
-    sdk_object_add_peer(o, link->relays[i], PEER_RELAY);
+    add_peer(o, link->relays[i], PEER_RELAY, told && !sdk_relay_is_ours(o->session, link->relays[i]));
   }
   for (uint32_t i = 0u; i < link->source_count; ++i) {
-    sdk_object_add_peer(o, link->sources[i], PEER_WEB);
+    add_peer(o, link->sources[i], PEER_WEB, told);
   }
+}
+
+void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link) {
+  add_hints(o, link, 0);
+}
+
+void sdk_object_add_told(sdk_object *o, const pudn_parsed_uri *link) {
+  add_hints(o, link, 1);
 }
 
 void sdk_object_info(sdk_object *o, pudn_object_info *out) {

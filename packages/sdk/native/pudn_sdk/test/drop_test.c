@@ -254,13 +254,13 @@ static void test_codes(void) {
 
 static void test_clean(void) {
   char out[16];
-  drop_clean(out, sizeof(out), "a\x1b[2Jb\xE2\x80\xAE" "c\nd", 0);
+  sdk_text_clean(out, sizeof(out), "a\x1b[2Jb\xE2\x80\xAE" "c\nd", 0);
   CHECK(strcmp(out, "a[2Jbcd") == 0);
-  drop_clean(out, sizeof(out), "a\nb", 1);
+  sdk_text_clean(out, sizeof(out), "a\nb", 1);
   CHECK(strcmp(out, "a\nb") == 0);
-  drop_clean(out, sizeof(out), "\xC3", 0);
+  sdk_text_clean(out, sizeof(out), "\xC3", 0);
   CHECK(out[0] == '\0');
-  drop_clean(out, 4u, "ab\xC3\xA9", 0); /* Never cut in the middle of a letter */
+  sdk_text_clean(out, 4u, "ab\xC3\xA9", 0); /* Never cut in the middle of a letter */
   CHECK(strcmp(out, "ab") == 0);
   printf("text of others [OK]\n");
 }
@@ -570,6 +570,88 @@ static void test_walls(void) {
   printf("places and objects apart [OK]\n");
 }
 
+static int32_t wait_settled(pudn_session *s, const char *id) {
+  pudn_object_info info;
+  uint64_t until = sdk_now_ms() + WAIT_MS;
+  do {
+    usleep(20000);
+    CHECK(pudn_session_info(s, id, &info) == PUDN_SDK_OK && sdk_now_ms() < until);
+  } while (info.state != PUDN_STATE_SEEDING && info.state != PUDN_STATE_ERROR);
+  return info.state;
+}
+
+/* A yes is for what was shown, and for nothing else */
+static void test_terms(void) {
+  pudn_session *a = start("terms-a", NULL);
+  pudn_session *b = start("terms-b", NULL);
+  char id[PUDN_SDK_ID_BYTES], taken[PUDN_SDK_ID_BYTES];
+  char terms[65], other[65];
+  char *text = NULL;
+  pudn_parsed_uri link;
+  pudn_object_info info;
+  char *path = at("one.bin");
+  CHECK(pudn_session_add_path(a, path, NULL, id) == PUDN_SDK_OK && wait_settled(a, id) == PUDN_STATE_SEEDING);
+  free(path);
+  CHECK(pudn_session_share_link(a, id, &text) == PUDN_SDK_OK && pudn_uri_parse(text, &link) == PUDN_PLAYER_OK);
+  sdk_terms("one.bin", 300000u, 1u, terms);
+  struct { const char *name; uint64_t bytes; uint32_t files; } LIES[] = { { "two.bin", 300000u, 1u }, { "one.bin", 299999u, 1u }, { "one.bin", 300000u, 2u } };
+  for (size_t i = 0u; i < 3u; ++i) {
+    sdk_terms(LIES[i].name, LIES[i].bytes, LIES[i].files, other);
+    CHECK(strcmp(other, terms) != 0);
+    CHECK(sdk_session_take(b, &link, NULL, other, taken) == PUDN_SDK_OK);
+    CHECK(wait_settled(b, taken) == PUDN_STATE_ERROR);
+    CHECK(pudn_session_remove(b, taken, 1) == PUDN_SDK_OK);
+  }
+  CHECK(sdk_session_take(b, &link, NULL, terms, taken) == PUDN_SDK_OK && wait_settled(b, taken) == PUDN_STATE_SEEDING);
+  CHECK(sdk_session_take(b, &link, NULL, other, taken) == PUDN_SDK_ERR_INTEGRITY); /* Also when it is here already */
+  /* What its owner paused stays paused */
+  CHECK(pudn_session_pause(b, taken) == PUDN_SDK_OK);
+  CHECK(sdk_session_take(b, &link, NULL, terms, taken) == PUDN_SDK_OK);
+  usleep(300000);
+  CHECK(pudn_session_info(b, taken, &info) == PUDN_SDK_OK && info.state == PUDN_STATE_PAUSED);
+  pudn_sdk_free(text);
+  pudn_session_close(a);
+  pudn_session_close(b);
+  printf("a yes for one thing only [OK]\n");
+}
+
+/* A relay that somebody else names may not lead into our own network by its name */
+static void test_told_relays(void) {
+  pudn_relay *relay = NULL;
+  pudn_parsed_uri ways;
+  char root[65];
+  CHECK(pudn_relay_open(0u, PUDN_REACH_QUIET, NULL, &relay) == PUDN_SDK_OK);
+  int fd = pudn_net_connect("localhost", pudn_relay_port(relay), 1000);
+  CHECK(fd >= 0);
+  close(fd);
+  CHECK(pudn_net_connect_public("localhost", pudn_relay_port(relay), 1000) < 0);
+  CHECK(pudn_net_connect_public("127.0.0.1", pudn_relay_port(relay), 1000) < 0);
+  pudn_session *s = start("told", NULL);
+  CHECK(sdk_random_hex(root, 64u) == PUDN_SDK_OK);
+  memset(&ways, 0, sizeof(ways));
+  ways.relay_count = 1u;
+  snprintf(ways.relays[0], sizeof(ways.relays[0]), "localhost:%u", (unsigned)pudn_relay_port(relay));
+  sdk_object *told = sdk_place_open(s, root, PLACE_THEIRS);
+  sdk_object *asked = sdk_place_open(s, root, PLACE_THEIRS);
+  CHECK(told != NULL && asked != NULL);
+  sdk_object_add_told(told, &ways);
+  sdk_object_add_hints(asked, &ways);
+  CHECK(told->peers[0].told && !asked->peers[0].told);
+  sdk_object_lend(told, ways.relays[0]); /* Ours from now on */
+  sdk_place_close(asked);
+  sdk_object_release(asked);
+  asked = sdk_place_open(s, root, PLACE_THEIRS);
+  sdk_object_add_told(asked, &ways);
+  CHECK(!asked->peers[0].told);
+  sdk_place_close(told);
+  sdk_place_close(asked);
+  sdk_object_release(told);
+  sdk_object_release(asked);
+  pudn_session_close(s);
+  pudn_relay_close(relay);
+  printf("relays that others name [OK]\n");
+}
+
 int main(int argc, char **argv) {
   CHECK(argc == 2);
   snprintf(g_root, sizeof(g_root), "%s", argv[1]);
@@ -577,6 +659,8 @@ int main(int argc, char **argv) {
   write_file("two.bin", 200000u, 2u);
   test_codes();
   test_clean();
+  test_terms();
+  test_told_relays();
   test_give();
   test_take();
   test_confirm();

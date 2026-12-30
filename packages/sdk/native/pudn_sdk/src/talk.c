@@ -149,7 +149,7 @@ static talk_end hear_word(talk *t, const char *word, message *m) {
     }
     talk_end end = strcmp(m->says, "no") == 0 ? TALK_DECLINED : strcmp(m->says, "refused") == 0 ? TALK_REFUSED : TALK_PASSED;
     if (end == TALK_REFUSED) {
-      drop_clean(t->reason, sizeof(t->reason), pudn_json_str(m->doc, m->root, "why"), 0);
+      sdk_text_clean(t->reason, sizeof(t->reason), pudn_json_str(m->doc, m->root, "why"), 0);
     }
     int still = strcmp(m->says, "wait") == 0;
     message_free(m);
@@ -158,6 +158,37 @@ static talk_end hear_word(talk *t, const char *word, message *m) {
     }
   }
   return TALK_BROKEN;
+}
+
+static void seal(const char *root_hex, const char *meta_hex, char out[65]) {
+  char text[192];
+  int len = snprintf(text, sizeof(text), "PUDN-DROP-SEAL-V1|%s|%s", root_hex, meta_hex);
+  (void)pudn_secure_sha256_hex((const uint8_t *)text, (size_t)len, out);
+}
+
+/*
+ * Whether this device may be sent to an address by the one we talk with. A name
+ * passes, because where it leads is judged when it is dialled.
+ */
+static int may_send_us(const talk *t, const char *address, int is_relay) {
+  pudn_endpoint teller, ep;
+  uint8_t ip[16];
+  if (t->relayed || pudn_net_address(t->conn->fd, 1, &teller) != PUDN_PLAYER_OK) {
+    snprintf(teller.host, sizeof(teller.host), "%s", FROM_AFAR);
+  }
+  if (pudn_endpoint_parse(address, &ep) != PUDN_PLAYER_OK) {
+    return 0;
+  }
+  if (is_relay) {
+    int met = sdk_relay_is_ours(t->session, address);
+    for (uint32_t i = 0u; i < t->lent.relay_count; ++i) {
+      met = met || strcmp(t->lent.relays[i], address) == 0;
+    }
+    if (met || !pudn_net_ip(ep.host, ip)) {
+      return 1;
+    }
+  }
+  return pudn_net_may_dial(teller.host, ep.host);
 }
 
 static void set_state(talk *t, guest_state state) {
@@ -226,10 +257,11 @@ static int read_gift(sdk_object *o, drop_item *item) {
   pthread_mutex_lock(&o->lock);
   int state = o->desc != NULL ? 1 : o->removed || o->state == PUDN_STATE_ERROR || o->paused ? -1 : 0;
   if (state == 1) {
-    drop_clean(item->name, sizeof(item->name), o->desc->name, 0);
+    sdk_text_clean(item->name, sizeof(item->name), o->desc->name, 0);
     memcpy(item->object, o->id, sizeof(item->object));
     item->bytes = o->desc->total_bytes;
     item->files = o->desc->file_count;
+    seal(o->link.root_hex, o->link.meta_hex, item->seal);
   }
   pthread_mutex_unlock(&o->lock);
   return state;
@@ -279,7 +311,7 @@ static int say_offer(talk *t) {
     const drop_item *item = &t->guest->items[i];
     pudn_buf_text(&b, i > 0u ? ",{\"name\":" : "{\"name\":");
     pudn_buf_json(&b, item->name);
-    pudn_buf_printf(&b, ",\"bytes\":%llu,\"files\":%u}", (unsigned long long)item->bytes, item->files);
+    pudn_buf_printf(&b, ",\"bytes\":%llu,\"files\":%u,\"seal\":\"%s\"}", (unsigned long long)item->bytes, item->files, item->seal);
   }
   pudn_buf_text(&b, "]");
   if (t->drop->note != NULL) {
@@ -394,10 +426,12 @@ static int read_offer(talk *t, const message *m) {
   int ok = items != NULL && (note == NULL || text != NULL) && (list->count > 0u || note != NULL);
   for (const pudn_json_node *n = ok ? pudn_json_first(m->doc, list) : NULL; ok && n != NULL; n = pudn_json_next(m->doc, n)) {
     uint64_t files = 0u;
-    ok = n->kind == PUDN_JSON_OBJECT && pudn_json_u64(m->doc, n, "bytes", &items[count].bytes) == PUDN_PLAYER_OK &&
+    const char *sealed = n->kind == PUDN_JSON_OBJECT ? pudn_json_str(m->doc, n, "seal") : NULL;
+    ok = sealed != NULL && pudn_is_digest_hex(sealed, strlen(sealed)) && pudn_json_u64(m->doc, n, "bytes", &items[count].bytes) == PUDN_PLAYER_OK &&
          pudn_json_u64(m->doc, n, "files", &files) == PUDN_PLAYER_OK && files > 0u && files <= PUDN_PLAYER_MAX_BUNDLE_FILES;
     if (ok) {
-      drop_clean(items[count].name, sizeof(items[count].name), pudn_json_str(m->doc, n, "name"), 0);
+      sdk_text_clean(items[count].name, sizeof(items[count].name), pudn_json_str(m->doc, n, "name"), 0);
+      memcpy(items[count].seal, sealed, sizeof(items[count].seal));
       items[count++].files = (uint32_t)files;
     }
   }
@@ -407,7 +441,7 @@ static int read_offer(talk *t, const message *m) {
     return 0;
   }
   if (text != NULL) {
-    drop_clean(text, DROP_NOTE_BYTES, note, 1);
+    sdk_text_clean(text, DROP_NOTE_BYTES, note, 1);
   }
   t->remember_theirs = pudn_json_bool(m->doc, m->root, "remember", 0);
   pthread_mutex_lock(&t->session->drops->lock);
@@ -435,51 +469,42 @@ static int is_welcome(const talk *t) {
   return welcome;
 }
 
-/* Keep only ways that this giver may send us */
-static void clean_link(const talk *t, pudn_parsed_uri *link) {
-  pudn_endpoint teller;
+static uint32_t keep_allowed(const talk *t, char list[][PUDN_NET_ENDPOINT_BYTES], uint32_t count, int are_relays) {
   uint32_t kept = 0u;
-  if (t->relayed || pudn_net_address(t->conn->fd, 1, &teller) != PUDN_PLAYER_OK) {
-    snprintf(teller.host, sizeof(teller.host), "%s", FROM_AFAR);
-  }
-  for (uint32_t i = 0u; i < link->peer_count; ++i) {
-    pudn_endpoint ep;
-    if (pudn_endpoint_parse(link->peers[i], &ep) == PUDN_PLAYER_OK && pudn_net_may_dial(teller.host, ep.host)) {
-      memmove(link->peers[kept++], link->peers[i], sizeof(link->peers[0]));
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (may_send_us(t, list[i], are_relays)) {
+      memmove(list[kept++], list[i], PUDN_NET_ENDPOINT_BYTES);
     }
   }
-  link->peer_count = kept;
-  link->source_count = 0u; /* A web address could make this device ask for anything on its own network */
+  return kept;
 }
 
 static int32_t take_link(talk *t, const char *text, uint32_t index) {
   pudn_parsed_uri link;
-  pudn_buf clean = { NULL, 0u, 0u, 0 };
   char id[PUDN_SDK_ID_BYTES];
+  char sealed[65];
+  char terms[65];
   if (pudn_uri_parse(text, &link) != PUDN_PLAYER_OK || link.meta_hex[0] == '\0') {
     return PUDN_SDK_ERR_ARG;
   }
-  clean_link(t, &link);
+  link.peer_count = keep_allowed(t, link.peers, link.peer_count, 0);
+  link.relay_count = keep_allowed(t, link.relays, link.relay_count, 1);
+  link.source_count = 0u; /* A web address could make this device ask for anything on its own network */
+  seal(link.root_hex, link.meta_hex, sealed);
   pthread_mutex_lock(&t->session->drops->lock);
-  uint64_t bytes = t->guest->items[index].bytes;
+  const drop_item *item = &t->guest->items[index];
+  int same = strcmp(sealed, item->seal) == 0;
+  sdk_terms(item->name, item->bytes, item->files, terms);
   const char *folder = t->guest->folder != NULL ? t->guest->folder : t->drop->folder;
   char *where = folder != NULL ? sdk_strdup(folder) : NULL;
   pthread_mutex_unlock(&t->session->drops->lock);
-  pudn_add_options options = { NULL, 0u, 0, where, 1 };
-  int32_t rc = pudn_link_format(&link, &clean) == PUDN_PLAYER_OK ? pudn_session_add_link(t->session, clean.data, &options, id) : PUDN_SDK_ERR_ARG;
-  sdk_object *o = rc == PUDN_SDK_OK ? sdk_object_find(t->session, id) : NULL;
-  if (o != NULL) {
-    pthread_mutex_lock(&o->lock);
-    o->promised = o->desc == NULL ? bytes + 1u : o->promised;
-    pthread_mutex_unlock(&o->lock);
-    sdk_object_release(o);
-    rc = pudn_session_resume(t->session, id);
+  int32_t rc = same ? sdk_session_take(t->session, &link, where, terms, id) : PUDN_SDK_ERR_INTEGRITY;
+  free(where);
+  if (rc == PUDN_SDK_OK) {
     pthread_mutex_lock(&t->session->drops->lock);
     memcpy(t->guest->items[index].object, id, sizeof(id));
     pthread_mutex_unlock(&t->session->drops->lock);
   }
-  pudn_buf_free(&clean);
-  free(where);
   return rc;
 }
 
@@ -506,7 +531,7 @@ static int measure(const talk *t, uint64_t *bytes) {
     char id[PUDN_SDK_ID_BYTES];
     memcpy(id, t->guest->items[i].object, sizeof(id));
     pthread_mutex_unlock(&t->session->drops->lock);
-    if (pudn_session_info(t->session, id, &info) != PUDN_SDK_OK || info.state == PUDN_STATE_ERROR) {
+    if (pudn_session_info(t->session, id, &info) != PUDN_SDK_OK || info.state == PUDN_STATE_ERROR || info.state == PUDN_STATE_PAUSED) {
       return -1;
     }
     *bytes += info.done_bytes;
@@ -597,10 +622,12 @@ static void read_them(talk *t, const message *m) {
        n != NULL && t->theirs.relay_count < PUDN_URI_MAX_RELAYS; n = pudn_json_next(m->doc, n)) {
     pudn_endpoint ep;
     if (n->kind == PUDN_JSON_STRING && pudn_endpoint_parse(n->text, &ep) == PUDN_PLAYER_OK) {
-      pudn_endpoint_format(&ep, t->theirs.relays[t->theirs.relay_count++]);
+      char *slot = t->theirs.relays[t->theirs.relay_count];
+      pudn_endpoint_format(&ep, slot);
+      t->theirs.relay_count += may_send_us(t, slot, 1) != 0;
     }
   }
-  drop_clean(name, sizeof(name), pudn_json_str(m->doc, m->root, "name"), 0);
+  sdk_text_clean(name, sizeof(name), pudn_json_str(m->doc, m->root, "name"), 0);
   pthread_mutex_lock(&t->session->drops->lock);
   sdk_contact *c = t->drop->contact[0] != '\0' ? drop_contact(t->session->drops, t->drop->contact) : NULL;
   if (c != NULL) {

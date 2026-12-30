@@ -52,41 +52,6 @@ uint64_t drop_wall_ms(void) {
   return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
-/* Marks that turn the direction of text can make a name look like another */
-static size_t hidden_mark(const unsigned char *p) {
-  if (p[0] == 0xE2u && p[1] == 0x80u && (p[2] == 0x8Eu || p[2] == 0x8Fu || (p[2] >= 0xA8u && p[2] <= 0xAEu))) {
-    return 3u;
-  }
-  if (p[0] == 0xE2u && p[1] == 0x81u && p[2] >= 0xA6u && p[2] <= 0xA9u) {
-    return 3u;
-  }
-  return p[0] == 0xC2u && p[1] >= 0x80u && p[1] < 0xA0u ? 2u : 0u;
-}
-
-/* Text of others, fit to be shown: valid, short, and without anything that commands a screen */
-void drop_clean(char *out, size_t cap, const char *text, int lines) {
-  size_t n = 0u;
-  out[0] = '\0';
-  if (text == NULL || !pudn_text_is_utf8(text)) {
-    return;
-  }
-  for (const unsigned char *p = (const unsigned char *)text; *p != '\0';) {
-    size_t skip = hidden_mark(p);
-    size_t len = *p < 0x80u ? 1u : *p < 0xE0u ? 2u : *p < 0xF0u ? 3u : 4u;
-    if (skip > 0u || ((*p < 0x20u || *p == 0x7Fu) && !(lines && *p == '\n'))) {
-      p += skip > 0u ? skip : 1u;
-      continue;
-    }
-    if (n + len >= cap) {
-      break;
-    }
-    memcpy(out + n, p, len);
-    n += len;
-    p += len;
-  }
-  out[n] = '\0';
-}
-
 static void free_guest(sdk_guest *g) {
   free(g->folder);
   free(g->note);
@@ -588,7 +553,7 @@ static int32_t enlist_and_tell(sdk_drop *d, const char *root, const pudn_parsed_
   int32_t rc = enlist(d, root);
   if (rc == PUDN_SDK_OK && hints != NULL) {
     sdk_finder_meet(d->session, hints);
-    sdk_object_add_hints(d->place, hints);
+    (d->contact[0] != '\0' ? sdk_object_add_told : sdk_object_add_hints)(d->place, hints);
   }
   rc = rc == PUDN_SDK_OK ? tell_drop(d, out) : rc;
   drop_release(d);
@@ -751,7 +716,7 @@ static int32_t ask_contact(const asked *a, char **out) {
   sdk_contact *c = id != NULL ? drop_contact(a->session->drops, id) : NULL;
   if (c != NULL) {
     if (name != NULL) {
-      drop_clean(c->name, sizeof(c->name), name, 0);
+      sdk_text_clean(c->name, sizeof(c->name), name, 0);
     }
     c->trusted = pudn_json_bool(a->doc, a->root, "trusted", c->trusted);
     a->session->drops->dirty = 1;
@@ -791,7 +756,7 @@ static int32_t ask_name(const asked *a, char **out) {
     return PUDN_SDK_ERR_ARG;
   }
   pthread_mutex_lock(&a->session->drops->lock);
-  drop_clean(a->session->drops->name, DROP_NAME_BYTES, name, 0);
+  sdk_text_clean(a->session->drops->name, DROP_NAME_BYTES, name, 0);
   a->session->drops->dirty = 1;
   pthread_mutex_unlock(&a->session->drops->lock);
   return tell_ok(PUDN_SDK_OK, out);
@@ -853,7 +818,7 @@ static void restore_contact(pudn_session *s, const asked *a) {
   }
   memcpy(c->id, id, sizeof(c->id));
   memcpy(c->pair, pair, sizeof(c->pair));
-  drop_clean(c->name, sizeof(c->name), text_in(a, "name"), 0);
+  sdk_text_clean(c->name, sizeof(c->name), text_in(a, "name"), 0);
   c->hosted = flag_in(a, "hosted");
   c->trusted = flag_in(a, "trusted");
   c->relay_count = relays_in(a, "relays", c->relays);
@@ -910,7 +875,7 @@ static void restore_drop(pudn_session *s, const asked *a) {
   hints.peer_count = relays_in(a, "peers", hints.peers);
   d->refs++;
   if (enlist(d, root) == PUDN_SDK_OK && !d->hosts) {
-    sdk_object_add_hints(d->place, &hints);
+    (d->contact[0] != '\0' ? sdk_object_add_told : sdk_object_add_hints)(d->place, &hints);
   }
   drop_release(d);
 }
@@ -958,7 +923,7 @@ int32_t sdk_drops_open(pudn_session *s) {
     typedef struct { const char *list; void (*restore)(pudn_session *s, const asked *a); } section;
     static const section SECTIONS[] = { { "contacts", restore_contact }, { "drops", restore_drop } };
     asked file = { s, doc, pudn_json_root(doc) };
-    drop_clean(s->drops->name, DROP_NAME_BYTES, text_in(&file, "name"), 0);
+    sdk_text_clean(s->drops->name, DROP_NAME_BYTES, text_in(&file, "name"), 0);
     for (size_t i = 0u; i < sizeof(SECTIONS) / sizeof(SECTIONS[0]); ++i) {
       for (const pudn_json_node *n = list_in(&file, SECTIONS[i].list); n != NULL; n = pudn_json_next(doc, n)) {
         asked one = { s, doc, n };
