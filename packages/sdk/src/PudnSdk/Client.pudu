@@ -15,12 +15,12 @@ import Std.Json as Json
 import Std.Option as Option
 import Std.Process as Process
 import Std.Result as Result
-import PudnSdk.Sending {Action, Board, Drop, Gift, Sent, Terms}
-import PudnSdk.Sending as Sending
 import PudnSdk.Model {FileInfo, FileList, ObjectInfo, ObjectList, ShareOptions}
 import PudnSdk.Model as Model
 import PudnSdk.Problem as Problem
 import PudnSdk.Problem {SdkError}
+import PudnSdk.Sending {Action, Board, Drop, Gift, Sent, Terms}
+import PudnSdk.Sending as Sending
 
 /** Name of the session program looked up on the search path. */
 @since("0.1.0")
@@ -201,6 +201,25 @@ export fn take(client: &Client, terms: &Terms) -> Result[Drop, SdkError] { oneDr
 @since("0.2.0")
 export fn visit(client: &Client, to: Str, gift: &Gift, terms: &Terms) -> Result[Drop, SdkError] {
   oneDrop(client, &Sending.Visit(to, *gift, *terms))
+}
+
+/**
+ * Opens a circle: every device that joins it is seen by all others, wherever it is.
+ *
+ * Hand its `link` to the other devices, and see who is there with `Sending.devicesOf`.
+ */
+
+@since("0.2.0")
+export fn gather(client: &Client, terms: &Terms) -> Result[Drop, SdkError] { oneDrop(client, &Sending.Gather(*terms)) }
+
+/** Joins the circle behind a code or a link, and comes back to it by itself after the line broke. */
+@since("0.2.0")
+export fn join(client: &Client, to: Str, terms: &Terms) -> Result[Drop, SdkError] { oneDrop(client, &Sending.Join(to, *terms)) }
+
+/** Sends straight to a device that is in a circle with this one, by its id. `seconds` ends the trying. */
+@since("0.2.0")
+export fn hand(client: &Client, device: Str, gift: &Gift, seconds: Int) -> Result[Drop, SdkError] {
+  oneDrop(client, &Sending.Hand(device, *gift, seconds))
 }
 
 /** Sends to people met before; each gets it once there, also when that is after a restart. `seconds` ends the trying. */

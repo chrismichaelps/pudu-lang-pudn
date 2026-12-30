@@ -227,6 +227,59 @@ fn sending(giver: &Session.Session, taker: &Session.Session, source: Str, folder
     ])
 }
 
+/** The only other device in the circle of `session`, waited for. */
+fn deviceIn(session: &Session.Session) -> Result[Sending.Device, SdkError] {
+  let expires = Env.elapsedMilliseconds() + WAIT_MILLIS
+
+  while Env.elapsedMilliseconds() < expires {
+    for device in Sending.devicesOf(&Session.drops(session)?) { return Ok(device) }
+
+    let _ = Concurrent.sleep(POLL_MILLIS)
+  }
+
+  Err(Problem.problem(Problem.TimedOut, "no other device came"))
+}
+
+/** Whether everything of this drop arrived, waited for. */
+fn arrived(session: &Session.Session, drop: Str) -> Result[Bool, SdkError] {
+  let expires = Env.elapsedMilliseconds() + WAIT_MILLIS
+
+  while Env.elapsedMilliseconds() < expires {
+    let guests = Session.drops(session)?.drops.filter(|one: Drop| one.id == drop).map(|one: Drop| one.guests)
+
+    for some in guests { if !some.filter(|guest: Guest| Sending.stateOf(&guest) == Sending.Delivered).isEmpty() { return Ok(true) } }
+
+    let _ = Concurrent.sleep(POLL_MILLIS)
+  }
+
+  Ok(false)
+}
+
+/** Two sessions meet in a circle, and one sends to the other by picking it from the list. */
+fn gathering(home: &Session.Session, member: &Session.Session) -> Result[Facts, SdkError] {
+  Session.perform(home, &Sending.Describe(Sending.Laptop))?
+  let circle = Session.gather(home, &Sending.always())?
+  let Some(link) = circle.link else { return Err(Problem.problem(Problem.Unknown, "a circle has no link")) }
+  let joined = Session.join(member, link, &Sending.always())?
+  let seen = deviceIn(member)?
+  let other = deviceIn(home)?
+  let sent = Session.hand(member, seen.id, &Sending.Gift{..Sending.nothing(), note: Some("To the laptop")}, 60)?
+  let asked = guestIn(home, Sending.Asking)?
+  Session.perform(home, &Sending.Reply(asked.id, Sending.Accept(None, false)))?
+  let done = arrived(member, sent.id)?
+  let gone = Session.hand(member, "0000000000000000", &Sending.Gift{..Sending.nothing(), note: Some("x")}, 60)
+  Session.perform(member, &Sending.Close(joined.id))?
+  Session.perform(home, &Sending.Close(circle.id))?
+
+  Ok([
+      ("a member sees what the other device is", seen.name == "Ana" && Sending.kindOf(&seen) == Sending.Laptop),
+      ("the one who keeps the circle sees the member", Sending.kindOf(&other) == Sending.Computer),
+      ("a device gets what was handed to it", asked.note == Some("To the laptop") && sent.device == Some(seen.id) && done),
+      ("a device that is not there is refused", failedAs(&gone, Problem.NotFound)),
+      ("a closed circle holds nobody", Sending.devicesOf(&Session.drops(home)?).isEmpty())
+    ])
+}
+
 fn told(outcome: Result[Facts, SdkError]) -> Facts {
   match outcome {
     case Ok(facts) => facts
@@ -252,7 +305,7 @@ fn observe(root: Str) -> Facts {
 
   match opened {
     case (Ok(seeder), Ok(viewer)) => {
-      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(refusing(&seeder, first))
+      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(told(gathering(&seeder, &viewer))).concat(refusing(&seeder, first))
       Session.close(&seeder)
       Session.close(&viewer)
       facts.concat([("a reopened session keeps its objects", countAfterReopening(first) == Ok(2))])

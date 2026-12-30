@@ -35,7 +35,18 @@ export type Guest = {
   items: Array[Item]
 } derives Show, Ord, Encode, Decode
 
-/** @PudnSdk.Sending.Drop — a place to meet at, or a call to one; `code` and `link` are secrets to hand to the other person */
+/** @PudnSdk.Sending.Device — another device in a circle; its id is a new one for each visit */
+@since("0.2.0")
+export type Device = { id: Str, name: Str, device: Str } derives Show, Ord, Encode, Decode
+
+/**
+ * @PudnSdk.Sending.Drop — a place to meet at, a call to one, or a circle of devices
+ *
+ * `code` and `link` are secrets to hand to the other person. Only a circle has `devices`; `self` is what
+ * they know this one by, and `here` tells whether the line to the circle stands. `circle` is the one whose
+ * devices send to this drop, and `device` the one it goes to.
+ */
+
 @since("0.2.0")
 export type Drop = {
   id: Str,
@@ -50,7 +61,12 @@ export type Drop = {
   expires: Int,
   objects: Array[Str],
   error: Option[Str],
-  guests: Array[Guest]
+  guests: Array[Guest],
+  devices: Option[Array[Device]],
+  self: Option[Str],
+  here: Option[Bool],
+  circle: Option[Str],
+  device: Option[Str]
 } derives Show, Ord, Encode, Decode
 
 /** @PudnSdk.Sending.Contact — somebody met before; what a trusted one sends is taken without asking */
@@ -59,7 +75,7 @@ export type Contact = { id: Str, name: Option[Str], trusted: Bool } derives Show
 
 /** @PudnSdk.Sending.Board — everything about sending in one session; `name` is what others see */
 @since("0.2.0")
-export type Board = { name: Str, drops: Array[Drop], contacts: Array[Contact] } derives Show, Ord, Encode, Decode
+export type Board = { name: Str, device: Str, drops: Array[Drop], contacts: Array[Contact] } derives Show, Ord, Encode, Decode
 
 /** @PudnSdk.Sending.Sent — one drop for each contact something was sent to */
 @since("0.2.0")
@@ -109,6 +125,51 @@ export fn asking(board: &Board) -> Array[Guest] {
   waiting
 }
 
+/** Everybody who is in a circle with this session. */
+@since("0.2.0")
+export fn devicesOf(board: &Board) -> Array[Device] {
+  var devices: Array[Device] = []
+
+  for drop in board.drops { devices = devices.concat(Option.unwrapOr(drop.devices, [])) }
+
+  devices
+}
+
+/** @PudnSdk.Sending.DeviceKind — what a device is */
+@since("0.2.0")
+export type DeviceKind =
+  | Phone
+  | Tablet
+  | Laptop
+  | Computer
+  | Server
+  | OtherDevice
+derives Show, Ord
+
+/** Factory table from the session's names to `DeviceKind`. */
+const KIND_BY_NAME: Array[(Str, DeviceKind)] = [
+  ("phone", Phone),
+  ("tablet", Tablet),
+  ("laptop", Laptop),
+  ("computer", Computer),
+  ("server", Server),
+  ("device", OtherDevice)
+]
+
+/** Typed kind of `device`. */
+@since("0.2.0")
+export fn kindOf(device: &Device) -> DeviceKind {
+  let matching = KIND_BY_NAME.filter(|entry: (Str, DeviceKind)| entry[0] == device.device)
+
+  Option.unwrapOr(List.first(&matching.map(|entry: (Str, DeviceKind)| entry[1])), OtherDevice)
+}
+
+fn kindName(kind: DeviceKind) -> Str {
+  let matching = KIND_BY_NAME.filter(|entry: (Str, DeviceKind)| entry[1] == kind)
+
+  Option.unwrapOr(List.first(&matching.map(|entry: (Str, DeviceKind)| entry[0])), "device")
+}
+
 /** @PudnSdk.Sending.Gift — what is given: absolute paths, ids of objects that are here, and words */
 @since("0.2.0")
 export type Gift = { paths: Array[Str], objects: Array[Str], note: Option[Str] }
@@ -134,6 +195,10 @@ const ONE_HOUR: Int = 3600
 @since("0.2.0")
 export fn once() -> Terms { Terms{uses: 1, seconds: ONE_HOUR, takeUpTo: None, confirm: false, remember: false, folder: None} }
 
+/** For any number of people until it is closed, as a circle needs. */
+@since("0.2.0")
+export fn always() -> Terms { Terms{..once(), uses: 0, seconds: 0} }
+
 /** @PudnSdk.Sending.Answer — what the person here decided about one guest; `Accept` holds a folder of its own, if any, and whether to remember them */
 @since("0.2.0")
 export type Answer =
@@ -143,7 +208,8 @@ export type Answer =
 /**
  * @PudnSdk.Sending.Action — the kinds of thing a session can be asked about sending
  *
- * `Visit` names a code or a link, `SendTo` contacts and for how many seconds to keep trying,
+ * `Gather` opens a circle of devices that see each other and `Join` names the code or link of one.
+ * `Hand` names a device of a circle, `Visit` a code or a link, `SendTo` contacts and for how many seconds to keep trying,
  * `Reply` a guest, `Close` a drop, and `Rename`, `Trust` and `Forget` a contact.
  */
 
@@ -151,6 +217,9 @@ export type Answer =
 export type Action =
   | Give(Gift, Terms)
   | Take(Terms)
+  | Gather(Terms)
+  | Join(Str, Terms)
+  | Hand(Str, Gift, Int)
   | Visit(Str, Gift, Terms)
   | SendTo(Array[Str], Gift, Int)
   | Reply(Str, Answer)
@@ -159,6 +228,7 @@ export type Action =
   | Trust(Str, Bool)
   | Forget(Str)
   | Introduce(Str)
+  | Describe(DeviceKind)
 
 type Members = Array[(Str, Json.Json)]
 
@@ -168,6 +238,9 @@ export fn requestFor(action: &Action) -> (Str, Str) {
   let made: (Str, Members) = match *action {
     case Give(gift, terms) => ("open", [("way", Json.Text("give"))].concat(giftOf(&gift)).concat(termsOf(&terms)))
     case Take(terms) => ("open", [("way", Json.Text("take"))].concat(termsOf(&terms)))
+    case Gather(terms) => ("open", [("way", Json.Text("meet"))].concat(termsOf(&terms)))
+    case Join(to, terms) => ("call", [("way", Json.Text("meet")), ("to", Json.Text(to))].concat(termsOf(&terms)))
+    case Hand(device, gift, seconds) => ("call", [("device", Json.Text(device)), ("lifetime", Json.Number(seconds))].concat(giftOf(&gift)))
     case Visit(to, gift, terms) => ("call", [("to", Json.Text(to))].concat(giftOf(&gift)).concat(termsOf(&terms)))
     case SendTo(contacts, gift, seconds) => ("send", [("contacts", texts(&contacts)), ("lifetime", Json.Number(seconds))].concat(giftOf(&gift)))
     case Reply(guest, answer) => ("answer", [("guest", Json.Text(guest))].concat(answerOf(&answer)))
@@ -176,6 +249,7 @@ export fn requestFor(action: &Action) -> (Str, Str) {
     case Trust(contact, trusted) => ("contact", [("contact", Json.Text(contact)), ("trusted", Json.Boolean(trusted))])
     case Forget(contact) => ("forget", [("contact", Json.Text(contact))])
     case Introduce(name) => ("name", [("name", Json.Text(name))])
+    case Describe(kind) => ("name", [("device", Json.Text(kindName(kind)))])
   }
 
   (made[0], Json.encode(&Json.object(&made[1])))
