@@ -366,6 +366,8 @@ int isolation_enter(char why[256]) {
 
 #define REFUSE_WITH(call, error) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (call), 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ((error) & SECCOMP_RET_DATA))
 #define REFUSE(call) REFUSE_WITH(call, EPERM)
+#define PERMIT(value) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (value), 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
+#define CONTROLS 8u /* How many are permitted below */
 #define CLONE_NEW_ANY 0x7e020000u /* Every kind of namespace */
 
 /* Of these the older headers know no names; the numbers are the same on both processors */
@@ -409,6 +411,12 @@ int isolation_child(const char *folder) {
 #endif
     /* A filter cannot read what these two are told in memory. Programs fall back to the older calls when they are not there. */
     REFUSE_WITH(CALL_CLONE3, ENOSYS), REFUSE_WITH(CALL_IO_URING_SETUP, ENOSYS),
+    /* Controls of a device or file system: only to ask about a terminal and to set up a descriptor */
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_ioctl, 0, 2u + 2u * CONTROLS),
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args) + sizeof(uint64_t)),
+    PERMIT(0x5401u), PERMIT(0x802c542au), PERMIT(0x540fu), PERMIT(0x5413u),
+    PERMIT(0x541bu), PERMIT(0x5421u), PERMIT(0x5450u), PERMIT(0x5451u),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
     /* A new process is fine, a new namespace is not */
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone, 0, 3),
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args)),

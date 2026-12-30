@@ -10,11 +10,13 @@
  */
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -477,6 +479,26 @@ static void test_digests(void) {
 
 /* Programs */
 
+/* Whether a file could be marked as one that never changes, which no rule about writing covers */
+static int attributes_open(void) {
+#ifdef __linux__
+  long flags = 0x40;
+  int fd = open("/etc/hostname", O_RDONLY | O_CLOEXEC);
+
+  errno = 0;
+
+  int open_to_us = ioctl(fd, 0x40086602ul, &flags) == 0 || (errno != EPERM && errno != EACCES);
+
+  if (fd >= 0) {
+    close(fd);
+  }
+
+  return open_to_us;
+#else
+  return 0;
+#endif
+}
+
 static int child(const char *what) {
   if (strcmp(what, "say") == 0) {
     puts("ready");
@@ -534,7 +556,7 @@ static int child(const char *what) {
 
     int sent = fd >= 0 && sendto(fd, "x", 1u, 0, (struct sockaddr *)&to, sizeof(to)) == 1;
 
-    printf("file %s, network %s\n", fp != NULL ? "written" : "refused", sent ? "reached" : "refused");
+    printf("file %s, network %s, attributes %s\n", fp != NULL ? "written" : "refused", sent ? "reached" : "refused", attributes_open() ? "open" : "refused");
 
     if (fp != NULL) {
       fclose(fp);
@@ -675,6 +697,7 @@ static void test_walls(void) {
   char *said = process_output(p, &len);
 
   EXPECT(!files || strstr(said, "file refused") != NULL);
+  EXPECT(!files || strstr(said, "attributes refused") != NULL);
   EXPECT(!network || strstr(said, "network refused") != NULL);
   (void)unlink(outside + 8);
   lab_free(said);
