@@ -87,6 +87,10 @@ formatLink({ merkleRoot, meta, name, peers: ['[::1]:7001'], relays: ['relay.exam
 
 `createDescriptor` takes `File` objects or `{ path, blob }` items. `options.name` is required when there is more than one file; a single file uses its own name by default. It returns the descriptor, its text, the link, and the byte sources.
 
+## Channels
+
+`client.channels` offers the actions `refresh`, `open`, `publish`, `withdraw`, `end`, `secret`, `follow`, `change`, `fetch`, `check`, and `forget`, and it emits the event `change` when a channel changes. The function `readChannel(link, { seen, seconds, signal })` is exported by the peer entry points for a page or a program without a session. Passing back `seen` protects the reader from being shown an older notice than that one, and the call asks two holders at each relay. The rules of a channel are described in the conformance specification.
+
 ## Errors
 
 - `PudnFormatError` (from `format`): a malformed link, descriptor, or option.

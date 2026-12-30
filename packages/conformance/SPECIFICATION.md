@@ -50,6 +50,7 @@ The kinds of frame are listed in the following table. Each request is answered b
 | 6 | BYE | empty | none |
 | 7 | DESC | object key | parts: one byte (1 when more follow) and up to 12288 bytes; an empty answer when unknown |
 | 8 | MAP | object key | one bit per block, lowest bit first |
+| 10 | NOTE | a channel mark of 16 bytes, then the caller's best notice or nothing | the same form: the mark, then the best notice of the other side, or nothing |
 
 An object key is the root in 64 hexadecimal characters. When both sides set the block map capability and the link has `meta`, the object key is the root followed by the descriptor digest, 128 hexadecimal characters in all. Both forms must be accepted.
 
@@ -125,6 +126,20 @@ The address of a device is an invitation to an inbox that lasts for one visit. W
 
 Trust. Encryption end to end protects what is sent against the relay and against anybody outside the circle. It does not protect against the members. The keeper hands out the addresses, and every member learns them, so the devices of a circle must trust each other. A dishonest keeper or member could wait in the place of another device. Only comparing the six check digits on the two screens reveals it. An implementation therefore shows the six digits on both screens and asks the person before anything is taken. A circle is for one's own devices and for people one trusts; for strangers, a single code is the right tool.
 
+## Channels
+
+A channel is a link that stays while what it leads to changes. The name of a channel is an Ed25519 public key, written as 64 lower case hexadecimal digits in the link `pudn://channel/v1/<key>`, with the optional parameters `at`, `name`, `relay`, and `peer`. A reader ignores parameters it does not know. The parameter `at` is the newest number known to the publisher when the link was made, and a follower refuses any notice with a lower number.
+
+Peers meet at the place SHA-256 of the text `PUDN-CHANNEL-V1|` followed by the key in hexadecimal. The message `NOTE` (kind 10) carries a mark of 16 bytes, which is random for each place and by which a session recognises itself. After the mark comes a notice or nothing. The side that calls shows its best notice, and the other side answers with its own best notice. A notice that does not verify ends the connection.
+
+A notice has the following layout, with the highest byte first: kind (1 byte), key (32), number (8), issued (8), expires (8), root (32), meta (32), bytes (8), files (4), object name (1 byte of length, then at most 255 bytes), channel name (1 byte of length, then at most 64 bytes), and a signature of 64 bytes. The signature covers the text `PUDN-NOTICE-V1|` followed by every byte before the signature. Numbers go up to 2^53-1, and text is UTF-8 without a zero byte. A signature whose S is not below the order of the group is refused, so that the same words have one signature only.
+
+There are three kinds of notice. Kind 1 names and describes an object; it must expire, and its lifetime may be at most 366 days from the time it was issued. Kind 2 names an object that the owner took back and nothing else. Kind 3 ends the channel and names no object. When two notices are compared, an ended notice is the greatest, then the higher number wins, and then the greater bytes. Two different signed notices with the same number set the state `conflict`.
+
+A channel is in one of the states empty, preparing, seeking, current, stale, withdrawn, or ended. A current notice becomes stale once its expiry has passed. The owner's word lasts 30 days unless told otherwise, and never less than 60 seconds, and the owner signs it again at half its life. A session checks with another holder at random intervals of 45 to 90 seconds. After it hears something new, it passes the news to the next holder within 5 seconds, so that the news spreads from each holder that has it. Any follower passes a notice on, and therefore the owner may be away.
+
 ## Security considerations
 
 Content is accepted only when its blocks check against the root of the link, so a forged block is refused whoever serves it. The handshake proves that both sides hold the link, and it does not prove who either side is. Anyone who holds the link can download the object. An observer on the network sees addresses, times and sizes, but not the content of a protected session. The cryptographic code has not had an outside review.
+
+Channels. The owner of a channel can withdraw what it names or end it. The session of the owner stops serving the object that the channel brought into it before the call returns, and the session of a follower does so once it hears of the notice. Files stay on disk. A channel does not delete copies that others have made, a program that ignores these rules may go on sharing, and a follower that is offline does not learn of a withdrawal until it returns. The plain link of an object is not revoked by itself. Losing the key means that nobody can publish or end the channel, and a stolen key can be ended for good by its owner. The key is kept in `channels.json` with mode 0600 in the state folder and is never shown in listings.

@@ -35,6 +35,10 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 - `pudn_node` holds one object per process.
 - Sessions and relays that accept outside peers listen on every interface over IPv6 and IPv4 where the host has IPv6 (`pudn_net_listen_any` in `session.c` and `relay.c`); a host without IPv6 falls back to IPv4. A local-only session listens on the loopback address through `pudn_peer_listen`.
 
+## Channels
+
+The engine version is ABI 9. A channel is a link that stays while what it leads to changes. Its name is an Ed25519 public key, peers meet at SHA-256 of `PUDN-CHANNEL-V1|` followed by the key, and the message `NOTE` (kind 10) carries a 16-byte mark and the best notice. Notices are signed over `PUDN-NOTICE-V1|` and come in three kinds (current, withdrawn, ended). The rules are given in the conformance specification, section Channels. The Pudu module `PudnSdk.Channels` and the JavaScript client `client.channels` expose the same actions, which the engine performs through `pudn_session_channel`. The sending of files is described in [[src/PudnSdk/Sending]].
+
 ## Referenced by
 
 - [[src/_MOC]]

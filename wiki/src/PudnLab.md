@@ -41,6 +41,10 @@ On Linux the programs run in a user and network namespace where the system allow
 
 The Linux walls were checked for syntax on the machine where this page was written. They were not run on a Linux host, so their behaviour on Linux is not confirmed here.
 
+## Channel attacks and fuzzing targets
+
+The security victim `channel` has eight attacks in `src/security/channel.c`. They cover forged and damaged notices, replayed notices from before a newer one, a withdrawal, or an end, a request for an object the owner took back, and messages that belong to objects and boxes. The link of an object cannot be revoked, whereas a channel can take back what it names. The engine's fuzzing targets include `kept-channels` and `notice`. None of these attacks is claimed to have run on Linux.
+
 ## Limits
 
 The laboratory measures what the adapters and scenarios describe. A criterion holds for the scenarios it names and the programs it runs; it does not prove the absence of defects elsewhere. Simulated results describe the model, and their agreement with real runs is a claim that each run must state.

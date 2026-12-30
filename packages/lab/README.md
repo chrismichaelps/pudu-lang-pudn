@@ -22,7 +22,7 @@ The command takes one of the words below, then its words and options. Options ma
 | `scenario` | `check`, `show`, or `new NAME...` | check scenarios, show one with its parts joined, or print one to begin from |
 | `run` | `[SCENARIO\|FOLDER]...` | run experiments; without a name, all that the filters let through |
 | `replay` | `RUN\|BUNDLE` | run it again and compare |
-| `list` | `[scenarios\|runs\|attacks\|targets\|adapters\|kinds]` | what there is |
+| `list` | `[scenarios\|runs\|attacks\|targets\|adapters\|kinds\|instruments]` | what there is |
 | `inspect` | `SCENARIO\|RUN\|BUNDLE` | what it is made of |
 | `report` | `RUN\|FILE` | a report in another format |
 | `benchmark` | `SCENARIO` | repeat it, and compare implementations with `--with` |
@@ -91,15 +91,17 @@ To add an implementation, write an adapter that names the program and gives its 
 
 ## Attacks
 
-`pssl security NAME` runs the known attacks against one implementation. The victims are `peer`, `relay`, `directory`, `gateway`, `fetcher`, `box`, and `circle`. Each attack is a row of a table in `src/security/`: the attack file `attack.c` for the peer, relay, directory, gateway, and fetcher, and `sending.c` for the box and the circle. The box has nine attacks and so does the circle. Each row names the attack, what it does, the victim it targets, and the function that performs it. To add an attack, write the function and add a row to the table of its victim.
+`pssl security NAME` runs the known attacks against one implementation. The victims are `peer`, `relay`, `directory`, `gateway`, `fetcher`, `box`, `circle`, and `channel`. Each attack is a row of a table in `src/security/`: the attack file `attack.c` for the peer, relay, directory, gateway, and fetcher, and `sending.c` for the box and the circle. The box has nine attacks and so does the circle. Each row names the attack, what it does, the victim it targets, and the function that performs it. To add an attack, write the function and add a row to the table of its victim.
 
-A pass means that the attacks which were tried were refused. It does not mean that the program is secure against any attack that was not tried. The report lists what each attack did and what the program returned, so a reader can see the list that was covered.
+A pass means that the attacks which were tried were refused. It does not mean that the program is secure against any attack that was not tried. The link of an object cannot be revoked. A channel can take back what it names, and the eight attacks on the victim `channel` (in `src/security/channel.c`) test that: forged and damaged notices, a notice from before a newer one, from before a withdrawal or an end, a request for what the owner took back, messages that belong to objects and boxes, and a line of 2,000 questions. The report lists what each attack did and what the program returned, so a reader can see the list that was covered.
 
 ## Fuzzing
 
 `pssl fuzz PROGRAM [TARGET]` searches for inputs that break a parser. PROGRAM is `engine` for the programs under test, `own` for the laboratory's own parsers, or `planted` for deliberate defects, which show that the search finds what it should. Without a target, every target of the program runs. A target is a function that accepts any bytes and must neither crash, hang, nor break a promise of its own.
 
 The inputs begin from a corpus, which is a folder in `corpus/` with one subfolder for each kind of input, such as `corpus/invitation`, `corpus/link`, or `corpus/handshake`. Each input that reaches code that nothing reached before is kept and changed in turn. The targets of the engine are listed in `fuzz/engine.c`, and those of the laboratory's own parsers in `fuzz/own.c`.
+
+The targets of the engine are those listed in `fuzz/engine.c`, among them `calls`, `directory`, `edits`, `kept-channels`, `kept-drops`, `kept-objects`, `notice`, `replies`, `requests`, and `talk`. The script `fuzz/build.sh` builds the programs, and `OUTSIDE=fuzzer fuzz/build.sh` builds the engine for the fuzzing engine of the compiler, which calls each target by its usual name, as `fuzz/outside.c` describes.
 
 A finding is an input that broke a target. Findings are saved in the workspace, and the search keeps one of each signature. To replay a finding, pass its file as the third word: `pssl fuzz engine invitation FILE`.
 

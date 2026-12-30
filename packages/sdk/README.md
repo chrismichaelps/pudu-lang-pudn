@@ -3,7 +3,7 @@
 Share files and folders, download `pudn://` links, and play media while it downloads. The Pudu package `PudnSdk` runs the native engine inside your Pudu program, so you write only Pudu. There is no separate `pudn` process and no HTTP between your program and the engine.
 
 - [`src/`](src/PudnSdk.pudu): the Pudu package. `PudnSdk` opens sessions; `PudnSdk.Session` has every call; `PudnSdk.Relay` runs a meeting point; `PudnSdk.Client` attaches to a running `pudn` session (see below).
-- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 8, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
+- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 9, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
 - [`js/`](js/README.md): `@chrismichaelps/pudn`, a JavaScript package with no dependencies.
 
 ## Pudu
@@ -210,12 +210,28 @@ Trust: encryption end to end protects what is sent against the relay and against
 
 Limits: whoever has the link of a circle sees its devices and can send to them. There is no way yet to remove one member, so a leaked link calls for a new circle. The list of devices lasts only while the keeper is present, and it returns with the keeper, so a computer that is always on is the best keeper. Names are chosen by each device, so the check digits are what shows who is present. Circles and sending have been tested on one computer with a local relay, with the engine, the pages, and a simulated phone. They have not been tested on real phones or across real networks.
 
+## Channels
+
+A channel is a link that stays the same while what it leads to changes. The owner publishes an object under a channel, and a follower learns each new notice that the owner or any other holder passes on. The name of a channel is a public key, and the owner signs each notice with the matching secret key, which is kept in `channels.json` (mode 0600) in the state folder and is never shown in listings. A channel link has the form `pudn://channel/v1/<key>` with the parameters `at`, `name`, `relay`, and `peer`, where `at` is the newest number known when the link was made. A follower refuses a notice with a lower number.
+
+A notice may be current, withdrawn, or ended. A current notice names and describes an object and expires after at most 366 days. A withdrawn notice takes the object back, and an ended notice closes the channel for good. The owner's word lasts 30 days unless told otherwise. A withdrawal or an end pauses the object that the channel brought into the session before the call returns, but files stay on disk. The rules, the order of notices, and the limits are given in the conformance specification, in the section Channels.
+
+On the command line, `pudn publish` makes a channel and `pudn follow` joins one. `pudn channels` lists channels, and it can fetch, withdraw, end, forget, or restore a key. Forgetting a channel of one's own that has not ended is refused, because its key would be lost, unless the request carries `loseKey` set to true, which the command does when `--yes` is given. Ending a channel on the command line also needs `--yes`. Through Pudu, the module `PudnSdk.Channels` provides the types `Channel`, `Standing`, `Edition`, `Wants`, and `Step`, and `Session` and `Client` provide `channels`, `onChannel`, `channelSecret`, and `forgetChannel`. In JavaScript, `client.channels` offers the same actions, and `readChannel(link, { seen, seconds, signal })` reads a channel without a session. Passing back `seen` protects the reader from being shown an older notice than that one, and the function asks two holders at each relay.
+
+| Command | Purpose |
+| --- | --- |
+| `pudn publish <file-or-folder> --name CHANNEL [--keep-place]` | publishes an object under a channel, and by default leaves the place out of photographs and films |
+| `pudn follow <link> [--to DIR] [--ask]` | follows a channel and takes what it names |
+| `pudn channels [NAME\|KEY] [--fetch] [--withdraw] [--secret] [--end] [--forget] [--yes] [--restore] [--json]` | lists channels, or acts on one; `--restore` reads a kept key from standard input |
+
+The engine provides `pudn_session_channel(session, action, request, &out)` with the actions `open`, `publish`, `withdraw`, `end`, `secret`, `follow`, `change`, `fetch`, `check`, and `forget`, and `pudn_session_channels_json` lists them. Under `/v1` the gateway answers `GET /v1/channels` and `POST /v1/channels/{action}`, and the event feed carries the feed name `channels`.
+
 ## Gateway
 
 The `pudn` session serves HTTP on `127.0.0.1` at the gateway port. Routes are defined in [`native/pudn_sdk/src/gateway.c`](native/pudn_sdk/src/gateway.c). The Pudu package does not use the gateway; only `PudnSdk.Client` and the command line do.
 
 - Under `/v1`, every request needs `Authorization: Bearer <token>`. The token is in the state folder. The gateway checks `Host` and `Origin`, and answers only local origins.
-  - `GET /v1/status` (includes `network`, and `engine`, the ABI number reported by `pudn_session_status_json`), `GET` and `POST /v1/objects`, `GET /v1/events`, `POST /v1/limits`, `POST /v1/shutdown`
+  - `GET /v1/status` (includes `network`, and `engine`, the ABI number reported by `pudn_session_status_json`), `GET /v1/channels`, `POST /v1/channels/{action}` (see Channels), `GET` and `POST /v1/objects`, `GET /v1/events`, `POST /v1/limits`, `POST /v1/shutdown`
   - `GET` and `DELETE /v1/objects/{id}`, `GET /v1/objects/{id}/files`, `GET /v1/objects/{id}/descriptor`, `POST /v1/objects/{id}/pause`, `POST /v1/objects/{id}/resume`, `POST /v1/objects/{id}/peers`, `POST /v1/objects/{id}/sources` (body `{"web":"URL"}`), `POST /v1/objects/{id}/select`
 - `/stream/<token>/<id>/<file path>` needs no header and supports HTTP ranges. Media players can use it directly. Both HTTP servers open only video, audio, images except SVG, PDF, plain text, WebVTT, and JSON in place; every other published type is sent as a download, and every file except PDF carries a Content-Security-Policy sandbox header.
 
