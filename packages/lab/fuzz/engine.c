@@ -11,6 +11,7 @@
 
 #include "harness.h"
 #include "invite.h"
+#include "location.h"
 #include "pudn_accel.h"
 #include "pudn_format.h"
 #include "pudn_http.h"
@@ -192,7 +193,35 @@ static void websocket(const uint8_t *data, size_t len) {
   }
 }
 
+/* Edits lie in order within the file, and what comes out can be looked through again */
+static void location(const uint8_t *data, size_t len) {
+  sdk_edits edits = { NULL, 0u, 0u, NULL, 0u, 0u };
+  sdk_edits more = { NULL, 0u, 0u, NULL, 0u, 0u };
+  location_source source = { -1, data, len };
+  location_finding finding = LOCATION_UNKNOWN;
+  uint8_t *after = (uint8_t *)malloc(len + 1u);
+
+  PROMISE(after != NULL && sdk_location_look(&source, "input", 0u, &edits, &finding) == PUDN_SDK_OK);
+  memcpy(after, data, len);
+  sdk_edits_apply(&edits, 0u, after, len);
+
+  for (uint32_t i = 0u; i < edits.count; ++i) {
+    PROMISE(edits.list[i].len <= len && edits.list[i].at <= len - edits.list[i].len);
+    PROMISE(i == 0u || edits.list[i - 1u].at + edits.list[i - 1u].len <= edits.list[i].at);
+  }
+
+  PROMISE(finding != LOCATION_NONE || edits.count == 0u);
+  source.data = after;
+  PROMISE(sdk_location_look(&source, "input", 0u, &more, &finding) == PUDN_SDK_OK);
+
+  free(after);
+  free(edits.list);
+  free(edits.bytes);
+  free(more.list);
+  free(more.bytes);
+}
+
 const fuzz_target FUZZ_TARGETS[] = {
-  { "descriptor", descriptor }, { "film", film }, { "handshake", handshake }, { "http", http }, { "invitation", invitation }, { "json", json }, { "link", share_link },
+  { "descriptor", descriptor }, { "film", film }, { "handshake", handshake }, { "http", http }, { "invitation", invitation }, { "json", json }, { "link", share_link }, { "location", location },
   { "media", media }, { "subtitle", subtitle }, { "unpack", unpack }, { "websocket", websocket }, { NULL, NULL }
 };
