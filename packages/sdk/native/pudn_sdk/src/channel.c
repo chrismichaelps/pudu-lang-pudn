@@ -126,7 +126,9 @@ static heard hear(sdk_channel *c, const uint8_t *bytes, size_t len) {
   int ends = n.kind == NOTICE_ENDED;
   int wins = c->len == 0u || notice_beats(bytes, len, c->bytes, c->len);
   int rival = c->len > 0u && !ends && c->now.kind != NOTICE_ENDED && n.number == c->now.number;
-  if ((!wins && !rival) || (n.kind == NOTICE_CURRENT && n.number < c->floor)) {
+  /* Below the floor a withdrawal still counts for what is held, and an end always does */
+  int old = n.number < c->floor && (n.kind == NOTICE_CURRENT || (!ends && c->len == 0u));
+  if ((!wins && !rival) || old) {
     return HEARD_LESS;
   }
   if (!notice_is_signed(bytes, len)) {

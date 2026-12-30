@@ -288,6 +288,10 @@ static void test_judging(void) {
   CHECK(tell(s, key, other, early_len) == CHANNEL_MARK_BYTES); /* The link knew better */
   CHECK(look(s, key, &now) && strcmp(now.state, "seeking") == 0);
 
+  early_len = bare(NOTICE_WITHDRAWN, 39u, other);
+  CHECK(tell(s, key, other, early_len) == CHANNEL_MARK_BYTES);
+  CHECK(look(s, key, &now) && strcmp(now.state, "seeking") == 0);
+
   notice foreign = example(60u);
   size_t foreign_len = notice_sign(&foreign, OTHER_SEED, other);
   CHECK(tell(s, key, other, foreign_len) == 0u);
