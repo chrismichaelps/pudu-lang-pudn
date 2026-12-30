@@ -93,20 +93,26 @@ const chunk = (kind, body) => {
   return out;
 };
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
+const END = chunk('IEND', '');
 const text = (isPacked, body) => Buffer.concat([Buffer.from('XML:com.adobe.xmp\0'), Buffer.from([isPacked, 0, 0, 0]), Buffer.from(body)]);
 
 test('pictures whose parts carry checksums keep them right', async () => {
-  const before = Buffer.concat([PNG, chunk('eXIf', tags(true)), chunk('iTXt', text(0, WRITTEN)), chunk('IDAT', 'pixels'), chunk('IEND', '')]);
+  const before = Buffer.concat([
+    PNG, chunk('eXIf', tags(true)), chunk('iTXt', text(0, WRITTEN)), chunk('tEXt', 'exif:GPSLatitude\x0018/1, 27/1'), chunk('tEXt', 'Title\0Beach'), chunk('IDAT', 'pixels'), END
+  ]);
   const cleaned = await removeLocation(new Blob([before]));
   const after = await bytesOf(cleaned);
-  assert.ok(!after.includes('18,27') && !after.includes('66,6'));
+  assert.ok(!after.includes('18,27') && !after.includes('66,6') && !after.includes('27/1') && after.includes('Beach'));
   for (let at = 8; at < after.length;) {
     const end = at + 8 + after.readUInt32BE(at);
     assert.equal(after.readUInt32BE(end), crc32(after.subarray(at + 4, end)));
     at = end + 4;
   }
   assert.equal(await removeLocation(cleaned), null);
-  await assert.rejects(removeLocation(new Blob([PNG, chunk('iTXt', text(1, 'packed'))])), refused);
+  for (const parts of [
+    [chunk('iTXt', text(1, 'packed')), END], [chunk('tEXt', 'Raw profile type exif\0 4d4d'), END], [chunk('IDAT', 'pixels')], [END, 'more'],
+    [Buffer.from([0, 0, 9, 0]), 'eXIf', tags(true), END], [chunk('IDAT', 'pixels'), END.subarray(0, 9)]
+  ]) await assert.rejects(removeLocation(new Blob([PNG, ...parts])), refused);
   assert.ok(await removeLocation(new Blob(['RIFF\0\0\0\0WEBPEXIF\0\0\0\0', tags(false)])));
 });
 
@@ -130,6 +136,13 @@ test('what cannot be checked is not called clean', async () => {
     await assert.rejects(removeLocation(new Blob([unknown])), refused);
   }
   await assert.rejects(removeLocation(new Blob(['raw'], { type: 'image/x-raw' })), refused);
+});
+
+test('a film that records where it went is not called clean', async () => {
+  const film = (...entries) => new Blob([Buffer.concat([box('ftyp', 'isom'), box('moov', box('trak', ...entries))])]);
+  for (const kind of ['gpmd', 'camm', 'cmov']) await assert.rejects(removeLocation(film(box(kind, 'settings'))), refused);
+  await assert.rejects(removeLocation(film(box('mebx', box('keys', 'com.example.location.ISO6709')))), refused);
+  assert.equal(await removeLocation(film(box('mebx', box('keys', 'com.example.video-orientation')))), null);
 });
 
 test('what has no place is left alone, however broken it is', async () => {

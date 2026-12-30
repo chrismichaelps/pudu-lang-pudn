@@ -8,7 +8,7 @@ import { joinCircle, openCircle } from '../../src/peer/index.js';
 import { receive } from './arrivals.js';
 import { createIcon, drawPath } from './icons.js';
 import { Sky } from './sky.js';
-import { choose, gifts, isEmpty, isSure, pick } from './tray.js';
+import { choose, gifts, isEmpty, mayGo, pick } from './tray.js';
 import { element, say } from './words.js';
 
 const STORE = 'pudn-circle';
@@ -23,6 +23,7 @@ const guessName = () => NAMES.find(([mark]) => mark.test(navigator.userAgent))?.
 const linkOf = () => formatInvite({ ...parseInvite(circle.link), circle: true }, { page });
 
 async function send(device) {
+  if (!await mayGo()) return;
   try {
     sky.follow(device, await circle.send(device, await gifts()));
   } catch (error) {
@@ -32,10 +33,8 @@ async function send(device) {
 }
 
 const sky = new Sky((device, dropped) => {
-  if (dropped) {
-    choose(dropped);
-    void isSure().then((sure) => sure && send(device));
-  } else if (isEmpty()) pick(() => void send(device));
+  if (dropped) choose(dropped);
+  if (!dropped && isEmpty()) pick(() => void send(device));
   else void send(device);
 });
 

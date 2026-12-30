@@ -7,6 +7,7 @@ import { element, files, size } from './words.js';
 
 let chosen = [];
 let looked = Promise.resolve([]);
+let told = null;
 let created = null;
 let onChosen = null;
 
@@ -41,13 +42,18 @@ export function choose(list) {
     element('place').hidden = count === 0;
     element('unknown').textContent = `${files(unknown)} may tell where ${unknown === 1 ? 'it was' : 'they were'} taken. This could not be checked. Pick a device to send anyway.`;
     element('unknown').hidden = unknown === 0;
+    told = mine;
   });
 }
 
-/** Whether all that was just chosen could be checked, so that it may go without another tap. */
-export async function isSure() {
+/**
+ * Whether what is chosen may go now. What could not be checked goes only with a tap that came after
+ * the page said so, so this is asked at the moment of the tap.
+ */
+export async function mayGo() {
   const mine = looked;
-  return (await mine).every(({ isKnown }) => isKnown) && mine === looked;
+  const wasTold = told === mine;
+  return (await mine).every(({ isKnown }) => isKnown || wasTold) && mine === looked;
 }
 
 export const isEmpty = () => chosen.length === 0 && !element('note').value.trim();
@@ -72,7 +78,7 @@ element('files').onchange = () => {
   if (element('files').files.length === 0) return;
   choose(element('files').files);
   const then = onChosen;
-  if (then) void isSure().then((sure) => sure && then());
+  then?.();
 };
 element('choose').onclick = () => pick();
 element('note').oninput = draw;

@@ -19,6 +19,11 @@ const ascii = (text) => Uint8Array.from(text, (letter) => letter.charCodeAt(0));
 const TAG_HEADS = [[0x49, 0x49, 42, 0], [0x4d, 0x4d, 0, 42]];
 const DESCRIBING = new Set(['moov', 'meta', 'uuid', 'udta']);
 const WRITTEN_OUT = ascii('exif:GPS');
+/* Tracks that record where a camera went, and descriptions that are packed */
+const MOVING = ['gpmd', 'camm', 'rtmd', 'djmd', 'dbgi', 'gps ', 'cmov'];
+const NAMED_TRACK = 'mebx';
+const PLACE_KEYS = ['location', 'ISO6709'];
+const PACKED_PROFILE = 'Raw profile type ';
 const PHOTO_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'mif1', 'msf1', 'avif']);
 
 const startsWith = (bytes, what, at = 0) => what.every((byte, i) => bytes[at + i] === byte);
@@ -103,21 +108,37 @@ function cleanWritten(bytes) {
   return found;
 }
 
-/** Turn each box of this kind that fits into one that readers skip. */
+/** Each box of this kind that fits, as where it begins and ends. */
+function* boxes(bytes, kind) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (const at of positions(bytes, ascii(kind))) {
+    const end = at < 4 ? 0 : at - 4 + view.getUint32(at - 4);
+    if (end >= at + 4 && end <= bytes.length) yield [at - 4, end];
+  }
+}
+
+/** Turn each box of this kind into one that readers skip. */
 function dropBoxes(bytes, kind) {
   let found = false;
-  for (const at of positions(bytes, ascii(kind))) {
-    if (at < 4) continue;
-    const size = new DataView(bytes.buffer, bytes.byteOffset + at - 4, 4).getUint32(0);
-    if (size < 8 || at - 4 + size > bytes.length) continue;
-    bytes.set(ascii('free'), at);
-    bytes.fill(0, at + 4, at - 4 + size);
+  for (const [at, end] of boxes(bytes, kind)) {
+    bytes.set(ascii('free'), at + 4);
+    bytes.fill(0, at + 8, end);
     found = true;
   }
   return found;
 }
 
+/** Whether a film keeps places among its pictures, where they are not looked for. */
+function isMoving(bytes) {
+  if (MOVING.some((kind) => !boxes(bytes, kind).next().done)) return true;
+  for (const [at, end] of boxes(bytes, NAMED_TRACK)) {
+    if (PLACE_KEYS.some((key) => !positions(bytes.subarray(at, end), ascii(key)).next().done)) return true;
+  }
+  return false;
+}
+
 function cleanFilm(bytes) {
+  if (isMoving(bytes)) throw unchecked();
   const places = [...new TextDecoder('latin1').decode(bytes).matchAll(FILM_PLACE)];
   for (const { 0: place, index } of places) bytes.fill(BLANK, index, index + place.length);
   return [places.length > 0, dropBoxes(bytes, 'loci'), cleanWritten(bytes), cleanTags(bytes)].some(Boolean);
@@ -126,10 +147,15 @@ function cleanFilm(bytes) {
 /** A photo may hold a film as well, the moment around it. */
 function cleanPhoto(bytes) {
   let found = [cleanTags(bytes), cleanWritten(bytes)].some(Boolean);
-  for (const at of positions(bytes, ascii('moov'))) {
-    if (at < 4) continue;
-    const size = new DataView(bytes.buffer, bytes.byteOffset + at - 4, 4).getUint32(0);
-    if (size >= 8 && at - 4 + size <= bytes.length) found = cleanFilm(bytes.subarray(at - 4, at - 4 + size)) || found;
+  let from = 0;
+  let to = 0;
+  /* Boxes that overlap are looked through as one, so that nothing is read over and over */
+  for (const [at, end] of [...boxes(bytes, 'moov'), [Infinity, 0]]) {
+    if (at >= to) {
+      found = (to > 0 && cleanFilm(bytes.subarray(from, to))) || found;
+      from = at;
+    }
+    to = Math.max(to, end);
   }
   return found;
 }
@@ -143,22 +169,38 @@ function checksum(bytes) {
   return (sum ^ 0xffffffff) >>> 0;
 }
 
+/** Words of a picture: a name, a nought and what it says. */
+function cleanWords(kind, body) {
+  const middle = body.indexOf(0);
+  const name = textAt(body, 0, Math.max(0, middle));
+  if (kind === 'zTXt' || (kind === 'iTXt' && body[middle + 1] === 1) || name.startsWith(PACKED_PROFILE)) throw unchecked();
+  if (kind === 'iTXt' || !name.startsWith('exif:GPS')) return cleanWritten(body);
+  const words = body.subarray(middle + 1);
+  if (words.every((byte) => byte === BLANK)) return false;
+  words.fill(BLANK);
+  return true;
+}
+
+/** Factory from the parts that may name a place to what cleans them. */
+const CHUNKS = new Map([['eXIf', (kind, body) => cleanTags(body)], ['tEXt', cleanWords], ['iTXt', cleanWords], ['zTXt', cleanWords]]);
+
 /** The parts of this kind of picture end in a checksum, so only those that name places are touched. */
 function cleanChunks(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let found = false;
-  for (let at = 8; at + 12 <= bytes.length;) {
-    const end = at + 8 + view.getUint32(at);
-    if (end + 4 > bytes.length) break;
-    const kind = textAt(bytes, at + 4, 4);
-    const body = bytes.subarray(at + 8, end);
-    if (kind === 'zTXt' || (kind === 'iTXt' && body[body.indexOf(0) + 1] === 1)) throw unchecked();
-    if ((kind === 'eXIf' && cleanTags(body)) || (kind === 'iTXt' && cleanWritten(body))) {
+  let kind = '';
+  for (let at = 8; at < bytes.length;) {
+    const end = at + 12 <= bytes.length ? at + 8 + view.getUint32(at) : Infinity;
+    if (end + 4 > bytes.length) throw unchecked();
+    kind = textAt(bytes, at + 4, 4);
+    if (CHUNKS.get(kind)?.(kind, bytes.subarray(at + 8, end))) {
       view.setUint32(end, checksum(bytes.subarray(at + 4, end)));
       found = true;
     }
     at = end + 4;
+    if (kind === 'IEND' && at < bytes.length) throw unchecked();
   }
+  if (kind !== 'IEND') throw unchecked();
   return found;
 }
 
@@ -200,7 +242,8 @@ function isPhotoBox(head) {
 /**
  * The same photo or film without the place it was taken at, or null when it names none. Reads JPEG,
  * HEIC, AVIF, TIFF, PNG, WebP, MP4 and QuickTime files; what a picture shows stays as it is. Fails for
- * other pictures and films, and for those too large or too broken to look through.
+ * other pictures and films, for those too large or too broken to look through, and for films with a
+ * track that records places.
  */
 export async function removeLocation(blob, name = blob.name ?? '') {
   const head = new Uint8Array(await blob.slice(0, 256).arrayBuffer());
