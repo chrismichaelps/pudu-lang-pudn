@@ -122,3 +122,21 @@ kill -HUP "${BOX_PID}"
 wait "${BOX_PID}"
 if "${PUDN}" drops | grep -q waiting; then exit 1; fi
 echo "  [OK] devices of a circle see each other come and go, and send by picking one"
+
+# A device that calls itself like a contact must not get what was meant for the contact
+second name Ana > /dev/null
+CODE="$("${PUDN}" receive --box --detach --yes --remember | head -1)"
+second send "${WORK}/wanted.txt" --to "${CODE}" --remember > "${WORK}/give.log" 2>&1
+"${PUDN}" contacts | grep -q Ana
+LINK="$("${PUDN}" circle --yes --detach | grep -o 'pudn://[^ ]*' | head -1)"
+second circle "${LINK}" --yes --detach > /dev/null
+for _ in $(seq 100); do
+  if "${PUDN}" drops --json | grep -q '"device":"[a-z]*","name":"Ana"\|"name":"Ana","device"'; then break; fi
+  sleep 0.1
+done
+if "${PUDN}" send "${WORK}/picked.txt" --to Ana --detach > "${WORK}/give.log" 2>&1; then exit 1; fi
+grep -q "Several have this name" "${WORK}/give.log"
+CONTACT="$("${PUDN}" contacts | sed -n 's/^\([0-9a-f]*\) .*Ana.*/\1/p')"
+"${PUDN}" send "${WORK}/picked.txt" --to "${CONTACT}" --detach > "${WORK}/give.log" 2>&1
+grep -q "as soon as they are there" "${WORK}/give.log"
+echo "  [OK] a device cannot take what is meant for a contact of the same name"

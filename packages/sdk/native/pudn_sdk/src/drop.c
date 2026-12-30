@@ -154,6 +154,9 @@ void drop_end(sdk_drop *d, drop_state state, const char *error) {
   snprintf(d->error, sizeof(d->error), "%s", error != NULL ? error : "");
   sdk_place_close(d->place);
   d->session->drops->dirty = 1;
+  if (d->inbox != NULL) {
+    drop_end(d->inbox, state, NULL); /* However a circle ends, nobody calls its devices any more */
+  }
 }
 
 /* Each of two contacts waits at one place and calls at the other */

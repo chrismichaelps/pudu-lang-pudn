@@ -86,23 +86,38 @@ element('leave').onclick = () => {
 
 /* A file that misses a device must not open in place of this page */
 for (const event of ['dragover', 'drop']) addEventListener(event, (one) => one.preventDefault());
+/** Any page can lead here, so only the person decides whom this device joins. */
+function agrees({ name }) {
+  const dialog = element('join');
+  if (dialog.open) return Promise.resolve(false);
+  element('join-about').textContent = `${name || 'Somebody'} invites this device. Everybody there sees its name and can offer it files.`;
+  element('join-leaves').hidden = !kept.joined && !kept.code;
+  dialog.returnValue = 'no';
+  dialog.showModal();
+  return new Promise((resolve) => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true }));
+}
+
 /* An invitation opened in this page already, or behind it when it loads */
-function follow() {
+async function follow() {
+  const link = location.href;
   if (!location.hash.includes('drop/v1/')) return false;
+  history.replaceState(null, '', page);
   try {
-    parseInvite(location.href);
-    keep({ joined: location.href, code: undefined });
+    const invite = parseInvite(link);
+    if (kept.joined && parseInvite(kept.joined).code === invite.code) return false;
+    if (!await agrees(invite)) return false;
+    keep({ joined: link, code: undefined });
+    return true;
   } catch (error) {
     say(error.message);
+    return false;
   }
-  history.replaceState(null, '', page);
-  return true;
 }
-addEventListener('hashchange', () => { if (follow()) void start(); });
+addEventListener('hashchange', async () => { if (await follow()) void start(); });
 
 if (!kept.name) keep({ name: guessName() });
 element('name').value = kept.name;
-follow();
+await follow();
 /* Two pages of one browser would take the same place from each other */
 const alone = navigator.locks ? new Promise((resolve) => void navigator.locks.request(STORE, { ifAvailable: true }, (lock) => {
   resolve(lock !== null);

@@ -775,6 +775,35 @@ static void test_circle(void) {
   printf("a circle of devices [OK]\n");
 }
 
+/* A circle that ends without being closed leaves no address behind at which it could be called */
+static void test_no_circle(void) {
+  char *told = NULL;
+  int ended = 0;
+  uint32_t live = 0u;
+  pudn_session *desk = start("circle-box", NULL);
+  pudn_session *lap = start("circle-lost", NULL);
+  CHECK(ask(desk, &told, "open", "{'way':'take'}") == PUDN_SDK_OK);
+  char *link = member(told, "link");
+  free(told);
+  CHECK(ask(lap, NULL, "call", "{'to':'%s','way':'meet'}", link) == PUDN_SDK_OK);
+  for (int i = 0; i < 400 && !ended; ++i) {
+    pthread_mutex_lock(&lap->drops->lock);
+    live = 0u;
+    for (const sdk_drop *d = lap->drops->list; d != NULL; d = d->next) {
+      ended = ended || (d->circle != NULL && d->state == DROP_FAILED);
+      live += drop_is_live(d) != 0;
+    }
+    pthread_mutex_unlock(&lap->drops->lock);
+    usleep(ended ? 0u : 50000u);
+  }
+  CHECK(ended);
+  CHECK(live == 0u);
+  free(link);
+  pudn_session_close(desk);
+  pudn_session_close(lap);
+  printf("a circle that is none leaves nothing open [OK]\n");
+}
+
 static void test_devices(void) {
   sdk_circle *c = (sdk_circle *)calloc(1u, sizeof(*c));
   sdk_invite address;
@@ -808,6 +837,7 @@ int main(int argc, char **argv) {
   test_terms();
   test_devices();
   test_circle();
+  test_no_circle();
   test_told_relays();
   test_give();
   test_take();

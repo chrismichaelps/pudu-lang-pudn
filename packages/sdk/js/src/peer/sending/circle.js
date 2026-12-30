@@ -195,6 +195,7 @@ export class Circle extends Emitter {
   #finish() {
     if (this.#over.signal.aborted) return;
     this.#over.abort();
+    this.#inbox?.close();
     this.state = 'closed';
     this.devices = [];
     this.emit('end', this.state);
@@ -204,7 +205,6 @@ export class Circle extends Emitter {
   close() {
     this.#finish();
     this.#place.close();
-    this.#inbox?.close();
     for (const meeting of this.#sends) meeting.close();
   }
 }

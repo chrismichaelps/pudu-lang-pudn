@@ -37,6 +37,12 @@
   <p class="quiet">Both screens show <strong id="ask-check"></strong></p>
   <div class="row"><button id="no">Decline</button><button id="yes" class="main">Accept</button></div>
 </dialog>
+<dialog id="join" aria-labelledby="join-title">
+  <h2 id="join-title">Join these devices?</h2>
+  <p id="join-about"></p>
+  <p id="join-leaves" class="quiet">This device leaves the devices it is with now.</p>
+  <form method="dialog" class="row"><button value="no">Not now</button><button value="yes" class="main">Join</button></form>
+</dialog>
 <dialog id="invite" aria-labelledby="invite-title">
   <h2 id="invite-title">Add a device</h2>
   <p>Point the camera of the other device at this picture, or open the link on it. Whoever has the link can see these devices and send to them.</p>

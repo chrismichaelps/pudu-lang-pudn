@@ -451,30 +451,46 @@ static char *find_contact(const char *who, int *many) {
   return id;
 }
 
-/* The id of a device that is in a circle with us, by its id or name */
-static char *find_device(const char *who, int *many) {
-  drops_view v;
-  char *id = NULL;
-  uint32_t same = 0u;
-  if (!open_view(&v)) {
-    return NULL;
+typedef struct {
+  char *id;
+  int is_device;                    /* Of a circle, or else a contact */
+  uint32_t same;                    /* How many are meant by these words */
+} receiver;
+
+static void match_receivers(const drops_view *v, const pudn_json_node *parent, const char *list, const char *key, const char *who, receiver *out) {
+  for (const pudn_json_node *n = first_of(v, parent, list); n != NULL; n = pudn_json_next(v->doc, n)) {
+    const char *id = text_of(v->doc, n, "id");
+    if (strcmp(text_of(v->doc, n, key), who) != 0 || (out->id != NULL && strcmp(out->id, id) == 0)) {
+      continue; /* A device may be in two circles with us */
+    }
+    free(out->id);
+    out->id = sdk_strdup(id);
+    out->is_device = strcmp(list, "devices") == 0;
+    out->same++;
   }
-  for (const pudn_json_node *d = first_of(&v, v.root, "drops"); d != NULL; d = pudn_json_next(v.doc, d)) {
-    for (const pudn_json_node *n = first_of(&v, d, "devices"); n != NULL; n = pudn_json_next(v.doc, n)) {
-      if (strcmp(text_of(v.doc, n, "id"), who) == 0 || strcmp(text_of(v.doc, n, "name"), who) == 0) {
-        same += id == NULL || strcmp(id, text_of(v.doc, n, "id")) != 0;
-        free(id);
-        id = sdk_strdup(text_of(v.doc, n, "id"));
-      }
+}
+
+/*
+ * Whom the words after --to mean. A code is a code and an id is an id, whatever
+ * others call themselves; a name counts only when nobody else has it, because
+ * a device of a circle could take the name of a contact.
+ */
+static receiver find_receiver(const char *who) {
+  static const char *const KEYS[] = { "id", "name" };
+  receiver found = { NULL, 0, 0u };
+  sdk_invite invite;
+  drops_view v;
+  if (sdk_invite_read(who, &invite) == PUDN_SDK_OK || !open_view(&v)) {
+    return found;
+  }
+  for (size_t i = 0u; i < 2u && found.same == 0u; ++i) {
+    match_receivers(&v, v.root, "contacts", KEYS[i], who, &found);
+    for (const pudn_json_node *d = first_of(&v, v.root, "drops"); d != NULL; d = pudn_json_next(v.doc, d)) {
+      match_receivers(&v, d, "devices", KEYS[i], who, &found);
     }
   }
   close_view(&v);
-  *many = same > 1u;
-  if (*many) {
-    free(id);
-    id = NULL;
-  }
-  return id;
+  return found;
 }
 
 static char *first_drop(const char *text) {
@@ -499,12 +515,16 @@ int cmd_send(const cli_args *a) {
   if (rc != 0) {
     return rc;
   }
-  int many = 0;
-  char *device = a->to != NULL ? find_device(a->to, &many) : NULL;
-  char *contact = a->to != NULL && device == NULL && !many ? find_contact(a->to, &many) : NULL;
-  if (many) {
+  receiver to = { NULL, 0, 0u };
+  if (a->to != NULL) {
+    to = find_receiver(a->to);
+  }
+  if (to.same > 1u) {
+    free(to.id);
     return fail(SAME_NAME);
   }
+  const char *device = to.is_device ? to.id : NULL;
+  const char *contact = to.is_device ? NULL : to.id;
   pudn_buf_text(&body, contact != NULL ? "{\"contacts\":[" : device != NULL ? "{\"device\":" : a->to != NULL ? "{\"to\":" : "{\"way\":\"give\"");
   if (a->to != NULL) {
     pudn_buf_json(&body, contact != NULL ? contact : device != NULL ? device : a->to);
@@ -524,8 +544,7 @@ int cmd_send(const cli_args *a) {
     }
     rc = a->detach || id == NULL ? id == NULL : accompany(a, id, 1);
   }
-  free(device);
-  free(contact);
+  free(to.id);
   free(id);
   free(text);
   pudn_buf_free(&body);
