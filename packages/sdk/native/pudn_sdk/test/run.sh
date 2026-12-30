@@ -60,7 +60,7 @@ fi
 
 export UBSAN_OPTIONS="halt_on_error=1" ASAN_OPTIONS="detect_leaks=${DETECT_LEAKS:-0}" TSAN_OPTIONS="halt_on_error=1"
 OUT_DIR="${WORK}/build" bash "${SDK_DIR}/build.sh" >/dev/null
-for name in ${TESTS:-session_test drop_test location_test}; do
+for name in ${TESTS:-session_test drop_test channel_test location_test}; do
   "${CC_BIN}" -std=c11 -O1 -g -Wall -Wextra -Werror -pthread ${CHECK[@]+"${CHECK[@]}"} "${FEATURE}" \
     -I"${SDK_DIR}/include" -I"${SDK_DIR}/src" -I"${SDK_DIR}/../../../player/native/pudn_player/include" \
     "${TEST_DIR}/${name}.c" "${WORK}/build/libpudn_sdk.a" -lm -o "${WORK}/${name}"

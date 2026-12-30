@@ -40,7 +40,7 @@ typedef struct {
 
 static const code_status CODE_STATUS[] = {
   { PUDN_SDK_OK, 200 }, { PUDN_SDK_ERR_ARG, 400 }, { PUDN_SDK_ERR_IO, 400 }, { PUDN_SDK_ERR_INTEGRITY, 400 },
-  { PUDN_SDK_ERR_NOT_FOUND, 404 }, { PUDN_SDK_ERR_LIMIT, 409 }, { PUDN_SDK_ERR_NET, 502 }
+  { PUDN_SDK_ERR_NOT_FOUND, 404 }, { PUDN_SDK_ERR_LIMIT, 409 }, { PUDN_SDK_ERR_BUSY, 409 }, { PUDN_SDK_ERR_CANCELLED, 409 }, { PUDN_SDK_ERR_NET, 502 }
 };
 
 static int32_t reply_code(const http_call *c, int32_t code) {
@@ -332,7 +332,18 @@ static int32_t get_drops(http_call *c) {
   return reply_owned(c, rc, 200, JSON_TYPE, text);
 }
 
-/* The name of the action is what follows /drops/ */
+static int32_t get_channels(http_call *c) {
+  char *text = NULL;
+  int32_t rc = pudn_session_channels_json(c->session, &text);
+  return reply_owned(c, rc, 200, JSON_TYPE, text);
+}
+
+static int32_t post_channel(http_call *c, const char *action) {
+  char *text = NULL;
+  int32_t rc = c->req->body != NULL ? pudn_session_channel(c->session, action, c->req->body, &text) : PUDN_SDK_ERR_ARG;
+  return reply_owned(c, rc, 200, JSON_TYPE, text);
+}
+
 static int32_t post_drop(http_call *c, const char *action) {
   char *text = NULL;
   int32_t rc = c->req->body != NULL ? pudn_session_drop(c->session, action, c->req->body, &text) : PUDN_SDK_ERR_ARG;
@@ -344,7 +355,8 @@ typedef struct {
   int32_t (*tell)(pudn_session *s, char **out);
 } feed;
 
-static const feed FEEDS[] = { { "objects", pudn_session_objects_json }, { "drops", pudn_session_drops_json } };
+static const feed FEEDS[] = { { "objects", pudn_session_objects_json }, { "drops", pudn_session_drops_json },
+                              { "channels", pudn_session_channels_json } };
 #define FEED_COUNT (sizeof(FEEDS) / sizeof(FEEDS[0]))
 
 static int32_t send_event(const http_call *c, const char *name, const char *text) {
@@ -397,7 +409,7 @@ typedef struct {
 static const route SESSION_ROUTES[] = {
   { "GET", "/status", get_status }, { "GET", "/objects", get_objects }, { "POST", "/objects", post_objects },
   { "GET", "/events", get_events }, { "POST", "/limits", post_limits }, { "POST", "/shutdown", post_shutdown },
-  { "GET", "/drops", get_drops }
+  { "GET", "/drops", get_drops }, { "GET", "/channels", get_channels }
 };
 
 static const route OBJECT_ROUTES[] = {
@@ -462,15 +474,22 @@ static int32_t run_object_route(http_call *c, const char *rest) {
 
 static int32_t serve_control(http_call *c, const char *path) {
   static const char OBJECTS[] = "/objects/";
-  static const char DROPS[] = "/drops/";
+  /* The name of the action is what follows */
+  static const struct {
+    const char *path;
+    int32_t (*post)(http_call *c, const char *action);
+  } LISTS[] = { { "/drops/", post_drop }, { "/channels/", post_channel } };
   if (!is_authorized(c)) {
     return pudn_http_respond_error(c->req, 401);
   }
   if (strncmp(path, OBJECTS, sizeof(OBJECTS) - 1u) == 0) {
     return with_object(c, path + sizeof(OBJECTS) - 1u, run_object_route);
   }
-  if (strncmp(path, DROPS, sizeof(DROPS) - 1u) == 0) {
-    return strcmp(c->req->method, "POST") == 0 ? post_drop(c, path + sizeof(DROPS) - 1u) : pudn_http_respond_error(c->req, 405);
+  for (size_t i = 0u; i < sizeof(LISTS) / sizeof(LISTS[0]); ++i) {
+    size_t len = strlen(LISTS[i].path);
+    if (strncmp(path, LISTS[i].path, len) == 0) {
+      return strcmp(c->req->method, "POST") == 0 ? LISTS[i].post(c, path + len) : pudn_http_respond_error(c->req, 405);
+    }
   }
   return dispatch(c, SESSION_ROUTES, sizeof(SESSION_ROUTES) / sizeof(SESSION_ROUTES[0]), path);
 }

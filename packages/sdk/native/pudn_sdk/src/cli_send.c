@@ -446,7 +446,7 @@ static int daemon_knows_places(void) {
  * Photos and films go without the place they were taken at. What cannot be
  * checked goes only with a yes that was typed, as --yes is about people.
  */
-static int choose_location(const cli_args *a, int32_t *location) {
+int choose_location(const cli_args *a, int32_t *location) {
   *location = PUDN_LOCATION_KEEP;
   if (a->keep_place || a->operand_count == 0) {
     return 0;

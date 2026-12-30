@@ -3,6 +3,7 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "engine.h"
 #include "invite.h"
@@ -64,6 +65,11 @@ static void read_hint(sdk_invite *out, const char *key, const char *value) {
     snprintf(hints->name, sizeof(hints->name), "%s", value);
     return;
   }
+  if (strcmp(key, "at") == 0) {
+    size_t digits = strspn(value, "0123456789");
+    out->at = digits > 0u && digits < 17u && value[digits] == '\0' ? strtoull(value, NULL, 10) : 0u;
+    return;
+  }
   if (strcmp(key, "circle") == 0) {
     out->circle = strcmp(value, "1") == 0;
     return;
@@ -79,18 +85,10 @@ static void read_hint(sdk_invite *out, const char *key, const char *value) {
   }
 }
 
-int32_t sdk_invite_read(const char *text, sdk_invite *out) {
+void sdk_invite_items(const char *p, sdk_invite *out) {
   char key[8];
   char value[256];
-  memset(out, 0, sizeof(*out));
-  const char *mark = strstr(text, INVITE_MARK);
-  const char *p = mark != NULL ? mark + sizeof(INVITE_MARK) - 1u : text;
-  size_t len = mark != NULL ? strcspn(p, "?# \t\r\n") : strlen(p);
-  if (read_code(p, len, out->code) == 0u) {
-    return PUDN_SDK_ERR_ARG;
-  }
-  p += len;
-  while (mark != NULL && (*p == '?' || *p == '&')) {
+  while (*p == '?' || *p == '&') {
     size_t item = strcspn(++p, "&# \t\r\n");
     size_t name = strcspn(p, "=& \t\r\n");
     if (name < item && name < sizeof(key)) {
@@ -101,6 +99,19 @@ int32_t sdk_invite_read(const char *text, sdk_invite *out) {
       }
     }
     p += item;
+  }
+}
+
+int32_t sdk_invite_read(const char *text, sdk_invite *out) {
+  memset(out, 0, sizeof(*out));
+  const char *mark = strstr(text, INVITE_MARK);
+  const char *p = mark != NULL ? mark + sizeof(INVITE_MARK) - 1u : text;
+  size_t len = mark != NULL ? strcspn(p, "?# \t\r\n") : strlen(p);
+  if (read_code(p, len, out->code) == 0u) {
+    return PUDN_SDK_ERR_ARG;
+  }
+  if (mark != NULL) {
+    sdk_invite_items(p + len, out);
   }
   return PUDN_SDK_OK;
 }
@@ -116,9 +127,7 @@ int32_t sdk_invite_root(const char *code, char root_hex[65]) {
   return PUDN_SDK_OK;
 }
 
-int32_t sdk_invite_link(const char *code, const pudn_parsed_uri *hints, pudn_buf *out) {
-  const char *sep = "?";
-  pudn_buf_printf(out, "pudn://%s%s", INVITE_MARK, code);
+void sdk_invite_hints(const pudn_parsed_uri *hints, const char *sep, pudn_buf *out) {
   if (hints->name[0] != '\0') {
     pudn_buf_printf(out, "%sname=", sep);
     pudn_percent_encode(out, hints->name, 0);
@@ -132,6 +141,11 @@ int32_t sdk_invite_link(const char *code, const pudn_parsed_uri *hints, pudn_buf
     pudn_buf_printf(out, "%speer=", sep);
     pudn_endpoint_escape(out, hints->peers[i]);
   }
+}
+
+int32_t sdk_invite_link(const char *code, const pudn_parsed_uri *hints, pudn_buf *out) {
+  pudn_buf_printf(out, "pudn://%s%s", INVITE_MARK, code);
+  sdk_invite_hints(hints, "?", out);
   return out->failed ? PUDN_SDK_ERR_OOM : PUDN_SDK_OK;
 }
 

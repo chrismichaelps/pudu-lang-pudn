@@ -54,6 +54,11 @@ typedef struct {
   int forget;
   int close;
   int keep_place;
+  int withdraw;
+  int end;
+  int secret;
+  int fetch;
+  int restore;
 } cli_args;
 
 extern volatile sig_atomic_t g_stop;
@@ -76,5 +81,11 @@ int cmd_circle(const cli_args *a);
 int cmd_drops(const cli_args *a);
 int cmd_contacts(const cli_args *a);
 int cmd_name(const cli_args *a);
+int choose_location(const cli_args *a, int32_t *location);
+
+/* cli_channel.c */
+int cmd_publish(const cli_args *a);
+int cmd_follow(const cli_args *a);
+int cmd_channels(const cli_args *a);
 
 #endif /* PUDN_SDK_CLI_H */

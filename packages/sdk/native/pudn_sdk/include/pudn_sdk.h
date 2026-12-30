@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 8
+#define PUDN_SDK_ABI_VERSION 9
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 512u
@@ -189,6 +189,30 @@ int32_t pudn_session_activity_json(pudn_session *session, uint64_t since, const 
  */
 int32_t pudn_session_drop(pudn_session *session, const char *action, const char *request, char **out);
 int32_t pudn_session_drops_json(pudn_session *session, char **out);
+/*
+ * A channel is a link that stays while what it leads to changes. It is named
+ * by a key, and only who holds the key says what is current. Everybody who
+ * follows it passes the newest word on, so the owner may be away; what an
+ * owner says is good for a time only, then it shows as stale. The request is a
+ * JSON object that depends on the action:
+ *
+ *   open      name, object or path, lifetime in seconds of what is said, and
+ *             secret to go on with a key that was kept elsewhere
+ *   publish   channel, object or path, name, lifetime
+ *   withdraw  channel; nothing is current until the next is published
+ *   end       channel; for good, also when the key was stolen
+ *   secret    channel; the key itself, to be kept in a safe place
+ *   follow    link, get (take what is current, unless false), mostBytes,
+ *             downloadDir
+ *   change    channel, get, mostBytes, downloadDir
+ *   fetch     channel; take the current one this once
+ *   check     channel; look for news now
+ *   forget    channel, and loseKey for one of ours that has not ended
+ *
+ * pudn_session_channels_json() tells all channels, without their keys.
+ */
+int32_t pudn_session_channel(pudn_session *session, const char *action, const char *request, char **out);
+int32_t pudn_session_channels_json(pudn_session *session, char **out);
 void pudn_sdk_free(void *memory);
 
 /* Set by an authorized shutdown request on the gateway */

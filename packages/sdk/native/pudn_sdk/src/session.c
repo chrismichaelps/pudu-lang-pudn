@@ -109,6 +109,7 @@ static void *housekeeping_main(void *arg) {
       announced = now;
     }
     sdk_drops_tick(s);
+    sdk_channels_tick(s);
     (void)sdk_peer_attend(s);
     sdk_courier_tick(s, now);
     if (now - noted >= NODES_MS) {
@@ -193,6 +194,7 @@ static int32_t open_ports(pudn_session *s, const pudn_session_options *options) 
 
 static void release_session(pudn_session *s) {
   sdk_finder_close(s); /* Its thread looks at the objects freed next */
+  sdk_channels_close(s);
   sdk_drops_close(s);
   while (s->objects != NULL) {
     sdk_object *o = s->objects;
@@ -263,6 +265,7 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   rc = rc == PUDN_SDK_OK ? open_ports(s, options) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_persist_load(s) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_drops_open(s) : rc;
+  rc = rc == PUDN_SDK_OK ? sdk_channels_open(s) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_finder_open(s, options->directory) : rc;
   if (rc != PUDN_SDK_OK) {
     release_session(s);

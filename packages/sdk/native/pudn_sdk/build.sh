@@ -33,7 +33,7 @@ fi
 ENGINE=()
 for name in "${SOURCES[@]}"; do ENGINE+=("${PLAYER_DIR}/src/${name}.c"); done
 while IFS= read -r file; do ENGINE+=("${file}"); done < <(find "${ACCEL_DIR}/src" -name '*.c' | sort)
-for name in storage location router tls web directory object activity websocket tunnel relay gate invite circle drop talk peer courier finder transfer persist gateway session flat; do ENGINE+=("${SDK_DIR}/src/${name}.c"); done
+for name in storage location router tls web directory object activity websocket tunnel relay gate invite notice circle drop talk channel peer courier finder transfer persist gateway session flat; do ENGINE+=("${SDK_DIR}/src/${name}.c"); done
 INCLUDES=(-I"${SDK_DIR}/include" -I"${SDK_DIR}/src" -I"${PLAYER_DIR}/include" -I"${ACCEL_DIR}/include")
 
 mkdir -p "${OUT_DIR}/obj"
@@ -50,7 +50,7 @@ done
 rm -f "${OUT_DIR}/libpudn_sdk.a"
 ar rcs "${OUT_DIR}/libpudn_sdk.a" "${OBJECTS[@]}"
 if [[ -f "${SDK_DIR}/src/cli.c" ]]; then
-  "${CC_BIN}" "${FLAGS[@]}" "${FEATURES[@]}" "${INCLUDES[@]}" "${SDK_DIR}/src/cli.c" "${SDK_DIR}/src/cli_send.c" "${OUT_DIR}/libpudn_sdk.a" "${LIBRARIES[@]}" -o "${OUT_DIR}/pudn"
+  "${CC_BIN}" "${FLAGS[@]}" "${FEATURES[@]}" "${INCLUDES[@]}" "${SDK_DIR}/src/cli.c" "${SDK_DIR}/src/cli_send.c" "${SDK_DIR}/src/cli_channel.c" "${OUT_DIR}/libpudn_sdk.a" "${LIBRARIES[@]}" -o "${OUT_DIR}/pudn"
 fi
 rm -rf "${OUT_DIR}/obj"
 echo "Built ${OUT_DIR}/libpudn_sdk.${EXT}, libpudn_sdk.a, and pudn"

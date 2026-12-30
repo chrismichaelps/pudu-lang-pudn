@@ -3,9 +3,9 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Private types of the session engine. Layers, lowest first: storage, router,
- * tls, web, directory, object, activity, websocket, tunnel, relay, invite, drop, talk, peer (wire),
+ * tls, web, directory, object, activity, websocket, tunnel, relay, invite, notice, drop, talk, channel, peer (wire),
  * courier, finder, transfer, persist, gateway, session. Each file calls only down, but every one may note an activity.
- * Lock order: drop lock, activity lock, session lock, then object lock. None but the activity lock is held
+ * Lock order: drop lock or channels lock, activity lock, session lock, then object lock. None but the activity lock is held
  * during I/O on a socket.
  */
 #ifndef PUDN_SDK_ENGINE_H
@@ -55,9 +55,10 @@ typedef struct {
 } digest_slot;
 
 /* A place where people meet is found as an object is, and holds nothing itself */
-typedef enum { PLACE_NONE = 0, PLACE_OURS = 1, PLACE_THEIRS = 2 } place_kind;
+typedef enum { PLACE_NONE = 0, PLACE_OURS = 1, PLACE_THEIRS = 2, PLACE_SHARED = 3 } place_kind; /* Shared: we wait there and look for others too */
 
 typedef struct sdk_drops sdk_drops;
+typedef struct sdk_channels sdk_channels;
 
 typedef struct sdk_object {
   struct sdk_object *next;          /* Guarded by the session lock */
@@ -71,7 +72,7 @@ typedef struct sdk_object {
   int32_t state;
   int paused;
   int removed;
-  place_kind place;                 /* Set once, before anybody else sees it */
+  place_kind place;                 /* What it is never changes, only theirs becomes shared */
   uint32_t lent;                    /* One bit for every relay it may be met at besides our own */
   char terms[65];                   /* What the person here agreed to, empty when nobody was asked */
   int told;                         /* Its link came from somebody else and not from the person here */
@@ -142,6 +143,7 @@ struct pudn_session {
   uint32_t object_count;
   sdk_object *places;               /* Not objects of the user, but found in the same way */
   sdk_drops *drops;
+  sdk_channels *channels;
   uint32_t threads;                 /* Detached threads still running */
   uint32_t running;                 /* Objects holding a run slot */
   _Atomic int stopping;
@@ -212,6 +214,10 @@ sdk_object **sdk_object_snapshot(pudn_session *s, uint32_t *count);
 sdk_object **sdk_object_meetings(pudn_session *s, uint32_t *count);
 sdk_object *sdk_place_open(pudn_session *s, const char *root_hex, place_kind kind);
 void sdk_place_close(sdk_object *place);
+/* From now on we also wait at the place that we look for */
+void sdk_place_share(sdk_object *place);
+/* Whoever is met at the one may be met at the other */
+void sdk_object_share_ways(sdk_object *from, sdk_object *to);
 int sdk_object_meets_at(sdk_object *o, uint32_t relay);
 void sdk_object_lend(sdk_object *o, const char *relay, int told);
 void sdk_object_ways(sdk_object *o, pudn_parsed_uri *link);
@@ -272,7 +278,16 @@ void sdk_drops_tick(pudn_session *s);
 /* talk.c */
 void sdk_talk_host(pudn_session *s, pudn_secure_conn *conn, int relayed, sdk_pass pass, const char *hello, size_t len);
 
+/* channel.c */
+#define SDK_CHANNEL_ANSWER_BYTES 534u
+int32_t sdk_channels_open(pudn_session *s);
+void sdk_channels_close(pudn_session *s);
+void sdk_channels_tick(pudn_session *s);
+size_t sdk_channel_answer(pudn_session *s, const char *root_hex, const uint8_t *shown, size_t len, uint8_t out[SDK_CHANNEL_ANSWER_BYTES]);
+
 /* courier.c */
+int sdk_way_claim(sdk_object *place, uint64_t now, uint32_t *slot);
+void sdk_way_finish(sdk_object *place, uint32_t slot, int reached, uint64_t most);
 void sdk_courier_tick(pudn_session *s, uint64_t now);
 
 /* finder.c */

@@ -42,7 +42,8 @@ static int plan(sdk_object *o, uint64_t now, directory_task *task) {
   int due = 0;
   pthread_mutex_lock(&o->lock);
   int known = o->link.root_hex[0] != '\0' && !o->paused && !o->removed && o->state != PUDN_STATE_ERROR;
-  int missing = o->place != PLACE_NONE ? o->place == PLACE_THEIRS : o->desc == NULL || (o->done_blocks < o->desc->block_count && o->state != PUDN_STATE_PARTIAL);
+  int shared = o->place == PLACE_SHARED;
+  int missing = o->place != PLACE_NONE ? o->place != PLACE_OURS : o->desc == NULL || (o->done_blocks < o->desc->block_count && o->state != PUDN_STATE_PARTIAL);
   int changed = offered && (!o->was_offered || o->offered_port != port);
   if (known && (offered || missing) && (now >= o->look_at || changed) &&
       (o->has_key || sdk_relay_directory_key(o->link.root_hex, o->look_key) == PUDN_SDK_OK)) {
@@ -51,13 +52,13 @@ static int plan(sdk_object *o, uint64_t now, directory_task *task) {
     o->was_offered = offered;
     o->offered_port = port;
     o->look_wait = o->look_wait == 0u ? LOOK_MIN_MS : o->look_wait * 2u < LOOK_MAX_MS ? o->look_wait * 2u : LOOK_MAX_MS;
-    o->look_at = now + (!missing ? OFFER_MS : o->workers > 0u ? LOOK_BUSY_MS : o->look_wait);
+    o->look_at = now + (!missing ? OFFER_MS : shared || o->workers > 0u ? LOOK_BUSY_MS : o->look_wait);
     memcpy(task->key, o->look_key, sizeof(task->key));
     task->offer = offered;
     task->kind = PROVIDER_PEER;
     task->port = port;
   }
-  if (known && missing && o->workers == 0u && o->look_at > now + LOOK_MAX_MS) {
+  if (known && missing && !shared && o->workers == 0u && o->look_at > now + LOOK_MAX_MS) {
     o->look_at = now + LOOK_MIN_MS; /* Everyone left, so do not wait that long */
   }
   pthread_mutex_unlock(&o->lock);

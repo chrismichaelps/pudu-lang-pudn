@@ -447,6 +447,13 @@ static int32_t answer_drop(inbound *in, const char *hello, size_t len) {
   return PUDN_PLAYER_ERR_ARG;
 }
 
+/* Only who proved to know the place gets here. A false notice ends the visit. */
+static int32_t answer_note(inbound *in, const char *shown, size_t len) {
+  uint8_t out[SDK_CHANNEL_ANSWER_BYTES];
+  size_t size = sdk_channel_answer(in->session, in->conn.root_hex, (const uint8_t *)shown, len, out);
+  return size > 0u ? pudn_secure_send_frame(&in->conn, PUDN_WIRE_NOTE, out, size) : PUDN_PLAYER_ERR_ARG;
+}
+
 typedef struct {
   uint8_t kind;
   int32_t (*answer)(inbound *in, const char *payload, size_t len);
@@ -455,7 +462,7 @@ typedef struct {
 static const frame_handler FRAME_HANDLERS[] = {
   { PUDN_WIRE_HAVE, answer_have }, { PUDN_WIRE_GETB, answer_block }, { PUDN_WIRE_PEX, answer_pex },
   { PUDN_WIRE_REG, answer_reg }, { PUDN_WIRE_DESC, answer_descriptor }, { PUDN_WIRE_MAP, answer_map },
-  { PUDN_WIRE_DROP, answer_drop }
+  { PUDN_WIRE_DROP, answer_drop }, { PUDN_WIRE_NOTE, answer_note }
 };
 
 typedef struct {

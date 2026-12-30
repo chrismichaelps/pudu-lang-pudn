@@ -23,11 +23,14 @@ typedef struct {
   uint32_t slot;
 } errand;
 
-/* The next way that is due, now ours to try */
-static int claim_way(sdk_object *place, uint64_t now, uint32_t *slot) {
+/* A way that is due, now ours to try. Where to begin is left to chance, so that no way is always the first. */
+int sdk_way_claim(sdk_object *place, uint64_t now, uint32_t *slot) {
+  uint32_t chance = 0u;
   int found = 0;
+  (void)sdk_random((uint8_t *)&chance, sizeof(chance));
   pthread_mutex_lock(&place->lock);
-  for (uint32_t i = 0u; i < place->peer_count && !found; ++i) {
+  for (uint32_t k = 0u; k < place->peer_count && !found; ++k) {
+    uint32_t i = (chance % place->peer_count + k) % place->peer_count;
     sdk_peer *p = &place->peers[i];
     if (!p->active && !p->banned && p->kind != PEER_WEB && p->retry_at <= now) {
       p->active = 1;
@@ -39,9 +42,8 @@ static int claim_way(sdk_object *place, uint64_t now, uint32_t *slot) {
   return found;
 }
 
-static void finish_way(const sdk_drop *d, uint32_t slot, int reached) {
-  sdk_object *place = d->place;
-  uint64_t most = d->contact[0] != '\0' ? RETRY_CONTACT_MS : RETRY_CODE_MS;
+/* Whoever could not be reached is tried less and less often, up to the longest wait */
+void sdk_way_finish(sdk_object *place, uint32_t slot, int reached, uint64_t most) {
   pthread_mutex_lock(&place->lock);
   sdk_peer *p = &place->peers[slot];
   p->active = 0;
@@ -50,6 +52,8 @@ static void finish_way(const sdk_drop *d, uint32_t slot, int reached) {
   p->retry_at = sdk_now_ms() + (wait < most ? wait : most);
   pthread_mutex_unlock(&place->lock);
 }
+
+static uint64_t longest_wait(const sdk_drop *d) { return d->contact[0] != '\0' ? RETRY_CONTACT_MS : RETRY_CODE_MS; }
 
 /* One conversation at a time, however many ways lead there */
 static int claim_talk(sdk_drop *d) {
@@ -79,7 +83,7 @@ static void *errand_main(void *arg) {
     }
     close(conn.fd);
   }
-  finish_way(d, job.slot, reached);
+  sdk_way_finish(d->place, job.slot, reached, longest_wait(d));
   pthread_mutex_lock(&s->drops->lock);
   d->dials--;
   s->drops->dials--;
@@ -97,7 +101,7 @@ void sdk_courier_tick(pudn_session *s, uint64_t now) {
     uint32_t slot = 0u;
     pthread_mutex_lock(&all->lock);
     sdk_drop *d = all->dials < DIALS_AT_ONCE ? all->list : NULL;
-    while (d != NULL && (d->hosts || !drop_is_live(d) || d->talking || d->dials >= DIALS_FOR_ONE || !claim_way(d->place, now, &slot))) {
+    while (d != NULL && (d->hosts || !drop_is_live(d) || d->talking || d->dials >= DIALS_FOR_ONE || !sdk_way_claim(d->place, now, &slot))) {
       d = d->next;
     }
     if (d != NULL) {
@@ -115,7 +119,7 @@ void sdk_courier_tick(pudn_session *s, uint64_t now) {
     }
     if (job == NULL || !sdk_session_spawn(s, errand_main, job)) {
       free(job);
-      finish_way(d, slot, 0);
+      sdk_way_finish(d->place, slot, 0, longest_wait(d));
       pthread_mutex_lock(&all->lock);
       d->dials--;
       all->dials--;

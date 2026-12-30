@@ -104,6 +104,7 @@ typedef struct sdk_contact {
 
 struct sdk_drops {
   pthread_mutex_t lock;
+  pthread_mutex_t save_lock;        /* Taken before the other, or an older list could be written over a newer one */
   sdk_drop *list;
   sdk_contact *contacts;
   char name[DROP_NAME_BYTES];       /* What others are told */

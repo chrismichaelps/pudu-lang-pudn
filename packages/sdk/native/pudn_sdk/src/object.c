@@ -152,7 +152,7 @@ sdk_object *sdk_place_open(pudn_session *s, const char *root_hex, place_kind kin
   snprintf(o->link.object_id, sizeof(o->link.object_id), "%s%s", PUDN_OBJECT_ID_PREFIX, root_hex);
   o->state = PUDN_STATE_RESOLVING;
   o->refs = 2u;
-  for (uint32_t i = 0u; kind == PLACE_THEIRS && i < s->own_relays; ++i) {
+  for (uint32_t i = 0u; kind != PLACE_OURS && i < s->own_relays; ++i) {
     sdk_object_add_peer(o, s->relays[i], PEER_RELAY);
   }
   pthread_mutex_lock(&s->lock);
@@ -160,6 +160,12 @@ sdk_object *sdk_place_open(pudn_session *s, const char *root_hex, place_kind kin
   s->places = o;
   pthread_mutex_unlock(&s->lock);
   return o;
+}
+
+void sdk_place_share(sdk_object *place) {
+  pthread_mutex_lock(&place->lock);
+  place->place = PLACE_SHARED;
+  pthread_mutex_unlock(&place->lock);
 }
 
 /* Nobody finds it from now on; the caller's reference stays */
@@ -310,7 +316,7 @@ int sdk_object_is_ready(sdk_object *o) {
 /* An object is offered once it has at least one block to give */
 int sdk_object_is_offered(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
-  int offered = o->place != PLACE_NONE ? o->place == PLACE_OURS : o->desc != NULL && !o->paused && !o->removed && o->state != PUDN_STATE_ERROR && o->done_blocks > 0u;
+  int offered = o->place != PLACE_NONE ? o->place != PLACE_THEIRS : o->desc != NULL && !o->paused && !o->removed && o->state != PUDN_STATE_ERROR && o->done_blocks > 0u;
   pthread_mutex_unlock(&o->lock);
   return offered;
 }
@@ -664,6 +670,28 @@ void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link) {
 
 void sdk_object_add_told(sdk_object *o, const pudn_parsed_uri *link) {
   add_hints(o, link, 1);
+}
+
+void sdk_object_share_ways(sdk_object *from, sdk_object *to) {
+  sdk_peer *list = (sdk_peer *)calloc(SDK_MAX_PEERS, sizeof(*list));
+  uint32_t count = 0u;
+  if (list == NULL) {
+    return;
+  }
+  pthread_mutex_lock(&from->lock);
+  for (uint32_t i = 0u; i < from->peer_count; ++i) {
+    if (!from->peers[i].banned && from->peers[i].kind != PEER_WEB) {
+      list[count++] = from->peers[i];
+    }
+  }
+  pthread_mutex_unlock(&from->lock);
+  for (uint32_t i = 0u; i < count; ++i) {
+    add_peer(to, list[i].address, list[i].kind, list[i].told);
+    if (list[i].kind == PEER_RELAY) {
+      sdk_object_lend(to, list[i].address, list[i].told);
+    }
+  }
+  free(list);
 }
 
 void sdk_object_info(sdk_object *o, pudn_object_info *out) {

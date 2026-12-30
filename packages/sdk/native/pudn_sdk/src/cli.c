@@ -38,7 +38,9 @@ typedef struct {
 
 static const cli_flag FLAGS[] = {
   { "--note", offsetof(cli_args, note), 1 }, { "--yes", offsetof(cli_args, yes), 0 },
-  { "--keep-place", offsetof(cli_args, keep_place), 0 },
+  { "--keep-place", offsetof(cli_args, keep_place), 0 }, { "--withdraw", offsetof(cli_args, withdraw), 0 },
+  { "--end", offsetof(cli_args, end), 0 }, { "--secret", offsetof(cli_args, secret), 0 },
+  { "--fetch", offsetof(cli_args, fetch), 0 }, { "--restore", offsetof(cli_args, restore), 0 },
   { "--remember", offsetof(cli_args, remember), 0 }, { "--confirm", offsetof(cli_args, confirm), 0 },
   { "--box", offsetof(cli_args, box), 0 }, { "--trust", offsetof(cli_args, trust), 0 },
   { "--ask", offsetof(cli_args, ask), 0 }, { "--forget", offsetof(cli_args, forget), 0 },
@@ -803,6 +805,9 @@ static const cli_command COMMANDS[] = {
   { "drops", 0, cmd_drops, "drops [ID|CODE] [--close] [--json]", "Show what is open to others, or close it" },
   { "contacts", 0, cmd_contacts, "contacts [NAME|ID] [--name N] [--trust|--ask] [--forget]", "Show or change people met before" },
   { "name", 1, cmd_name, "name <text>", "What others see when you meet" },
+  { "publish", 1, cmd_publish, "publish <file-or-folder> --name CHANNEL [--keep-place]", "Make it what the link of a channel leads to; a new name makes a new channel" },
+  { "follow", 1, cmd_follow, "follow <channel link> [--to DIR] [--ask]", "Take what is current there, now and later; --ask only shows it" },
+  { "channels", 0, cmd_channels, "channels [NAME|KEY] [--fetch] [--withdraw] [--secret] [--end] [--forget] [--yes]\n        [--restore] [--json]", "Show or look after channels; --restore reads a kept key" },
   { "create", 1, cmd_create, "create <file-or-folder> [-o out.pudn] [--sign]", "Write a descriptor without sharing" },
   { "verify", 2, cmd_verify, "verify <file.pudn> <file-or-folder>", "Check files against a descriptor" },
   { "daemon", 0, cmd_daemon, "daemon [--relay H:P,...] [--directory H:P,...] [--no-discovery]", "Run the session in the foreground" },
