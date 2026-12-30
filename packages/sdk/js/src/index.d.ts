@@ -33,6 +33,10 @@ export interface ObjectInfo {
   downloadRate: number;
   uploadRate: number;
   uploadedBytes: number;
+  /** Files that named the place they were taken at, which is left out. */
+  cleanedFiles: number;
+  /** Files that may name one, because they could not be checked. */
+  uncheckedFiles: number;
 }
 
 export interface SessionStatus { name: string; version: string; pid: number; peerPort: number; gatewayPort: number; objects: number; network: NetworkStatus }
@@ -92,7 +96,12 @@ export class PudnObject extends Emitter<ObjectEvents> {
   remove(options?: { deleteData?: boolean }): Promise<void>;
 }
 
-export interface ShareOptions { name?: string; sign?: boolean; blockSize?: number; paused?: boolean }
+/**
+ * Whether others learn where photos and films were taken; the files themselves never change. `leave-out`
+ * stops at a file that cannot be checked, `leave-out-if-known` lets it go. Without a choice they are kept.
+ */
+export type LocationChoice = 'keep' | 'leave-out' | 'leave-out-if-known';
+export interface ShareOptions { name?: string; sign?: boolean; blockSize?: number; location?: LocationChoice; paused?: boolean }
 export interface AddOptions { to?: string; paused?: boolean }
 
 export interface DropItem { name: string; bytes: number; files: number; object?: string }
@@ -152,6 +161,8 @@ export interface Board { name: string; device: DeviceKind; drops: Drop[]; contac
 export interface GiftOptions {
   /** Absolute paths of files and folders. */
   give?: string[];
+  /** For the files in `give`. */
+  location?: LocationChoice;
   /** Objects that the session has already. */
   objects?: Array<PudnObject | string>;
   note?: string;

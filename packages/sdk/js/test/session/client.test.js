@@ -80,6 +80,21 @@ test('share, stream before completion, select, and finish', async () => {
   assert.equal(await object.descriptor(), await shared.descriptor());
 });
 
+test('a photo is shared without the place it was taken at', async () => {
+  const photo = join(work, 'beach.jpg');
+  const inside = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('<a exif:GPSLatitude="18,27.5N" model="Camera">')]);
+  writeFileSync(photo, inside);
+  const shared = await (await seeder.share(photo, { location: 'leave-out' })).done();
+  const object = await (await viewer.add(shared.link)).done();
+  const got = readFileSync(object.path, 'utf8');
+  assert.ok(got.includes('Camera') && !got.includes('18,27'));
+  assert.equal(shared.info.cleanedFiles, 1);
+  assert.deepEqual(readFileSync(photo), inside);
+  await assert.rejects(seeder.share(photo, { location: 'maybe' }), TypeError);
+  await object.remove({ deleteData: true });
+  await shared.remove();
+});
+
 test('refusals carry a reason, and waits end with the object', async () => {
   await assert.rejects(viewer.add('pudn://v1/nope'), (e) => e instanceof PudnError && e.status === 400);
   await assert.rejects(viewer.get('0000000000000000'), (e) => e.status === 404);

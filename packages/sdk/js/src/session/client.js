@@ -51,7 +51,7 @@ export class PudnClient extends Emitter {
     return this.#adopt(await this.request('POST', '/objects', createIntake(kind, source, options)));
   }
 
-  /** Share a file or folder by absolute path. Options: name, sign, blockSize, paused. */
+  /** Share a file or folder by absolute path. Options: name, sign, blockSize, location, paused. */
   share(path, options) { return this.#add('path', path, options); }
 
   /** Download from a link or descriptor text. Options: to (absolute folder), paused. */

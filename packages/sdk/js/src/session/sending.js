@@ -3,12 +3,13 @@
 
 import { allowanceOf } from '../content/allowance.js';
 import { Emitter } from '../content/emitter.js';
+import { locationOf } from './intake.js';
 
 /** What the session calls each choice that has another name here. */
-function requestOf({ give = [], objects = [], seconds, takeUpTo, to, ...rest }) {
+function requestOf({ give = [], objects = [], location, seconds, takeUpTo, to, ...rest }) {
   const allowed = allowanceOf(takeUpTo);
   return {
-    ...rest, paths: give, objects: objects.map((one) => (typeof one === 'string' ? one : one.id)), lifetime: seconds, downloadDir: to,
+    ...rest, paths: give, location: locationOf(location), objects: objects.map((one) => (typeof one === 'string' ? one : one.id)), lifetime: seconds, downloadDir: to,
     /* The session reads 0 as any size */
     ...(allowed > 0 ? { takeAll: true, mostBytes: allowed === Infinity ? 0 : allowed } : {})
   };
