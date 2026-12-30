@@ -16,7 +16,7 @@
   <section id="sky" aria-label="Devices that are here">
     <ul id="devices"></ul>
     <p id="empty" hidden></p>
-    <div id="self"><span id="self-icon" class="icon"></span><label><span class="quiet">This device</span><input id="name" maxlength="40" autocomplete="off" spellcheck="false"></label></div>
+    <div id="self"><span id="self-icon" class="icon"></span><label><span class="quiet">This device</span><input id="name" maxlength="40" autocomplete="off" spellcheck="false"></label><span id="self-mark" class="mark" hidden></span></div>
   </section>
   <section id="tray" aria-label="What you send">
     <p id="chosen"></p>
@@ -25,6 +25,7 @@
       <label class="wide"><span class="unseen">Message</span><input id="note" maxlength="500" autocomplete="off" placeholder="Write a message"></label>
       <button id="clear" hidden>Clear</button>
     </div>
+    <label id="place" class="check" hidden><input id="leave-place" type="checkbox" checked><span id="place-words"></span></label>
     <input id="files" type="file" multiple hidden>
   </section>
   <section id="arrived" aria-label="What came in" hidden><h2>Received</h2><ul id="arrivals"></ul></section>

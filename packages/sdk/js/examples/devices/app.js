@@ -37,10 +37,17 @@ const sky = new Sky((device, dropped) => {
   else void send(device);
 });
 
+function wordsAbout({ state, devices, unreachable }) {
+  if (state !== 'here') return 'Looking for your devices. The one that began this has to be open.';
+  if (unreachable === 0) return 'Nobody else is here yet. Add a device and it appears, wherever it is.';
+  const one = unreachable === 1;
+  return `${unreachable} ${devices.length > 0 ? 'more ' : ''}${one ? 'device is' : 'devices are'} here, but this one cannot send to ${one ? 'it' : 'them'}. They have to use the same relay.`;
+}
+
 function draw() {
-  sky.show(circle.devices, circle.state === 'here'
-    ? 'Nobody else is here yet. Add a device and it appears, wherever it is.'
-    : 'Looking for your devices. The one that began this has to be open.');
+  sky.show(circle.devices, wordsAbout(circle), circle.unreachable > 0);
+  element('self-mark').textContent = circle.mark;
+  element('self-mark').hidden = !circle.mark;
 }
 
 function showInvite() {
