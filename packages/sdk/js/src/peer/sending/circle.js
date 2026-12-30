@@ -8,7 +8,7 @@ import { PudnError } from '../../content/problem.js';
 import { createCode, readCode, showCode } from '../../format/invite/code.js';
 import { formatInvite, parseInvite } from '../../format/invite/link.js';
 import { placeOf } from '../../format/invite/root.js';
-import { deviceId, guessKind, kindOf, MAX_DEVICES, readDevice, tellDevice } from './device.js';
+import { deviceId, guessKind, kindOf, markOf, MAX_DEVICES, readDevice, tellDevice } from './device.js';
 import { greetCaller, greetHost } from './greeting.js';
 import { openPlace, visitPlace } from './meeting.js';
 import { Place } from './place.js';
@@ -16,6 +16,7 @@ import { Place } from './place.js';
 const WAY = 'meet';
 const PULSE_MS = 5000;
 const ROSTER_MS = 200;
+const ELSEWHERE = { id: null }; /* A member that shares no relay with this device */
 const MISPLACED = 'This is a circle of devices. Join it to send.';
 
 /**
@@ -40,6 +41,7 @@ export class Circle extends Emitter {
     this.#terms = { name, device: kindOf(device), relays: [...relays], takeUpTo };
     this.state = 'calling';
     this.devices = [];
+    this.unreachable = 0;
   }
 
   /** What came in, newest first. */
@@ -48,14 +50,23 @@ export class Circle extends Emitter {
   /** The id under which the others see this device. */
   get id() { return this.#self?.id ?? ''; }
 
+  /** What to show beside the name of this device when another one has the same. */
+  get mark() { return this.#self ? markOf(this.#self, this.devices) : ''; }
+
   /** What the others take this device for. */
   get device() { return this.#terms.device; }
 
   #set(state) {
     if (this.state === 'closed' || this.state === state) return;
     this.state = state;
-    if (state !== 'here') this.devices = [];
+    if (state !== 'here') this.#show([]);
     this.emit('change', this);
+  }
+
+  #show(devices, unreachable = 0) {
+    const all = [this.#self, ...devices].filter(Boolean);
+    this.devices = devices.map((device) => ({ ...device, mark: markOf(device, all) }));
+    this.unreachable = unreachable;
   }
 
   /** Every visit has an address of its own, which ends with the visit. */
@@ -103,6 +114,11 @@ export class Circle extends Emitter {
   async #admit(line, told) {
     const device = await readDevice(told, this.#terms.relays);
     const before = this.#members.get(line);
+    if (!before && !device) {
+      this.#members.set(line, ELSEWHERE);
+      return this.#changed();
+    }
+    if (before === ELSEWHERE && !device) return;
     if (!device || (before && before.id !== device.id)) throw new PudnError('the other end broke the rules');
     /* Members know the addresses of each other, so one that is here belongs to the line that told it first */
     if (!before && (device.id === this.#self.id || [...this.#members.values()].some((one) => one?.id === device.id))) throw new PudnError('this device is here already');
@@ -115,14 +131,15 @@ export class Circle extends Emitter {
   #changed() {
     this.#telling ??= setTimeout(() => {
       this.#telling = null;
-      const present = new Map([...this.#members.values()].filter(Boolean).map((device) => [device.id, device]));
+      const members = [...this.#members.values()].filter(Boolean);
+      const present = new Map(members.filter(({ id }) => id).map((device) => [device.id, device]));
       for (const [line, member] of this.#members) {
         if (!member) continue;
         const others = [this.#self, ...present.values()].filter(({ id }) => id !== member.id);
         void line.say('circle', { devices: others.map(tellDevice) }).catch(() => {});
       }
       if (this.#over.signal.aborted) return;
-      this.devices = [...present.values()];
+      this.#show([...present.values()], members.filter((member) => member === ELSEWHERE).length);
       this.emit('change', this);
     }, ROSTER_MS);
     this.#telling.unref?.();
@@ -166,7 +183,7 @@ export class Circle extends Emitter {
     if (!Array.isArray(told) || told.length > MAX_DEVICES) throw new PudnError('the other end broke the rules');
     const devices = await Promise.all(told.map((one) => readDevice(one, this.#terms.relays)));
     if (this.#over.signal.aborted) return;
-    this.devices = devices.filter((device) => device && device.id !== this.#self.id);
+    this.#show(devices.filter((device) => device && device.id !== this.#self.id), devices.filter((device) => !device).length);
     this.state = 'here';
     this.emit('change', this);
   }
@@ -197,7 +214,7 @@ export class Circle extends Emitter {
     this.#over.abort();
     this.#inbox?.close();
     this.state = 'closed';
-    this.devices = [];
+    this.#show([]);
     this.emit('end', this.state);
   }
 

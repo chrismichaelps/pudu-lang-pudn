@@ -132,8 +132,11 @@ export function visitPlace(invitation: string, options?: MeetingOptions): Promis
 
 export type DeviceKind = 'phone' | 'tablet' | 'laptop' | 'computer' | 'server' | 'device';
 
-/** Another device in a circle. The id is a new one for each visit. */
-export interface Device { id: string; name: string; device: DeviceKind; address: string }
+/**
+ * Another device in a circle. The id is a new one for each visit. `mark` is empty unless several have
+ * the same name; show it beside the name then, as every screen shows the same.
+ */
+export interface Device { id: string; name: string; mark: string; device: DeviceKind; address: string }
 
 export type CircleState = 'calling' | 'here' | 'closed';
 
@@ -144,8 +147,12 @@ export class Circle extends Emitter<{ change: [Circle]; guest: [Guest]; end: ['c
   readonly devices: Device[];
   /** Whoever sent something here, newest first. */
   readonly guests: Guest[];
+  /** Others that are here and share no relay with this device, so that nothing can be sent to them. */
+  readonly unreachable: number;
   /** What the others know this device by. */
   readonly id: string;
+  /** What the others see beside its name when another one has the same. */
+  readonly mark: string;
   readonly device: DeviceKind;
   readonly code: string;
   /** For adding another device. */

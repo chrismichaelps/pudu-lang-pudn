@@ -35,16 +35,22 @@ export type Guest = {
   items: Array[Item]
 } derives Show, Ord, Encode, Decode
 
-/** @PudnSdk.Sending.Device — another device in a circle; its id is a new one for each visit */
+/**
+ * @PudnSdk.Sending.Device — another device in a circle; its id is a new one for each visit
+ *
+ * `mark` is there when several devices have the same name. Show it beside the name; every screen shows the same.
+ */
+
 @since("0.2.0")
-export type Device = { id: Str, name: Str, device: Str } derives Show, Ord, Encode, Decode
+export type Device = { id: Str, name: Str, device: Str, mark: Option[Str] } derives Show, Ord, Encode, Decode
 
 /**
  * @PudnSdk.Sending.Drop — a place to meet at, a call to one, or a circle of devices
  *
  * `code` and `link` are secrets to hand to the other person. Only a circle has `devices`; `self` is what
  * they know this one by, and `here` tells whether the line to the circle stands. `circle` is the one whose
- * devices send to this drop, and `device` the one it goes to.
+ * devices send to this drop, and `device` the one it goes to. `unreachable` counts the devices of a circle
+ * that share no relay with this one.
  */
 
 @since("0.2.0")
@@ -64,6 +70,8 @@ export type Drop = {
   guests: Array[Guest],
   devices: Option[Array[Device]],
   self: Option[Str],
+  selfMark: Option[Str],
+  unreachable: Option[Int],
   here: Option[Bool],
   circle: Option[Str],
   device: Option[Str]

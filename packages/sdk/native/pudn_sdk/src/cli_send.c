@@ -14,6 +14,8 @@
 
 #define LOOK_US 250000
 
+#define SHOWN_NAME_BYTES (DROP_NAME_BYTES + CIRCLE_MARK_BYTES + 1u)
+
 static const char SAME_NAME[] = "Several have this name. Use the id that pudn contacts or pudn drops --json shows.";
 
 /* The one drop this command is about, looked up again and again */
@@ -224,10 +226,17 @@ static int accompany(const cli_args *a, const char *id, int gives) {
   return 130;
 }
 
+/* A name as it is shown: with the mark when several have it */
+static const char *shown_name(const drops_view *v, const pudn_json_node *device, char out[SHOWN_NAME_BYTES]) {
+  const char *mark = text_of(v->doc, device, "mark");
+  snprintf(out, SHOWN_NAME_BYTES, mark[0] != '\0' ? "%s %s" : "%s", or_somebody(text_of(v->doc, device, "name")), mark);
+  return out;
+}
+
 /* One who came, and what was told about them already */
 typedef struct {
   char id[PUDN_SDK_ID_BYTES];
-  char name[DROP_NAME_BYTES];
+  char name[SHOWN_NAME_BYTES];
   int checked;
   int ended;
   int seen;
@@ -312,8 +321,16 @@ static void forget_unseen(known_one *known, uint32_t most) {
   }
 }
 
+/* Devices that are there and cannot be sent to look like nobody, unless it is said */
+static void tell_unreachable(uint64_t count) {
+  if (count > 0u) {
+    fprintf(stderr, "%llu more %s here, but cannot be reached from this one: they use other relays. Start all of them with the same --relay.\n",
+            (unsigned long long)count, count == 1u ? "device is" : "devices are");
+  }
+}
+
 static void tell_device(const char *name, const char *kind, const char *what) {
-  print_clean(stderr, name[0] != '\0' ? name : "Somebody");
+  print_clean(stderr, name);
   fprintf(stderr, kind[0] != '\0' ? " (%s) %s.\n" : "%s %s.\n", kind, what);
 }
 
@@ -321,13 +338,12 @@ static void tell_device(const char *name, const char *kind, const char *what) {
 static void watch_devices(const drops_view *v, const pudn_json_node *circle, known_one known[CIRCLE_MOST_DEVICES]) {
   for (const pudn_json_node *n = first_of(v, circle, "devices"); n != NULL; n = pudn_json_next(v->doc, n)) {
     known_one *one = know(known, CIRCLE_MOST_DEVICES, text_of(v->doc, n, "id"));
-    if (one != NULL && !one->checked) {
-      one->checked = 1;
-      snprintf(one->name, sizeof(one->name), "%s", text_of(v->doc, n, "name"));
-      tell_device(one->name, text_of(v->doc, n, "device"), "is here");
-    }
     if (one != NULL) {
-      one->seen = 1;
+      (void)shown_name(v, n, one->name);
+      if (!one->checked) {
+        tell_device(one->name, text_of(v->doc, n, "device"), "is here");
+      }
+      one->checked = one->seen = 1;
     }
   }
   for (uint32_t i = 0u; i < CIRCLE_MOST_DEVICES; ++i) {
@@ -355,6 +371,7 @@ static int close_drop(const char *id) {
 static int keep_open(const cli_args *a, const char *id) {
   known_one guests[DROP_MOST_GUESTS];
   known_one devices[CIRCLE_MOST_DEVICES];
+  uint64_t unreachable = 0u;
   memset(guests, 0, sizeof(guests));
   memset(devices, 0, sizeof(devices));
   while (!g_stop) {
@@ -370,6 +387,10 @@ static int keep_open(const cli_args *a, const char *id) {
     int open = strcmp(state, "waiting") == 0 || strcmp(state, "calling") == 0;
     if (open && pudn_json_get(v.doc, d, "devices") != NULL) {
       watch_devices(&v, d, devices);
+      if (number(v.doc, d, "unreachable") != unreachable) {
+        unreachable = number(v.doc, d, "unreachable");
+        tell_unreachable(unreachable);
+      }
       d = with_text(&v, "drops", "circle", id);
     }
     if (open) {
@@ -460,7 +481,10 @@ typedef struct {
 static void match_receivers(const drops_view *v, const pudn_json_node *parent, const char *list, const char *key, const char *who, receiver *out) {
   for (const pudn_json_node *n = first_of(v, parent, list); n != NULL; n = pudn_json_next(v->doc, n)) {
     const char *id = text_of(v->doc, n, "id");
-    if (strcmp(text_of(v->doc, n, key), who) != 0 || (out->id != NULL && strcmp(out->id, id) == 0)) {
+    char shown[SHOWN_NAME_BYTES];
+    int fits = strcmp(text_of(v->doc, n, key), who) == 0 ||
+               (strcmp(key, "name") == 0 && text_of(v->doc, n, "mark")[0] != '\0' && strcmp(shown_name(v, n, shown), who) == 0);
+    if (!fits || (out->id != NULL && strcmp(out->id, id) == 0)) {
       continue; /* A device may be in two circles with us */
     }
     free(out->id);
@@ -473,7 +497,8 @@ static void match_receivers(const drops_view *v, const pudn_json_node *parent, c
 /*
  * Whom the words after --to mean. A code is a code and an id is an id, whatever
  * others call themselves; a name counts only when nobody else has it, because
- * a device of a circle could take the name of a contact.
+ * a device of a circle could take the name of a contact. A name with its mark
+ * is only a name too, as anybody could choose to be called that.
  */
 static receiver find_receiver(const char *who) {
   static const char *const KEYS[] = { "id", "name" };
@@ -491,6 +516,24 @@ static receiver find_receiver(const char *who) {
   }
   close_view(&v);
   return found;
+}
+
+static int refuse_same(const char *who) {
+  drops_view v;
+  if (open_view(&v)) {
+    for (const pudn_json_node *d = first_of(&v, v.root, "drops"); d != NULL; d = pudn_json_next(v.doc, d)) {
+      for (const pudn_json_node *n = first_of(&v, d, "devices"); n != NULL; n = pudn_json_next(v.doc, n)) {
+        char shown[SHOWN_NAME_BYTES];
+        if (strcmp(text_of(v.doc, n, "name"), who) == 0) {
+          fprintf(stderr, "%s  ", text_of(v.doc, n, "id"));
+          print_clean(stderr, shown_name(&v, n, shown));
+          fprintf(stderr, " (%s)\n", text_of(v.doc, n, "device"));
+        }
+      }
+    }
+    close_view(&v);
+  }
+  return fail(SAME_NAME);
 }
 
 static char *first_drop(const char *text) {
@@ -521,7 +564,7 @@ int cmd_send(const cli_args *a) {
   }
   if (to.same > 1u) {
     free(to.id);
-    return fail(SAME_NAME);
+    return refuse_same(a->to);
   }
   const char *device = to.is_device ? to.id : NULL;
   const char *contact = to.is_device ? NULL : to.id;
@@ -625,10 +668,16 @@ int cmd_circle(const cli_args *a) {
   return rc;
 }
 
-/* A drop by its id, or by its code as it was shown */
+/* A drop by its id, or by its code however it is written */
 static const pudn_json_node *find_drop(const drops_view *v, const char *who) {
   const pudn_json_node *d = with_text(v, "drops", "id", who);
-  return d != NULL ? d : with_text(v, "drops", "code", who);
+  sdk_invite invite;
+  char shown[SDK_CODE_BYTES + 8u];
+  if (d != NULL || sdk_invite_read(who, &invite) != PUDN_SDK_OK) {
+    return d;
+  }
+  sdk_invite_show(invite.code, shown);
+  return with_text(v, "drops", "code", shown);
 }
 
 int cmd_drops(const cli_args *a) {

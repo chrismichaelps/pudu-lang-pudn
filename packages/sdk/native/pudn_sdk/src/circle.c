@@ -73,9 +73,10 @@ void circle_remove(sdk_circle *c, const char *id) {
   }
 }
 
-void circle_replace(sdk_circle *c, const sdk_device *devices, uint32_t count) {
+void circle_replace(sdk_circle *c, const sdk_device *devices, uint32_t count, uint32_t unreachable) {
   c->count = count < CIRCLE_MOST_DEVICES ? count : CIRCLE_MOST_DEVICES;
   memcpy(c->devices, devices, c->count * sizeof(c->devices[0]));
+  c->unreachable = unreachable;
   c->version++;
 }
 
@@ -84,10 +85,44 @@ const sdk_device *circle_find(const sdk_circle *c, const char *id) {
   return i < c->count ? &c->devices[i] : NULL;
 }
 
-void circle_put(pudn_buf *b, const sdk_device *device, int for_devices) {
+static int same_name(const sdk_device *a, const sdk_device *b) {
+  return strcmp(a->id, b->id) != 0 && strcmp(a->name, b->name) == 0;
+}
+
+void circle_mark(const sdk_circle *c, const sdk_device *self, const sdk_device *of, char mark[CIRCLE_MARK_BYTES]) {
+  int shared = same_name(self, of);
+  for (uint32_t i = 0u; i < c->count && !shared; ++i) {
+    shared = same_name(&c->devices[i], of);
+  }
+  memset(mark, 0, CIRCLE_MARK_BYTES);
+  for (size_t i = 0u; shared && i < CIRCLE_MARK_BYTES - 1u; ++i) {
+    mark[i] = of->id[i] >= 'a' ? (char)(of->id[i] - 'a' + 'A') : of->id[i];
+  }
+}
+
+static void put_name(pudn_buf *b, const sdk_device *device) {
   pudn_buf_printf(b, "{\"device\":\"%s\",\"name\":", device->kind);
   pudn_buf_json(b, device->name);
-  pudn_buf_text(b, for_devices ? ",\"address\":" : ",\"id\":");
-  pudn_buf_json(b, for_devices ? device->address : device->id);
+}
+
+void circle_put(pudn_buf *b, const sdk_device *device) {
+  put_name(b, device);
+  pudn_buf_text(b, ",\"address\":");
+  pudn_buf_json(b, device->address);
   pudn_buf_text(b, "}");
+}
+
+void circle_show(pudn_buf *b, const sdk_circle *c, const sdk_device *self) {
+  char mark[CIRCLE_MARK_BYTES];
+  pudn_buf_text(b, "[");
+  for (uint32_t i = 0u; i < c->count; ++i) {
+    circle_mark(c, self, &c->devices[i], mark);
+    pudn_buf_text(b, i > 0u ? "," : "");
+    put_name(b, &c->devices[i]);
+    if (mark[0] != '\0') {
+      pudn_buf_printf(b, ",\"mark\":\"%s\"", mark);
+    }
+    pudn_buf_printf(b, ",\"id\":\"%s\"}", c->devices[i].id);
+  }
+  pudn_buf_text(b, "]");
 }

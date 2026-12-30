@@ -42,5 +42,16 @@ export async function readDevice(told, relays) {
   }
 }
 
+const MARK_LETTERS = 4;
+
+/**
+ * What to show beside the name of `device` when one of `others` has the same: the start of its id,
+ * which every screen shows alike. It helps to pick, and proves nothing; only the check digits do.
+ */
+export function markOf(device, others) {
+  const isShared = others.some(({ id, name }) => id !== device.id && name === device.name);
+  return isShared ? device.id.slice(0, MARK_LETTERS).toUpperCase() : '';
+}
+
 /** What other devices are told. */
 export const tellDevice = ({ name, device, address }) => ({ name, device, address });

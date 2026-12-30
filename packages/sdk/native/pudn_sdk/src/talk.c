@@ -614,6 +614,16 @@ static int read_device(const talk *t, const message *m, const pudn_json_node *no
   return circle_make(pudn_json_str(m->doc, node, "name"), pudn_json_str(m->doc, node, "device"), &address, out);
 }
 
+/* Whether anything leads to a device: its own ways, our relays, or the network around us */
+static int can_reach(const talk *t, const sdk_device *device) {
+  const pudn_session *s = t->session;
+  sdk_invite address;
+  if (s->own_relays > 0u || (!s->no_discovery && !s->local_only)) {
+    return 1;
+  }
+  return sdk_invite_read(device->address, &address) == PUDN_SDK_OK && address.hints.peer_count + address.hints.relay_count > 0u;
+}
+
 static int say_self(talk *t) {
   pudn_buf b = { NULL, 0u, 0u, 0 };
   sdk_device self;
@@ -624,7 +634,7 @@ static int say_self(talk *t) {
   int ok = drop_self(t->drop, &self);
   pthread_mutex_unlock(&t->session->drops->lock);
   pudn_buf_text(&b, "{\"say\":\"here\",\"self\":");
-  circle_put(&b, &self, 1);
+  circle_put(&b, &self);
   pudn_buf_text(&b, "}");
   if (!ok) {
     pudn_buf_free(&b);
@@ -642,11 +652,11 @@ static int say_circle(talk *t, const char *to, uint32_t *version) {
   const sdk_circle *c = t->drop->circle;
   int ok = drop_self(t->drop, &self);
   *version = c->version;
-  circle_put(&b, &self, 1);
+  circle_put(&b, &self);
   for (uint32_t i = 0u; i < c->count; ++i) {
     if (strcmp(c->devices[i].id, to) != 0) {
       pudn_buf_text(&b, ",");
-      circle_put(&b, &c->devices[i], 1);
+      circle_put(&b, &c->devices[i]);
     }
   }
   pthread_mutex_unlock(&t->session->drops->lock);
@@ -688,11 +698,11 @@ static int hear_circle(talk *t, const message *m) {
   }
   sdk_device *devices = (sdk_device *)calloc((size_t)list->count + 1u, sizeof(*devices));
   for (const pudn_json_node *n = devices != NULL ? pudn_json_first(m->doc, list) : NULL; n != NULL; n = pudn_json_next(m->doc, n)) {
-    count += read_device(t, m, n, &devices[count]) != 0;
+    count += read_device(t, m, n, &devices[count]) && can_reach(t, &devices[count]);
   }
   if (devices != NULL) {
     pthread_mutex_lock(&t->session->drops->lock);
-    circle_replace(t->drop->circle, devices, count);
+    circle_replace(t->drop->circle, devices, count, list->count - count);
     t->drop->circle->here = 1;
     pthread_mutex_unlock(&t->session->drops->lock);
   }
@@ -748,6 +758,7 @@ static talk_end dwell(talk *t) {
   } else {
     t->drop->circle->here = 0;
     t->drop->circle->count = 0u;
+    t->drop->circle->unreachable = 0u;
   }
   pthread_mutex_unlock(&t->session->drops->lock);
   return TALK_BROKEN;

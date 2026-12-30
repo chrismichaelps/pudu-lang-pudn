@@ -17,6 +17,7 @@ export PUDN_HOME="${WORK}/home" PUDN_DOWNLOADS="${WORK}/downloads" PUDN_LOCAL_ON
 cleanup() {
   "${PUDN}" stop >/dev/null 2>&1 || true
   PUDN_HOME="${WORK}/second" "${PUDN}" stop >/dev/null 2>&1 || true
+  PUDN_HOME="${WORK}/third" "${PUDN}" stop >/dev/null 2>&1 || true
   for pid in "${SEED_PID}" "${RELAY_PID}" "${BOX_PID}"; do
     if [[ -n "${pid}" ]]; then kill "${pid}" 2>/dev/null || true; fi
   done
@@ -95,7 +96,10 @@ echo "  [OK] a box asks about each sender and closes with its command"
 if "${PUDN}" receive --box --detach > "${WORK}/left.log" 2>&1; then exit 1; fi
 CODE="$("${PUDN}" receive --box --detach --yes | head -1)"
 "${PUDN}" drops | grep -q "waiting *${CODE}"
-"${PUDN}" drops "${CODE}" --close
+PLAIN="$(echo "${CODE}" | tr -d - | tr '[:upper:]' '[:lower:]')"
+"${PUDN}" drops "${PLAIN}" | head -1 | grep -qx "${CODE}"
+if "${PUDN}" drops "${PLAIN%??}" > /dev/null 2>&1; then exit 1; fi
+"${PUDN}" drops "${PLAIN}" --close
 if "${PUDN}" drops | grep -q waiting; then exit 1; fi
 echo "  [OK] a box left alone needs --yes, and can be found and closed"
 
@@ -140,3 +144,21 @@ CONTACT="$("${PUDN}" contacts | sed -n 's/^\([0-9a-f]*\) .*Ana.*/\1/p')"
 "${PUDN}" send "${WORK}/picked.txt" --to "${CONTACT}" --detach > "${WORK}/give.log" 2>&1
 grep -q "as soon as they are there" "${WORK}/give.log"
 echo "  [OK] a device cannot take what is meant for a contact of the same name"
+
+# Two devices of one name are told apart by the same marks everywhere
+third() { PUDN_HOME="${WORK}/third" "${PUDN}" "$@"; }
+third name Ana > /dev/null
+third circle "${LINK}" --yes --detach > /dev/null
+marks_of() { "$@" drops --json | grep -o '"mark":"[0-9A-F]*"' | sort | tr -d '\n'; }
+MARKS=""
+for _ in $(seq 100); do
+  MARKS="$(marks_of "${PUDN}" || true)"
+  if [[ "$(grep -o mark <<< "${MARKS}" | wc -l)" -eq 2 ]]; then break; fi
+  sleep 0.1
+done
+OWN="$(third drops --json | sed -n 's/.*"selfMark":"\([0-9A-F]*\)".*/\1/p')"
+grep -q "\"${OWN}\"" <<< "${MARKS}"
+if "${PUDN}" send "${WORK}/picked.txt" --to Ana --detach > "${WORK}/give.log" 2>&1; then exit 1; fi
+grep -q "Ana ${OWN} (" "${WORK}/give.log"
+"${PUDN}" send "${WORK}/picked.txt" --to "Ana ${OWN}" > "${WORK}/give.log" 2>&1
+echo "  [OK] two devices of one name are told apart by their marks"

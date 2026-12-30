@@ -17,7 +17,7 @@ import * as page from '../../src/peer/index.js';
 import { computerRuntime } from '../../src/peer/runtime/computer.js';
 import { greetHost } from '../../src/peer/sending/greeting.js';
 import { Place } from '../../src/peer/sending/place.js';
-import { guessKind, readDevice } from '../../src/peer/sending/device.js';
+import { guessKind, markOf, readDevice } from '../../src/peer/sending/device.js';
 
 const command = join(dirname(fileURLToPath(import.meta.url)), '../../../native/pudn_sdk/pudn');
 const work = mkdtempSync(join(tmpdir(), 'pudn-circle-'));
@@ -178,6 +178,70 @@ test('nobody can lead a device elsewhere', async () => {
     assert.equal(await readDevice({ ...told, address }, [relay]), null);
   }
   assert.equal(await readDevice(null, [relay]), null);
+});
+
+test('two devices of one name have marks that every screen shows alike', async (t) => {
+  const kept = await session.sending.circle();
+  t.after(() => session.sending.close(kept));
+  const one = await page.joinCircle(kept.link, { name: 'iPhone', device: 'phone' });
+  t.after(() => one.close());
+  await sees(one, 'Desk');
+  assert.deepEqual([one.mark, deviceOf(one, 'Desk').mark], ['', '']);
+  const other = await page.joinCircle(kept.link, { name: 'iPhone', device: 'phone' });
+  t.after(() => other.close());
+  await Promise.all([sees(one, 'Desk iPhone'), sees(other, 'Desk iPhone')]);
+  assert.match(one.mark, /^[0-9A-F]{4}$/);
+  assert.notEqual(one.mark, other.mark);
+  assert.deepEqual([deviceOf(one, 'iPhone').mark, deviceOf(other, 'iPhone').mark], [other.mark, one.mark]);
+  assert.equal(deviceOf(one, 'Desk').mark, '');
+  const told = await eventually('both', async () => { const { devices } = await ofSession(kept.id); return devices.length === 2 && devices; });
+  assert.deepEqual(told.map(({ mark }) => mark).sort(), [one.mark, other.mark].sort());
+  other.close();
+  await sees(one, 'Desk');
+  assert.equal(one.mark, '');
+  assert.equal(markOf({ id: 'abcdef', name: 'x' }, [{ id: 'abcdef', name: 'x' }]), '');
+});
+
+test('devices that share no relay are counted on both sides', async (t) => {
+  const home = await page.openCircle({ name: 'Home', relays: [relay] });
+  t.after(() => home.close());
+  const phone = await page.joinCircle(home.link, { name: 'Phone' });
+  t.after(() => phone.close());
+  await Promise.all([sees(home, 'Phone'), sees(phone, 'Home')]);
+  assert.deepEqual([home.unreachable, phone.unreachable], [0, 0]);
+
+  /* The same relay under another name, as when one of two devices knows it as its own computer */
+  const elsewhere = relay.replace('127.0.0.1', 'localhost');
+  const far = await page.openCircle({ name: 'Far', relays: [elsewhere] });
+  t.after(() => far.close());
+  const { code } = parseInvite(far.link);
+  const lost = await page.joinCircle(formatInvite({ code, relays: [relay], circle: true }), { name: 'Lost' });
+  t.after(() => lost.close());
+  await eventually('counted', () => far.unreachable === 1 && lost.unreachable === 1);
+  assert.deepEqual([lost.state, lost.devices.length, far.devices.length], ['here', 0, 0]);
+  lost.close();
+  await eventually('gone', () => far.unreachable === 0);
+});
+
+test('a session counts the devices that nothing leads to', async (t) => {
+  delete process.env.PUDN_RELAY;
+  const alone = await connect({ home: join(work, 'alone'), command }).finally(() => { process.env.PUDN_RELAY = relay; });
+  t.after(async () => {
+    alone.close();
+    await alone.shutdown().catch(() => {});
+  });
+  const nowhere = '127.0.0.2:1';
+  const home = await page.openCircle({ name: 'Home', relays: [relay, nowhere] });
+  t.after(() => home.close());
+  const { code } = parseInvite(home.link);
+  const link = formatInvite({ code, relays: [relay], circle: true });
+  const joined = await alone.sending.circle(link);
+  const look = async () => (await alone.request('GET', '/drops')).drops.find(({ id }) => id === joined.id);
+  await eventually('seen', async () => (await look()).devices.length === 1);
+  assert.equal((await look()).unreachable, 0);
+  void pretend(link, { name: 'Far', device: 'phone', address: formatInvite({ code: createCode({ staysOpen: true }), relays: [nowhere] }) });
+  await eventually('counted', async () => (await look()).unreachable === 1);
+  assert.deepEqual((await look()).devices.map(({ name }) => name), ['Home']);
 });
 
 test('the kind of a device is guessed', () => {

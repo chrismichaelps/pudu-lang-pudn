@@ -346,19 +346,20 @@ int drop_self(const sdk_drop *circle, sdk_device *out) {
 
 static void put_devices(pudn_buf *b, const sdk_drop *d) {
   const sdk_circle *c = d->circle;
-  char self[PUDN_SDK_ID_BYTES];
+  sdk_device self;
+  char mark[CIRCLE_MARK_BYTES];
   if (c == NULL || d->inbox == NULL) {
     return;
   }
-  circle_id(d->inbox->code, self);
-  put_text(b, "self", self);
+  memset(&self, 0, sizeof(self));
+  circle_id(d->inbox->code, self.id);
+  sdk_text_clean(self.name, sizeof(self.name), d->session->drops->name, 0);
+  circle_mark(c, &self, &self, mark);
+  put_text(b, "self", self.id);
+  put_text(b, "selfMark", mark);
   put_flag(b, "here", d->hosts || c->here);
-  pudn_buf_text(b, ",\"devices\":[");
-  for (uint32_t i = 0u; i < c->count; ++i) {
-    pudn_buf_text(b, i > 0u ? "," : "");
-    circle_put(b, &c->devices[i], 0);
-  }
-  pudn_buf_text(b, "]");
+  pudn_buf_printf(b, ",\"unreachable\":%u,\"devices\":", (unsigned)c->unreachable);
+  circle_show(b, c, &self);
 }
 
 static void put_drop(pudn_buf *b, const sdk_drop *d) {

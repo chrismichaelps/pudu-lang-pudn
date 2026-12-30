@@ -130,6 +130,10 @@ export interface Drop {
   /** Of a circle: the others in it, and what they know this session by. */
   devices?: CircleDevice[];
   self?: string;
+  /** What to show beside its name when another one has the same. */
+  selfMark?: string;
+  /** Of a circle: how many share no relay with this session, so that it cannot send to them. */
+  unreachable?: number;
   /** Of a circle: whether the line to it stands. */
   here?: boolean;
   /** The circle whose devices send to this drop. */
@@ -139,7 +143,8 @@ export interface Drop {
 }
 
 export type DeviceKind = 'phone' | 'tablet' | 'laptop' | 'computer' | 'server' | 'device';
-export interface CircleDevice { id: string; name: string; device: DeviceKind }
+/** `mark` is there when several have the same name. */
+export interface CircleDevice { id: string; name: string; device: DeviceKind; mark?: string }
 
 export interface Contact { id: string; name?: string; trusted: boolean }
 export interface Board { name: string; device: DeviceKind; drops: Drop[]; contacts: Contact[] }

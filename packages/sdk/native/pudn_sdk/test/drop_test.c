@@ -823,6 +823,22 @@ static void test_devices(void) {
   CHECK(c->count == CIRCLE_MOST_DEVICES - 2u && circle_find(c, device.id) == NULL && c->version != version);
   circle_remove(c, device.id);
   CHECK(c->count == CIRCLE_MOST_DEVICES - 2u);
+
+  /* A name that several have is shown with a mark of each, and one that nobody shares without */
+  char mark[CIRCLE_MARK_BYTES];
+  char other[CIRCLE_MARK_BYTES];
+  sdk_device self = device;
+  circle_mark(c, &self, &c->devices[0], mark);
+  circle_mark(c, &self, &self, other);
+  CHECK(strlen(mark) == 4u && strncasecmp(mark, c->devices[0].id, 4u) == 0);
+  CHECK(strlen(other) == 4u && strncasecmp(other, self.id, 4u) == 0);
+  c->count = 1u;
+  snprintf(self.name, sizeof(self.name), "B");
+  circle_mark(c, &self, &c->devices[0], mark);
+  circle_mark(c, &self, &self, other);
+  CHECK(mark[0] == '\0' && other[0] == '\0');
+  circle_replace(c, &self, 1u, 2u);
+  CHECK(c->count == 1u && c->unreachable == 2u);
   free(c);
   printf("a list of devices [OK]\n");
 }
