@@ -706,6 +706,25 @@ static void test_walls(void) {
 }
 
 /* A laboratory that was killed leaves a list, and the next one ends what is on it */
+/* Which instruments a computer has is its own matter, but what is said about them has to be right */
+static void test_instruments(void) {
+  instrument found[INSTRUMENTS_MOST];
+  char folder[LAB_PATH_BYTES];
+
+  lab_join(folder, g_folder, "instruments");
+  EXPECT(lab_make_folder(folder) == 0);
+
+  uint32_t count = instruments_look(folder, found, INSTRUMENTS_MOST);
+
+  EXPECT(count > 0u && count < INSTRUMENTS_MOST);
+
+  for (uint32_t i = 0u; i < count; ++i) {
+    EXPECT(found[i].state == WALL_YES ? found[i].how[0] == '/' : found[i].how[0] != '\0');
+  }
+
+  EXPECT(instruments_look(folder, found, 1u) == 1u);
+}
+
 static void test_leftovers(void) {
   char ledger[LAB_PATH_BYTES];
 
@@ -823,7 +842,7 @@ static const struct { const char *name; void (*run)(void); } TESTS[] = {
   { "events come in the order of their time", test_schedule }, { "equal seeds give equal chance", test_random }, { "lines do what arithmetic says", test_lines },
   { "documents are strict", test_documents }, { "documents join", test_joining }, { "a history repeats", test_repeatable }, { "checks notice what is wrong", test_checks_notice },
   { "bytes add up", test_accounting }, { "reports agree", test_reports }, { "digests are the published ones", test_digests }, { "programs keep to their limits", test_programs },
-  { "walls hold", test_walls }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets },
+  { "walls hold", test_walls }, { "instruments are tried", test_instruments }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets },
   { "bundles repeat and cannot be changed", test_bundles }, { "the network asks first", test_permission }
 };
 

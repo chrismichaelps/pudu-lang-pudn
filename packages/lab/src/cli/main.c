@@ -17,7 +17,7 @@ static const struct { const char *name; command run; const char *takes; const ch
   { "scenario", command_scenario, "check|show|new NAME...", "check scenarios, show one with its parts joined, or print one to begin from" },
   { "run", command_run, "[SCENARIO|FOLDER]...", "run experiments; without a name all that the filters let through" },
   { "replay", command_replay, "RUN|BUNDLE", "run it again and compare" },
-  { "list", command_list, "[scenarios|runs|attacks|targets|adapters|kinds]", "what there is" },
+  { "list", command_list, "[scenarios|runs|attacks|targets|adapters|instruments|kinds]", "what there is" },
   { "inspect", command_inspect, "SCENARIO|RUN|BUNDLE", "what it is made of" },
   { "report", command_report, "RUN|FILE", "a report in another format" },
   { "benchmark", command_benchmark, "SCENARIO", "repeat it, and compare implementations with --with" },

@@ -119,6 +119,19 @@ uint32_t isolation_words(const char *folder, char *profile, size_t cap, const ch
 /* Conditions of the system's own network, only after isolation_enter. The text is for the report. */
 int isolation_network(uint64_t latency_us, uint64_t jitter_us, double loss, uint64_t bandwidth, char why[256]);
 
+/* Instruments */
+
+#define INSTRUMENTS_MOST 8u
+
+typedef struct {
+  const char *what;
+  wall_state state;
+  char how[160];
+} instrument;
+
+/* Tries each on a small program with a fault, built in this folder. Returns how many there are. */
+uint32_t instruments_look(const char *folder, instrument *out, uint32_t cap);
+
 /* Name and version of the system, its processor and memory */
 void platform_describe(char system[128], char machine[64], uint32_t *processors, uint64_t *memory);
 /* The folder of this program */

@@ -431,6 +431,24 @@ int command_list(cli *c) {
     return 0;
   }
 
+  if (strcmp(what, "instruments") == 0) {
+    instrument found[INSTRUMENTS_MOST];
+    char folder[LAB_PATH_BYTES];
+    char why[256] = "";
+
+    if (cli_workspace(c) != 0 || workspace_run(&c->place, "instruments", folder, why) != 0) {
+      return result_exit(CHECK_ENVIRONMENT);
+    }
+
+    uint32_t count = instruments_look(folder, found, INSTRUMENTS_MOST);
+
+    for (uint32_t i = 0u; i < count; ++i) {
+      printf("%-4s %-34s %s\n", found[i].state == WALL_YES ? "yes" : "no", found[i].what, found[i].how);
+    }
+
+    return 0;
+  }
+
   if (strcmp(what, "kinds") == 0) {
     list_kinds("modes", MODE_NAMES);
     list_kinds("categories", CATEGORY_NAMES);
@@ -447,7 +465,7 @@ int command_list(cli *c) {
     return 0;
   }
 
-  return cli_usage("list scenarios, runs, attacks, targets, adapters or kinds");
+  return cli_usage("list scenarios, runs, attacks, targets, adapters, instruments or kinds");
 }
 
 static int inspect_scenario(const char *path) {
