@@ -187,12 +187,45 @@ static const change CHANGES[] = { flip_bit, any_byte, add_bytes, drop_bytes, rep
 
 /* Running the target */
 
+/* Asked once, before the first program starts, because some systems allow it only then */
+const char *fuzz_open_to_all(void) {
+  static int asked;
+  static int walled;
+  static char why[256];
+
+  if (!asked) {
+    asked = 1;
+    walled = isolation_strict(why) == 0;
+  }
+
+  return walled ? NULL : why;
+}
+
+/* The time is for one input, and a batch says a character after each */
+static process_state wait_for_inputs(lab_process *p) {
+  size_t before = 0u;
+  size_t len = 0u;
+  process_state state;
+
+  do {
+    before = len;
+    state = process_wait(p, HANG);
+    lab_free(process_output(p, &len));
+  } while (state == PROCESS_RUNNING && len > before && !platform_cancelled());
+
+  return state;
+}
+
 static process_state run_target(const char *program, const char *const args[4], const char *folder, char **said, int *status) {
   const char *argv[] = { program, args[0], args[1], args[2], args[3], NULL };
-  static const char *const ENV[] = { "PATH=/usr/bin:/bin", "ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1", "UBSAN_OPTIONS=print_stacktrace=1", NULL };
-  const process_plan plan = { "fuzz target", argv, ENV, folder, NULL, { .memory = 2048ull << 20, .processor = 120u, .open_files = 256u, .file_bytes = 0u, .output = 256u << 10 }, 0 };
+  char room[LAB_PATH_BYTES + 16u];
+  const char *const env[] = { "PATH=/usr/bin:/bin", "ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1", "UBSAN_OPTIONS=print_stacktrace=1", room, NULL };
+  const process_plan plan = { "fuzz target", argv, env, folder, NULL, { .memory = 2048ull << 20, .processor = 120u, .open_files = 256u, .file_bytes = 0u, .output = 256u << 10 }, fuzz_open_to_all() == NULL };
   char why[256] = "";
   size_t len = 0u;
+
+  (void)lab_format(room, sizeof(room), "FUZZ_FOLDER=%s", folder);
+
   lab_process *p = process_start(&plan, why);
 
   if (p == NULL) {
@@ -202,7 +235,7 @@ static process_state run_target(const char *program, const char *const args[4], 
     return PROCESS_EXITED;
   }
 
-  process_state state = process_wait(p, HANG);
+  process_state state = wait_for_inputs(p);
 
   if (state == PROCESS_RUNNING) {
     process_kill(p);

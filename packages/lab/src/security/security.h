@@ -77,6 +77,8 @@ typedef struct {
   uint32_t repeats;              /* Ways to one already known */
 } fuzz_counts;
 
+/* NULL when walls stand around the fuzz programs, or why there are none */
+const char *fuzz_open_to_all(void);
 /* Names of the targets a program holds, one per line. NULL when it cannot tell. */
 char *fuzz_targets(const char *program, const char *folder);
 int fuzz_run(const fuzz_plan *plan, lab_result *result, fuzz_counts *counts);

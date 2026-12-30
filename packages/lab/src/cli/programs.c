@@ -235,6 +235,11 @@ int command_fuzz(cli *c) {
   }
 
   lab_free(targets);
+
+  if (fuzz_open_to_all() != NULL) {
+    result_note(r, "The fuzz programs ran without walls around them: %s.", fuzz_open_to_all());
+  }
+
   result_note(r, "That nothing broke says so for the inputs that were tried, and for no others.");
   result_set(r, "folder", json_text(folder));
   (void)report_save(result_json(r), folder);
