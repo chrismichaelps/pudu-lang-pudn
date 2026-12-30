@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "churn",
+  "title": "A tenth of the peers crash every two seconds",
+  "category": "stress",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 3600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 3 },
+    { "group": "people", "roles": [ "peer" ], "count": 200 }
+  ],
+  "topology": { "kind": "partial-mesh", "degree": 8 },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "faults": [
+    { "action": "crash", "group": "people", "share": 0.1, "atMs": 1000, "everyMs": 2000, "untilMs": 20000, "forMs": 1000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "honest-restart" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 200 }
+  ]
+}

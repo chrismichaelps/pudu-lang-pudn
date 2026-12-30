@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "real-partition",
+  "title": "A line between real programs is cut and comes back",
+  "category": "network",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 4000000, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "links": [
+    {
+      "with": { "bandwidth": 2000000, "latencyMs": 5 }
+    }
+  ],
+  "faults": [
+    { "action": "partition", "sides": [ [ "producer" ], [ "consumer" ] ], "atMs": 800, "forMs": 1000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

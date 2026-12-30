@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "damaged-disk",
+  "title": "Stored blocks rot, and are noticed",
+  "category": "storage",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    {
+      "group": "producer",
+      "roles": [ "producer" ],
+      "count": 1,
+      "storage": { "damage": 0.02 }
+    },
+    { "group": "second", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 4 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "lan" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 4 }
+  ]
+}

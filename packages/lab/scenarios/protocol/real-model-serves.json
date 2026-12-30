@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "real-model-serves",
+  "title": "The laboratory's own participant serves two implementations",
+  "category": "protocol",
+  "mode": "mixed",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "model", "roles": [ "producer" ] },
+    { "group": "engine", "implementation": "pudn", "roles": [ "consumer" ] },
+    { "group": "node", "implementation": "pudn-node", "roles": [ "consumer" ] }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 2 }
+  ]
+}

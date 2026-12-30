@@ -31,6 +31,8 @@ spec.pdf
 .claude/
 packages/desktop/dist/
 packages/devtools/dist/
+packages/lab/dist/
+pssl-workspace/
 
 # Kept on this computer only; never committed.
 packages/web/

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "distant-transfer",
+  "title": "The model of a transfer over a long line",
+  "category": "performance",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 33554432, "blockSize": 262144 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 1 }
+  ],
+  "links": [
+    { "profile": "intercontinental" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

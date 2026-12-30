@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "corrupt-relay",
+  "title": "One of two relay operators damages what it carries",
+  "category": "security",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1, "hidden": true },
+    { "group": "honest-relay", "roles": [ "relay" ] },
+    { "group": "bad-relay", "roles": [ "relay" ], "behaviour": "corrupt" },
+    { "group": "people", "roles": [ "peer" ], "count": 4, "hidden": true }
+  ],
+  "topology": { "kind": "multi-relay" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ]
+}

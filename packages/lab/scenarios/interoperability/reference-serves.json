@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "reference-serves",
+  "title": "The peer from the specification serves the engine",
+  "category": "interoperability",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "reference", "implementation": "reference-peer", "roles": [ "producer" ] },
+    { "group": "engine", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "loss-order-and-copies",
+  "title": "Messages lost, repeated, late and out of order",
+  "category": "network",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 6 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    {
+      "with": { "bandwidth": 5000000, "latencyMs": 30, "jitterMs": 20, "loss": 0.03, "duplicate": 0.05, "reorder": 0.1, "messageLoss": 0.01, "corrupt": 0.005 }
+    }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 6 }
+  ]
+}

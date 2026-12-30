@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "updates-reach-everybody",
+  "title": "Events told from one to the next reach all",
+  "category": "functional",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 30 }
+  ],
+  "topology": { "kind": "partial-mesh", "degree": 4 },
+  "updates": { "count": 20, "everyMs": 100 },
+  "links": [
+    { "profile": "lan" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "converges", "revocation" ]
+}

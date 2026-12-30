@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "every-role",
+  "title": "Producer, consumer, replica, cache, gateway, directory and relay in one network",
+  "category": "functional",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1, "hidden": true },
+    { "group": "consumers", "roles": [ "peer" ], "count": 3 },
+    { "group": "replica", "roles": [ "replica" ] },
+    {
+      "group": "cache",
+      "roles": [ "cache" ],
+      "storage": { "cacheBlocks": 8 }
+    },
+    { "group": "gateway", "roles": [ "gateway" ] },
+    { "group": "relay", "roles": [ "relay" ] },
+    { "group": "directory", "roles": [ "directory" ] }
+  ],
+  "topology": { "kind": "directory" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ]
+}

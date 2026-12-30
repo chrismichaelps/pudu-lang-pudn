@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "id": "real-damaged-copy",
+  "title": "What a real program stored is damaged while it is down",
+  "category": "storage",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 4000000, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "links": [
+    {
+      "with": { "bandwidth": 2000000 }
+    }
+  ],
+  "faults": [
+    { "action": "crash", "group": "consumer", "count": 1, "atMs": 1200, "forMs": 1200 },
+    { "action": "corrupt-storage", "group": "consumer", "count": 1, "damage": 0.3, "atMs": 1500 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

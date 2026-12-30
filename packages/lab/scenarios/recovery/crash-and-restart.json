@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "crash-and-restart",
+  "title": "A downloader crashes and goes on",
+  "category": "recovery",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 8388608, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 3 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "faults": [
+    { "action": "crash", "group": "people", "count": 2, "atMs": 1500, "forMs": 2000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "honest-restart" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 3 }
+  ]
+}

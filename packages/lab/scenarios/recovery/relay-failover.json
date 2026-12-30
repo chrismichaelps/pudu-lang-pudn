@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "relay-failover",
+  "title": "The relay in use stops and another takes over",
+  "category": "recovery",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 8388608, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1, "hidden": true },
+    { "group": "people", "roles": [ "peer" ], "count": 3, "hidden": true },
+    { "group": "relays", "roles": [ "relay" ], "count": 3 }
+  ],
+  "topology": { "kind": "multi-relay" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "faults": [
+    { "action": "stop", "group": "relays", "count": 1, "atMs": 2000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 3 }
+  ]
+}

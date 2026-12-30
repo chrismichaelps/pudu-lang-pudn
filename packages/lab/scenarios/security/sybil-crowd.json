@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "sybil-crowd",
+  "title": "A hundred identities of one attacker among ten honest peers",
+  "category": "security",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "crowd", "roles": [ "peer" ], "behaviour": "sybil", "count": 100 },
+    { "group": "people", "roles": [ "peer" ], "count": 10 }
+  ],
+  "topology": { "kind": "partial-mesh", "degree": 12 },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "within-limits" ]
+}

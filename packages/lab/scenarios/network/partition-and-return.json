@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "partition-and-return",
+  "title": "Half of the network is alone for ten seconds",
+  "category": "network",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 16777216, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "left", "roles": [ "peer" ], "count": 5 },
+    { "group": "right", "roles": [ "peer" ], "count": 5 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "faults": [
+    { "action": "partition", "sides": [ [ "producer", "left" ], [ "right" ] ], "atMs": 1500, "forMs": 10000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 10 }
+  ]
+}

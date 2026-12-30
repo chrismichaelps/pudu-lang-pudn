@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "many-small-blocks",
+  "title": "Eight thousand blocks",
+  "category": "protocol",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 8388608, "blockSize": 1024 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 3 }
+  ],
+  "topology": { "kind": "mesh" },
+  "invariants": [ "verified-only", "identity", "authorized", "valid-transitions" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 3 }
+  ]
+}

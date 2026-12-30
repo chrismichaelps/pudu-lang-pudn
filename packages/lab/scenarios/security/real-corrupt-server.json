@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "real-corrupt-server",
+  "title": "Real downloaders between an honest and a damaging server",
+  "category": "security",
+  "mode": "mixed",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "hostile", "implementation": "model", "roles": [ "producer" ], "behaviour": "corrupt" },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "stays-alive", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

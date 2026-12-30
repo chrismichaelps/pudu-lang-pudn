@@ -1,0 +1,13 @@
+{
+  "name": "reference-peer",
+  "about": "The peer written from the specification",
+  "program": "python3",
+  "env": {},
+  "beyond": { "poisoned-addresses": "it calls the peer of its link and never asks for others" },
+  "share": {
+    "args": ["-B", "{adapters}/../../conformance/peer.py", "serve", "{descriptor}", "{input}", "{port}"],
+    "ready": "serving",
+    "stays": true
+  },
+  "fetch": { "args": ["-B", "{adapters}/../../conformance/peer.py", "get", "{link}", "{output}"] }
+}

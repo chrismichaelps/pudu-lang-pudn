@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "one-to-many",
+  "title": "One producer, twenty peers that pass blocks on",
+  "category": "functional",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 20 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "lan" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 20 }
+  ]
+}

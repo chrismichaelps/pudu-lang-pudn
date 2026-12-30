@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "transfer-speed",
+  "title": "A transfer between two real programs without a line in between",
+  "category": "performance",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 67108864, "blockSize": 262144 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "real-residential",
+  "title": "Real programs over a slow line",
+  "category": "network",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

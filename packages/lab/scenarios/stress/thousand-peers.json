@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "thousand-peers",
+  "title": "A thousand peers",
+  "category": "stress",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 3600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 5 },
+    { "group": "people", "roles": [ "peer" ], "count": 1000 }
+  ],
+  "topology": { "kind": "partial-mesh", "degree": 8 },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "within-limits" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1000 }
+  ]
+}

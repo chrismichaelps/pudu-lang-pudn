@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "one-byte-object",
+  "title": "The smallest object",
+  "category": "protocol",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 1, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "people", "roles": [ "peer" ], "count": 2 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 2 }
+  ]
+}

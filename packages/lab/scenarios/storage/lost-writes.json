@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "lost-writes",
+  "title": "A crash loses what was not on the disk yet",
+  "category": "storage",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 8388608, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    {
+      "group": "people",
+      "roles": [ "peer" ],
+      "count": 2,
+      "storage": { "persistMs": 500, "partialWrite": 0.01 }
+    }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "faults": [
+    { "action": "crash", "group": "people", "share": 1, "atMs": 2500, "forMs": 500 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "honest-restart" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 2 }
+  ]
+}

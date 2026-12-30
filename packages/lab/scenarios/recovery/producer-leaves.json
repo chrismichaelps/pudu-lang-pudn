@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "producer-leaves",
+  "title": "The only producer leaves when others have enough",
+  "category": "recovery",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 4194304, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1, "upload": 20000000 },
+    { "group": "people", "roles": [ "peer" ], "count": 6 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "lan" }
+  ],
+  "faults": [
+    { "action": "remove", "group": "producer", "count": 1, "atMs": 4000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ]
+}

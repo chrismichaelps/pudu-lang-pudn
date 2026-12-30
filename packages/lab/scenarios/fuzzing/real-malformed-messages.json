@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "real-malformed-messages",
+  "title": "Random messages inside real sessions",
+  "category": "fuzzing",
+  "mode": "mixed",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "hostile", "implementation": "model", "roles": [ "consumer" ], "behaviour": "malformed", "count": 3 },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "stays-alive", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "relay-limits",
+  "title": "Many who hide meet a relay with little room",
+  "category": "stress",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 3600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1, "hidden": true },
+    { "group": "people", "roles": [ "peer" ], "count": 40, "hidden": true },
+    {
+      "group": "relay",
+      "roles": [ "relay" ],
+      "relay": { "connections": 30, "sessions": 10, "bandwidth": 4000000, "queueBytes": 262144, "pending": 8 }
+    }
+  ],
+  "topology": { "kind": "relay" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "within-limits" ]
+}

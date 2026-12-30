@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "fifty-thousand-peers",
+  "title": "Fifty thousand peers and a small object",
+  "category": "stress",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 3600000,
+  "object": { "size": 65536, "blockSize": 16384 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 20 },
+    { "group": "people", "roles": [ "peer" ], "count": 50000, "spreadMs": 60000 }
+  ],
+  "topology": { "kind": "partial-mesh", "degree": 6 },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 50000 }
+  ]
+}

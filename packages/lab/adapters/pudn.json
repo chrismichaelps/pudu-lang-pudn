@@ -1,0 +1,25 @@
+{
+  "name": "pudn",
+  "about": "The session engine through its command line",
+  "program": "../../sdk/native/pudn_sdk/pudn",
+  "env": { "PUDN_HOME": "{folder}/home", "PUDN_DOWNLOADS": "{output}" },
+  "localEnv": { "PUDN_LOCAL_ONLY": "1" },
+  "daemon": {
+    "args": ["daemon", "--port", "{port}", "--gateway-port", "0"],
+    "ready": "peers on port",
+    "gateway": "http://127.0.0.1:",
+    "options": {
+      "alone": ["--no-discovery"], "relay": ["--relay", "{relay}"], "directory": ["--directory", "{directory}"],
+      "upload": ["--up", "{upload}"], "download": ["--down", "{download}"]
+    }
+  },
+  "share": { "args": ["share", "{input}", "--block-size", "{block}"], "ready": "pudn://" },
+  "fetch": { "args": ["get", "{link}", "--to", "{output}"] },
+  "relay": {
+    "args": ["relay", "--port", "{port}", "--no-discovery"],
+    "ready": "PUDN relay on port",
+    "options": { "upload": ["--rate", "{upload}"] }
+  },
+  "directory": { "args": ["relay", "--port", "{port}", "--local-only"], "ready": "PUDN relay on port" },
+  "stop": { "args": ["stop"] }
+}

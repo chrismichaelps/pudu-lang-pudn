@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "hostile-substitute",
+  "title": "A third of the sources sends blocks of another object",
+  "category": "security",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 2 },
+    { "group": "hostile", "roles": [ "producer" ], "behaviour": "substitute" },
+    { "group": "people", "roles": [ "peer" ], "count": 6 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 6 }
+  ]
+}

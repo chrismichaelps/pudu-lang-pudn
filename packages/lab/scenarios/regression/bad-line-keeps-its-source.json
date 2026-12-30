@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "bad-line-keeps-its-source",
+  "title": "A source that delivers over a bad line is not given up",
+  "category": "regression",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2000000, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "links": [
+    {
+      "with": { "bandwidth": 4000000, "latencyMs": 5, "corrupt": 0.005 }
+    }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

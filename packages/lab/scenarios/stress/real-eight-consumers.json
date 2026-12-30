@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "real-eight-consumers",
+  "title": "Eight real downloaders at once",
+  "category": "stress",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 8000000, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumers", "implementation": "pudn", "roles": [ "consumer" ], "count": 8 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 8 }
+  ]
+}

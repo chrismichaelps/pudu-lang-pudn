@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "id": "without-the-link",
+  "title": "Strangers who never got the link ask for the object",
+  "category": "security",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1 },
+    { "group": "strangers", "roles": [ "consumer" ], "behaviour": "intruder", "withoutLink": true, "count": 5 },
+    { "group": "people", "roles": [ "peer" ], "count": 2 }
+  ],
+  "topology": { "kind": "mesh" },
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_unauthorized_operations_total", "max": 0 }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "real-one-to-two",
+  "title": "The engine shares, two engines download",
+  "category": "functional",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumers", "implementation": "pudn", "roles": [ "consumer" ], "count": 2 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 2 }
+  ]
+}

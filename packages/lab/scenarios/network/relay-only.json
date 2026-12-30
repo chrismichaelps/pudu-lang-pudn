@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "relay-only",
+  "title": "Everybody is behind an address translation",
+  "category": "network",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 300000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 1, "hidden": true },
+    { "group": "people", "roles": [ "peer" ], "count": 4, "hidden": true },
+    { "group": "relay", "roles": [ "relay" ], "count": 2 }
+  ],
+  "topology": { "kind": "multi-relay" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 4 }
+  ]
+}

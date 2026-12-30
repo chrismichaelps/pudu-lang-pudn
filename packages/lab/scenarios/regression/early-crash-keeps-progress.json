@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "early-crash-keeps-progress",
+  "title": "Progress made in the first second survives a crash",
+  "category": "regression",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 4000000, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "links": [
+    {
+      "with": { "bandwidth": 2000000 }
+    }
+  ],
+  "faults": [
+    { "action": "crash", "group": "consumer", "count": 1, "atMs": 900, "forMs": 300 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

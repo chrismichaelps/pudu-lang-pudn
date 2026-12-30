@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "an-hour-of-peers",
+  "title": "People come and go for an hour",
+  "category": "long-running",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 7200000,
+  "object": { "size": 4194304, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 2 },
+    { "group": "people", "roles": [ "peer" ], "count": 500, "spreadMs": 3600000 }
+  ],
+  "topology": { "kind": "dynamic", "degree": 8, "rewireMs": 60000 },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "faults": [
+    { "action": "crash", "group": "people", "share": 0.05, "atMs": 60000, "everyMs": 60000, "untilMs": 3600000, "forMs": 30000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "honest-restart" ],
+  "expect": [
+    { "metric": "sim_transfer_completed_share", "min": 0.99 }
+  ]
+}

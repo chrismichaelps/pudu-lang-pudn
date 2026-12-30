@@ -1,0 +1,13 @@
+{
+  "name": "pudn-node",
+  "about": "The standalone node of the player",
+  "program": "../../player/native/pudn_player/pudn_node",
+  "env": {},
+  "beyond": { "wrong-map": "the node never asks for a block map" },
+  "share": {
+    "args": ["seed", "--data-dir", "{folder}/data", "--peer-port", "{port}", "--input", "{input}", "--out-pudn", "{folder}/shared.pudn", "--block-size", "{block}"],
+    "ready": "SHARE LINK",
+    "stays": true
+  },
+  "fetch": { "args": ["sync", "--data-dir", "{folder}/data", "--peer-port", "{port}", "--uri", "{link}", "--out", "{output}/{name}"] }
+}

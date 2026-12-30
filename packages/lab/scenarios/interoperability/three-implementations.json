@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "three-implementations",
+  "title": "Engine, node and reference peer share one object",
+  "category": "interoperability",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "engine", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "node", "implementation": "pudn-node", "roles": [ "consumer" ] },
+    { "group": "reference", "implementation": "reference-peer", "roles": [ "consumer" ] }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 2 }
+  ]
+}

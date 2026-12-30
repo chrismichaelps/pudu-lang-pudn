@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "hostile-malformed",
+  "title": "A third of the sources breaks the form of messages",
+  "category": "security",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 2 },
+    { "group": "hostile", "roles": [ "producer" ], "behaviour": "malformed" },
+    { "group": "people", "roles": [ "peer" ], "count": 6 }
+  ],
+  "topology": { "kind": "mesh" },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 6 }
+  ]
+}
