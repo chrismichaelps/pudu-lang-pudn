@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "real-latency-150",
+  "title": "A transfer over a line of 150 ms",
+  "category": "network",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "implementation": "pudn" },
+    { "group": "consumer", "roles": [ "consumer" ], "implementation": "pudn" }
+  ],
+  "links": [
+    { "with": { "latencyMs": 150 } }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

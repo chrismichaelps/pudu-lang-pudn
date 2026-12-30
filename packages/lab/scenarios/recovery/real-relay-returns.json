@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "real-relay-returns",
+  "title": "The only relay crashes during a transfer and returns",
+  "category": "recovery",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 8388608, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "implementation": "pudn", "hidden": true },
+    { "group": "relay", "roles": [ "relay" ], "implementation": "pudn" },
+    { "group": "consumer", "roles": [ "consumer" ], "implementation": "pudn" }
+  ],
+  "topology": { "kind": "relay" },
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ],
+  "links": [
+    { "with": { "bandwidth": 2000000, "latencyMs": 5 } }
+  ],
+  "faults": [
+    { "action": "crash", "group": "relay", "count": 1, "atMs": 1500, "forMs": 1500 }
+  ]
+}

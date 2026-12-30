@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "id": "real-slow-peer",
+  "title": "One source answers late and one does not",
+  "category": "recovery",
+  "mode": "mixed",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "implementation": "pudn" },
+    { "group": "slow", "roles": [ "producer" ], "behaviour": "slow" },
+    { "group": "consumer", "roles": [ "consumer" ], "implementation": "pudn" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}
