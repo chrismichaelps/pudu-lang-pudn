@@ -39,6 +39,10 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 
 The engine version is ABI 9. A channel is a link that stays while what it leads to changes. Its name is an Ed25519 public key, peers meet at SHA-256 of `PUDN-CHANNEL-V1|` followed by the key, and the message `NOTE` (kind 10) carries a 16-byte mark and the best notice. Notices are signed over `PUDN-NOTICE-V1|` and come in three kinds (current, withdrawn, ended). The rules are given in the conformance specification, section Channels. The Pudu module `PudnSdk.Channels` and the JavaScript client `client.channels` expose the same actions, which the engine performs through `pudn_session_channel`. The sending of files is described in [[src/PudnSdk/Sending]].
 
+## Relay recovery
+
+When a relay returns after an outage, a transfer resumes quickly. A downloader that also offers the blocks it holds waits at the relay as well, and a session recognises a connection to itself by a digest of the connection, since both ends hold the same session key, and asks the relay again (`src/mirror.c` in the native engine and `src/peer/exchange/mirror.js` in the JavaScript package). A relay that gave a block within the last ten minutes is asked again after at most 2 s. A sharer joins again after 0.5 s, doubling to 5 s, with each wait shortened by chance by up to half. The JavaScript package also leaves a relayed peer that has had nothing new for 10 s. The wire protocol is unchanged. Visits to channels and to people's devices keep their own waits.
+
 ## Referenced by
 
 - [[src/_MOC]]
