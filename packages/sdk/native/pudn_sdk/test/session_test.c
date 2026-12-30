@@ -985,6 +985,37 @@ static void test_edges(void) {
   pudn_session_close(a);
 }
 
+/* Asking again after an error tries again, and a crash leaves a download that goes on */
+static void test_second_try(void) {
+  char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES], again[PUDN_SDK_ID_BYTES];
+  pudn_session *a = start("ta", 300000u, NULL);
+  char *link = share(a, "folder/small.mp4", seed_id);
+  pudn_session *b = start("tb", 0u, NULL);
+  char *folder = at("tb-downloads");
+  CHECK(chmod(folder, 0500) == 0);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  (void)wait_state(b, id, PUDN_STATE_ERROR);
+  CHECK(chmod(folder, 0700) == 0);
+  CHECK(pudn_session_add_link(b, link, NULL, again) == PUDN_SDK_OK && strcmp(id, again) == 0);
+  while (info_of(b, id).done_blocks == 0u) {
+    usleep(5000);
+  }
+  char *state = at("tb-state/session.json");
+  char text[8192];
+  FILE *fp = fopen(state, "rb");
+  CHECK(fp != NULL);
+  text[fread(text, 1u, sizeof(text) - 1u, fp)] = '\0';
+  CHECK(fclose(fp) == 0 && strstr(text, ".pudnpart") != NULL);
+  pudn_session_set_limits(a, 0u, 0u);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "folder/small.mp4", "");
+  free(state);
+  free(folder);
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+}
+
 static pudn_session *start_flat(const char *name) {
   char leaf[64];
   pudn_session *s = NULL;
@@ -1749,6 +1780,7 @@ int main(int argc, char **argv) {
     { "a peer that barely sends", test_dripping_peer },
     { "one link opens one object", test_one_link_one_object },
     { "empty objects, bad input, dead links", test_edges },
+    { "a second try after an error", test_second_try },
     { "flat calls", test_flat_calls }
   };
   for (size_t i = 0u; i < sizeof(TESTS) / sizeof(TESTS[0]); ++i) {

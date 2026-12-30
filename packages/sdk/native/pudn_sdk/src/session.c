@@ -333,12 +333,39 @@ static int same_target(sdk_object *a, const sdk_object *b) {
   return same;
 }
 
+/* Let a paused object, or one that stopped with an error, go on */
+static void wake_object(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  int idle = o->paused || o->state == PUDN_STATE_ERROR;
+  o->paused = 0;
+  if (idle) {
+    o->state = PUDN_STATE_QUEUED;
+    o->error[0] = '\0';
+    for (uint32_t i = 0u; i < o->peer_count; ++i) {
+      o->peers[i].retry_at = 0u;
+    }
+  }
+  pthread_mutex_unlock(&o->lock);
+  if (idle) {
+    sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
+    sdk_transfer_start(o);
+  }
+}
+
+static int has_failed(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  int failed = o->state == PUDN_STATE_ERROR && !o->paused;
+  pthread_mutex_unlock(&o->lock);
+  return failed;
+}
+
 /*
  * Put a new object on the list, or fold it into the one already there. Takes
  * ownership of o.
  */
 static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BYTES]) {
   pudn_parsed_uri link = o->link;
+  int waits = o->paused;
   pthread_mutex_lock(&s->lock);
   sdk_object **tail = &s->objects;
   while (*tail != NULL && !same_target(*tail, o)) {
@@ -375,6 +402,8 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
     /* Before the transfer starts, so a crash cannot lose the request */
     (void)sdk_persist_save(s);
     sdk_transfer_start(kept);
+  } else if (!waits && has_failed(kept)) {
+    wake_object(kept); /* Whoever asks again wants another try, not the old error */
   }
   sdk_object_release(kept);
   return PUDN_SDK_OK;
@@ -496,21 +525,7 @@ int32_t pudn_session_resume(pudn_session *s, const char *id) {
   if (o == NULL) {
     return PUDN_SDK_ERR_NOT_FOUND;
   }
-  pthread_mutex_lock(&o->lock);
-  int idle = o->paused || o->state == PUDN_STATE_ERROR;
-  o->paused = 0;
-  if (idle) {
-    o->state = PUDN_STATE_QUEUED;
-    o->error[0] = '\0';
-    for (uint32_t i = 0u; i < o->peer_count; ++i) {
-      o->peers[i].retry_at = 0u;
-    }
-  }
-  pthread_mutex_unlock(&o->lock);
-  if (idle) {
-    sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
-    sdk_transfer_start(o);
-  }
+  wake_object(o);
   (void)sdk_persist_save(s);
   sdk_object_release(o);
   return PUDN_SDK_OK;

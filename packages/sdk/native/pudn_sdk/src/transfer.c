@@ -275,6 +275,11 @@ static int32_t accept_block(const pull_job *job, uint32_t block, const uint8_t *
   sdk_activity_note(o, ACTIVITY_ANSWER, answer);
   pthread_mutex_lock(&o->lock);
   o->downloaded += len;
+  for (uint32_t i = 0u; i < o->peer_count; ++i) {
+    if (o->peers[i].number == job->peer->number) {
+      o->peers[i].failures = 0u; /* A bad line is no reason to wait longer for a source that delivers */
+    }
+  }
   pthread_mutex_unlock(&o->lock);
   return PUDN_SDK_OK;
 }
@@ -805,7 +810,8 @@ static int32_t open_storage(sdk_object *o) {
     o->path = path;
     o->part = part;
     pthread_mutex_unlock(&o->lock);
-    atomic_store(&o->session->dirty, 1);
+    /* At once, or a crash would leave the files behind and begin again beside them */
+    (void)sdk_persist_save(o->session);
   }
   return rc;
 }

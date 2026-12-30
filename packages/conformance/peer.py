@@ -84,6 +84,7 @@ class Conn:
         if not client:
             second = mine + mac(link, b"server.." + first + mine)
             sock.sendall(second)
+        self.maps = struct.unpack(">I", other[4:8])[0] & CAPS & 32
         shared = x25519(secret, other[8:40])
         assert any(shared)
         prk = mac(mac(link, b"session." + first + second), shared)
@@ -137,7 +138,7 @@ def get(link, folder):
     root, meta = q["root"][0], q["meta"][0]
     host, port = q["peer"][0].rsplit(":", 1)
     conn = Conn(socket.create_connection((host, int(port)), 10), True, root)
-    conn.send(DESC, (root + meta).encode())
+    conn.send(DESC, (root + (meta if conn.maps else "")).encode())
     raw, more = b"", 1
     while more:
         kind, part = conn.recv()
@@ -147,8 +148,9 @@ def get(link, folder):
     d = json.loads(raw)
     digests = [b["digestHex"] for b in d["blocks"]]
     assert merkle(digests) == root, "blocks do not add up to the root"
-    held = conn.ask(MAP, root.encode())
-    assert all(held[i // 8] >> i % 8 & 1 for i in range(len(digests)))
+    if conn.maps:
+        held = conn.ask(MAP, root.encode())
+        assert all(held[i // 8] >> i % 8 & 1 for i in range(len(digests)))
     name = d["name"]
     assert "/" not in name and name not in (".", "..")
     with open(os.path.join(folder, name), "wb") as out:
