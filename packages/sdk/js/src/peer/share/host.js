@@ -5,10 +5,10 @@ import { Emitter } from '../../content/emitter.js';
 import { watched } from '../../content/watch.js';
 import { attend } from '../relay.js';
 import { acceptChannel } from '../wire/channel.js';
+import { JoinPatience } from '../exchange/patience.js';
 import { createAnswer } from './answers.js';
 
 const MAX_CALLERS = 32;
-const RETRY_MS = 5000;
 
 /** Offers one object at relays, and answers everyone who comes with its link. */
 export class Host extends Emitter {
@@ -19,9 +19,11 @@ export class Host extends Emitter {
   #met = 0;
   #report;
   #offerReport;
+  #mirror;
 
-  constructor(holding, runtime, relays, { link, name, report = null } = {}) {
+  constructor(holding, runtime, relays, { link, name, report = null, mirror = null } = {}) {
     super();
+    this.#mirror = mirror;
     this.#holding = holding;
     this.#runtime = runtime;
     /* What was downloaded and is passed on is one piece of work, and its report goes on */
@@ -38,11 +40,14 @@ export class Host extends Emitter {
   async #offer(relay, number, onOffered, onFailed) {
     const { signal } = this.#closing;
     this.#offerReport?.('source', { source: number, kind: 'relay', address: relay });
+    const patience = new JoinPatience();
     while (!signal.aborted) {
+      let joined = Infinity;
       try {
         this.#offerReport?.('dial', { source: number });
         await attend((s) => this.#runtime.dialRelay(relay, s), this.#holding.root, signal, {
           onOffered: () => {
+            joined = performance.now();
             this.#offerReport?.('connect', { source: number });
             onOffered();
           },
@@ -53,7 +58,7 @@ export class Host extends Emitter {
         if (!signal.aborted) this.#offerReport?.('lost', { source: number, reason: String(error.message), last: false });
         if (!signal.aborted) this.emit('disconnect', error);
       }
-      if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+      if (!signal.aborted) await new Promise((resolve) => setTimeout(resolve, patience.next(performance.now() - joined)));
     }
   }
 
@@ -76,6 +81,7 @@ export class Host extends Emitter {
     this.#report?.('caller', { caller });
     try {
       const channel = await acceptChannel(carrier, this.#holding.root, this.#runtime.aead);
+      if (await this.#mirror?.meet(channel, false)) return;
       for (let answer = createAnswer(await channel.receive()); answer; answer = createAnswer(await channel.receive())) {
         await answer(channel, holding);
       }

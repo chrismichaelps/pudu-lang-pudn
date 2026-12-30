@@ -1452,6 +1452,58 @@ static void test_relay_change(void) {
   pudn_relay_close(third);
 }
 
+/* Two ends of one connection find each other, and nobody else */
+static void test_mirror(void) {
+  sdk_mirror m;
+  uint8_t key[32] = { 1u }, other[32] = { 2u };
+  sdk_mirror_open(&m);
+  CHECK(!sdk_mirror_met(&m, key) && !sdk_mirror_meet(&m, key));
+  CHECK(!sdk_mirror_met(&m, key) && !sdk_mirror_meet(&m, other));
+  CHECK(sdk_mirror_meet(&m, key) && sdk_mirror_met(&m, key) && !sdk_mirror_met(&m, other));
+  for (uint32_t i = 0u; i < SDK_MIRROR_SLOTS; ++i) {
+    other[1] = (uint8_t)(i + 1u);
+    CHECK(!sdk_mirror_meet(&m, other));
+  }
+  CHECK(!sdk_mirror_met(&m, key)); /* Forgotten after that many others */
+  sdk_mirror_close(&m);
+}
+
+/*
+ * The only relay goes away in the middle of a download and comes back. A
+ * downloader offers what it has as well, so the relay may lead it to itself.
+ */
+static void test_relay_returns(void) {
+  static const uint32_t AWAY_MS[] = { 300u, 1500u, 6000u };
+  char address[64], seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES];
+  pudn_relay *relay = relay_at(0u, address);
+  uint16_t port = pudn_relay_port(relay);
+  pudn_session *a = start("back-a", 300000u, address);
+  char *link = share_at_relays(a, seed_id);
+  wait_count(relay, "offers", 1u);
+  pudn_session *b = start("back-b", 0u, address);
+  CHECK(pudn_session_add_link(b, link, NULL, id) == PUDN_SDK_OK);
+  wait_blocks(b, id, 2u);
+  for (size_t i = 0u; i < sizeof(AWAY_MS) / sizeof(AWAY_MS[0]); ++i) {
+    pudn_relay_close(relay);
+    usleep(AWAY_MS[i] * 1000u);
+    uint32_t before = info_of(b, id).done_blocks;
+    CHECK(before + 1u < info_of(b, id).block_count);
+    relay = relay_at(port, address);
+    uint64_t back = sdk_now_ms();
+    wait_blocks(b, id, before + 1u);
+    uint64_t took = sdk_now_ms() - back;
+    printf("    away %u ms, going on after %llu ms\n", AWAY_MS[i], (unsigned long long)took);
+    CHECK(took < 9500u);
+  }
+  pudn_session_set_limits(a, 0u, 0u);
+  (void)wait_state(b, id, PUDN_STATE_SEEDING);
+  expect_same(b, id, "folder/deep/big.bin", "deep/big.bin");
+  free(link);
+  pudn_session_close(b);
+  pudn_session_close(a);
+  pudn_relay_close(relay);
+}
+
 /* A list that a link could not hold, or that is not one */
 static void test_relay_list(void) {
   static const char *const BAD[] = { "a.example:1,b.example:1,c.example:1,d.example:1,e.example:1", "a.example:1,nonsense", "a.example:70000" };
@@ -1811,7 +1863,7 @@ int main(int argc, char **argv) {
     { "gateway access and early seek", test_gateway },
     { "relay-only download", test_relay },
     { "what a relay may carry", test_relay_limits },
-    { "one relay after another", test_relay_change },
+    { "one relay after another", test_relay_change }, { "a connection to ourselves", test_mirror }, { "a relay that returns", test_relay_returns },
     { "lists of relays", test_relay_list },
     { "a limit kept by a late machine", test_pace },
     { "web servers, good and bad", test_web_source },

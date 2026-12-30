@@ -33,6 +33,9 @@
 #define STALE_TIMES 4u              /* Or sooner, when it answers this many times as fast */
 #define RETRY_BASE_MS 1000u
 #define RETRY_MAX_SHIFT 6u
+#define RELAY_AGAIN_MS 250u         /* It calls somebody else the next time */
+#define RELAY_LATELY_MS (10u * 60u * 1000u) /* A relay that gave blocks within this time is asked again soon */
+#define RELAY_SOON_MS 2000u
 #define VERIFY_ROUNDS 3
 #define STEP_MS 100
 #define GREETING_BYTES 65536u       /* Answers to a greeting, for how long to wait */
@@ -277,6 +280,7 @@ static int32_t accept_block(const pull_job *job, uint32_t block, const uint8_t *
   o->downloaded += len;
   for (uint32_t i = 0u; i < o->peer_count; ++i) {
     if (o->peers[i].number == job->peer->number) {
+      o->peers[i].gave_at = sdk_now_ms();
       o->peers[i].failures = 0u; /* A bad line is no reason to wait longer for a source that delivers */
     }
   }
@@ -388,13 +392,35 @@ static int take_ready(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *con
   return 1;
 }
 
+typedef struct {
+  peer_kind kind;
+  uint32_t lately_most;             /* The longest wait for a source that gave blocks lately, 0 for no such limit */
+  uint32_t nothing_base;            /* The first wait after somebody had nothing for us */
+} retry_rule;
+
+static const retry_rule RETRY_RULES[] = {
+  { PEER_DIRECT, 0u, RETRY_BASE_MS }, { PEER_RELAY, RELAY_SOON_MS, RELAY_AGAIN_MS }, { PEER_WEB, 0u, RETRY_BASE_MS }
+};
+
+/* How long a source that failed is left alone */
+static uint64_t retry_wait(const sdk_peer *p, int32_t rc, uint64_t now) {
+  const retry_rule *rule = RETRY_RULES;
+  while (rule->kind != p->kind) {
+    ++rule;
+  }
+  uint32_t shift = p->failures < RETRY_MAX_SHIFT ? p->failures : RETRY_MAX_SHIFT;
+  uint64_t wait = (uint64_t)(rc == PUDN_SDK_ERR_NOT_FOUND ? rule->nothing_base : RETRY_BASE_MS) << shift;
+  int lately = rule->lately_most != 0u && p->gave_at != 0u && now - p->gave_at < RELAY_LATELY_MS;
+  return lately && wait > rule->lately_most ? rule->lately_most : wait;
+}
+
 static void finish_peer(sdk_object *o, uint32_t slot, int32_t rc, uint64_t delay) {
   pthread_mutex_lock(&o->lock);
   sdk_peer *p = &o->peers[slot];
   p->banned |= rc == PUDN_SDK_ERR_INTEGRITY;
   p->failures = rc == PUDN_SDK_OK ? 0u : p->failures + 1u;
-  uint32_t shift = p->failures < RETRY_MAX_SHIFT ? p->failures : RETRY_MAX_SHIFT;
-  p->retry_at = sdk_now_ms() + (rc == PUDN_SDK_OK ? delay : (uint64_t)RETRY_BASE_MS << shift);
+  uint64_t now = sdk_now_ms();
+  p->retry_at = now + (rc == PUDN_SDK_OK ? delay : retry_wait(p, rc, now));
   p->active = 0;
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
@@ -423,6 +449,8 @@ static int32_t describe_wire(sdk_object *o, const sdk_peer *peer, char **json, s
 
 static int32_t pull_wire(const pull_job *job) {
   sdk_object *o = job->object;
+  sdk_mirror *mirror = &o->session->mirror;
+  int relayed = job->peer->kind == PEER_RELAY;
   pudn_secure_conn conn;
   int heard = take_ready(o, job->peer, &conn);
   int32_t rc = PUDN_SDK_OK;
@@ -445,13 +473,15 @@ static int32_t pull_wire(const pull_job *job) {
     }
     pudn_net_set_deadline(pudn_net_wait_ms(GREETING_BYTES), is_over, o);
     memset(job->map, 1, o->desc->block_count);
-    rc = sdk_peer_greet(o, &conn, job->peer->kind);
+    rc = relayed && sdk_mirror_meet(mirror, conn.tx_key) ? PUDN_SDK_ERR_NOT_FOUND : sdk_peer_greet(o, &conn, job->peer->kind);
   }
   if (rc == PUDN_SDK_OK) {
     rc = pull_blocks(job, &conn, heard);
   }
   pudn_net_set_deadline(0u, NULL, NULL);
   pudn_net_set_pacer(NULL, NULL);
+  /* The other end may be us, and knew it first */
+  rc = rc == PUDN_SDK_ERR_NET && relayed && sdk_mirror_met(mirror, conn.tx_key) ? PUDN_SDK_ERR_NOT_FOUND : rc;
   (void)pudn_secure_send_frame(&conn, PUDN_WIRE_BYE, NULL, 0u);
   close(conn.fd);
   return rc;

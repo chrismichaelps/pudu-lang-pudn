@@ -155,6 +155,39 @@ test('a download is passed on while it is still arriving', async () => {
   for (const each of [last, host, middle]) each.close();
 });
 
+test('a download that is shared on goes on whenever the only relay returns', async () => {
+  const port = await freePort();
+  const at = `127.0.0.1:${port}`;
+  const open = async () => {
+    const program = spawn(command, ['relay', '--port', String(port), '--no-discovery'], { env: { ...process.env, PUDN_LOCAL_ONLY: '1' } });
+    closing.push(() => program.kill('SIGKILL'));
+    await new Promise((resolve) => program.stdout.once('data', resolve));
+    return program;
+  };
+  let program = await open();
+  const part = 65536;
+  const bytes = randomBytes(8 * part);
+  const first = await shareObject(await createDescriptor([{ path: 'returns.bin', blob: new Blob([bytes]) }], { blockSize: part }), { relays: [at] });
+  const middle = await openLink(first.link);
+  const host = await middle.share([at]);
+  const [file] = middle.files;
+  for (let round = 0; round < 4; round++) {
+    const from = round * part;
+    assert.deepEqual(Buffer.from(await file.arrayBuffer({ start: from, end: from + part - 1 })), bytes.subarray(from, from + part));
+    program.kill('SIGKILL');
+    await new Promise((resolve) => program.once('exit', resolve));
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    program = await open();
+    const began = performance.now();
+    const next = from + 4 * part;
+    const late = new Promise((_, reject) => setTimeout(() => reject(new Error(`round ${round}: nothing came for 10 s`)), 10000).unref());
+    const got = await Promise.race([file.arrayBuffer({ start: next, end: next + part - 1 }), late]);
+    assert.deepEqual(Buffer.from(got), bytes.subarray(next, next + part));
+    assert.ok(performance.now() - began < 9500);
+  }
+  for (const each of [host, middle, first]) each.close();
+});
+
 test('a web server alone is enough, for programs and for sessions', async () => {
   writeFileSync(join(work, 'show.pudn'), await shared.descriptor());
   const web = await serveFolder(work);

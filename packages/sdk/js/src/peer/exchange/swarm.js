@@ -6,13 +6,15 @@ import { PudnError } from '../../content/problem.js';
 import { sha256Hex } from '../../format/encoding/digest.js';
 import { parseDescriptor } from '../../format/descriptor/parse.js';
 import { createSource, sourcesOf } from '../source/index.js';
+import { Mirror } from './mirror.js';
+import { Patience } from './patience.js';
 import { Schedule } from './schedule.js';
 import { Window } from './window.js';
 
 const MAX_SOURCES = 8;
 const MAX_KNOWN = 64;
-const RETRY_MIN_MS = 1000;
-const RETRY_MAX_MS = 60000;
+const FULL_MS = 1000;
+const IDLE_MS = 10000;
 const LOOK_AGAIN_MS = 3000;
 const LOOK_SOON_MS = 100;
 
@@ -41,6 +43,7 @@ export class Swarm extends Emitter {
   #schedule = null;
   #wakers = new Set();
   #report;
+  #mirror = new Mirror();
 
   constructor(link, runtime, store, { nearby = false, report = null } = {}) {
     super();
@@ -55,6 +58,7 @@ export class Swarm extends Emitter {
 
   get runtime() { return this.#runtime; }
   get report() { return this.#report; }
+  get mirror() { return this.#mirror; }
   get sources() { return this.#active.size; }
 
   start() {
@@ -74,13 +78,15 @@ export class Swarm extends Emitter {
   /** Stay connected to one address until it proves false or the swarm closes. */
   async #keep(kind, address, number) {
     const { signal } = this.#closing;
-    let wait = RETRY_MIN_MS;
+    const patience = new Patience(kind);
     while (!signal.aborted) {
+      let wait = FULL_MS;
       if (this.#active.size < MAX_SOURCES) {
+        const visit = { patience, isSelf: false };
         const began = performance.now();
         try {
           this.#report?.('dial', { source: number });
-          await this.#use(kind, address, number);
+          await this.#use(kind, address, number, visit);
         } catch (error) {
           if (signal.aborted) return;
           const last = error instanceof ForgedBlock && kind !== 'relay';
@@ -88,18 +94,18 @@ export class Swarm extends Emitter {
           this.emit('disconnect', error);
           if (last) return; /* A relay brings someone else next time */
         }
-        wait = performance.now() - began > RETRY_MAX_MS ? RETRY_MIN_MS : Math.min(wait * 2, RETRY_MAX_MS);
+        wait = patience.next({ lasted: performance.now() - began, isSelf: visit.isSelf });
       }
       await pause(wait, signal);
     }
   }
 
-  async #use(kind, address, number) {
+  async #use(kind, address, number, visit) {
     const place = {};
     this.#active.add(place);
     let source;
     try {
-      source = await createSource(kind, { address, link: this.#link, runtime: this.#runtime, nearby: this.#nearby, signal: this.#closing.signal });
+      source = await createSource(kind, { address, link: this.#link, runtime: this.#runtime, nearby: this.#nearby, mirror: this.#mirror, signal: this.#closing.signal });
       this.#closing.signal.addEventListener('abort', () => source.close(), { once: true });
       if (this.#closing.signal.aborted) return;
       /* Everything is asked at once, so a distant source costs one round trip and not three */
@@ -111,8 +117,9 @@ export class Swarm extends Emitter {
       for (const other of others) this.#learn('peer', other);
       this.#report?.('connect', { source: number, others: others.length, has: this.#countOf(has) });
       this.emit('connect', { kind, address });
-      await this.#pull(source, has, number);
+      await this.#pull(source, has, number, { patience: visit.patience, mayIdle: kind !== 'relay' });
     } finally {
+      visit.isSelf = await source?.isSelf?.() ?? false;
       this.#active.delete(place);
       source?.close();
       this.#changed();
@@ -138,20 +145,25 @@ export class Swarm extends Emitter {
   }
 
   /** Keep as many questions open as the window allows, until the source fails. */
-  async #pull(source, has, number) {
+  async #pull(source, has, number, { patience, mayIdle }) {
     const { blocks } = this.descriptor;
     const window = new Window(blocks.reduce((most, block) => Math.max(most, block.length), 1));
     const open = new Set();
     let failure = null;
     let wait = LOOK_SOON_MS;
     let looked = performance.now();
+    let usefulAt = looked;
     while (!this.#closing.signal.aborted && !failure) {
       const index = open.size < window.size ? this.#schedule.next(source, has) : -1;
       if (index >= 0) {
         wait = LOOK_SOON_MS;
         const asked = performance.now();
         this.#report?.('ask', { source: number, index, window: window.size });
-        const job = this.#fetch(source, blocks[index], number).then((bytes) => window.answered(bytes, performance.now() - asked), (error) => {
+        const job = this.#fetch(source, blocks[index], number).then((bytes) => {
+          usefulAt = performance.now();
+          patience.gave();
+          window.answered(bytes, usefulAt - asked);
+        }, (error) => {
           failure ??= error;
           if (!(error instanceof ForgedBlock)) this.#report?.('unanswered', { source: number, index });
         }).finally(() => {
@@ -162,6 +174,9 @@ export class Swarm extends Emitter {
         continue;
       }
       const isShort = open.size === 0 && !this.#schedule.isIdle;
+      if (!isShort) usefulAt = performance.now();
+      /* A relay may lead to somebody else who has more */
+      if (!mayIdle && performance.now() - usefulAt > IDLE_MS) failure = new PudnError('the peer has nothing new');
       await Promise.race([...open, this.#change(isShort ? wait : LOOK_AGAIN_MS)]);
       /* A peer that is downloading too has more every moment. One with nothing new is asked less and less often */
       if (isShort && performance.now() - looked >= wait) {

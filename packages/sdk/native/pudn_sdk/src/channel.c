@@ -39,12 +39,6 @@ static uint64_t wall_ms(void) {
 
 static uint64_t wall_s(void) { return wall_ms() / 1000u; }
 
-static uint32_t by_chance(uint32_t below) {
-  uint32_t chance = 0u;
-  (void)sdk_random((uint8_t *)&chance, sizeof(chance));
-  return chance % below;
-}
-
 static void put_hex(pudn_buf *b, const uint8_t *bytes, size_t len) {
   for (size_t i = 0u; i < len; ++i) {
     pudn_buf_printf(b, "%02x", bytes[i]);
@@ -146,7 +140,7 @@ static heard hear(sdk_channel *c, const uint8_t *bytes, size_t len) {
     return HEARD_LESS;
   }
   settle_on(c, bytes, len, &n);
-  c->check_at = sdk_now_ms() + by_chance(SPREAD_MS);
+  c->check_at = sdk_now_ms() + sdk_by_chance(SPREAD_MS);
   return HEARD_NEW;
 }
 
@@ -228,9 +222,9 @@ static void *errand_main(void *arg) {
   pthread_mutex_lock(&s->channels->lock);
   /* Only what the owner signed makes us hurry, not somebody who claims to know nothing */
   if (end == HEARD_SAME) {
-    c->check_at = sdk_now_ms() + CHECK_MS + by_chance(CHECK_MS);
+    c->check_at = sdk_now_ms() + CHECK_MS + sdk_by_chance(CHECK_MS);
   } else if (end == HEARD_LESS) {
-    c->check_at = sdk_now_ms() + SPREAD_MS + by_chance(SPREAD_MS);
+    c->check_at = sdk_now_ms() + SPREAD_MS + sdk_by_chance(SPREAD_MS);
   }
   c->dials--;
   s->channels->dials--;

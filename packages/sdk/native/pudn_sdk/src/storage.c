@@ -59,6 +59,13 @@ int32_t sdk_random(uint8_t *out, size_t len) {
   return ok ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
 }
 
+/* A number from 0 up to, but not including, the one given */
+uint32_t sdk_by_chance(uint32_t below) {
+  uint32_t chance = 0u;
+  (void)sdk_random((uint8_t *)&chance, sizeof(chance));
+  return chance % below;
+}
+
 int32_t sdk_random_hex(char *out, size_t digits) {
   static const char HEX[] = "0123456789abcdef";
   uint8_t raw[32];

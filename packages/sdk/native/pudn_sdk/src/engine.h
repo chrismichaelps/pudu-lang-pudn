@@ -16,6 +16,7 @@
 #include "activity.h"
 #include "directory.h"
 #include "gate.h"
+#include "mirror.h"
 #include "location.h"
 #include "pudn_format.h"
 #include "pudn_http.h"
@@ -47,6 +48,7 @@ typedef struct {
   uint32_t failures;
   uint32_t number;                  /* Counted from 1 within the object, never given twice */
   uint64_t retry_at;
+  uint64_t gave_at;                 /* When it last gave a block, 0 for never */
 } sdk_peer;
 
 typedef struct {
@@ -150,6 +152,7 @@ struct pudn_session {
   _Atomic int stop_requested;
   _Atomic int dirty;
   sdk_gate gate;                    /* Those who called and are being answered */
+  sdk_mirror mirror;                /* Tells when a relay leads us to ourselves */
   _Atomic uint32_t http;
   _Atomic uint32_t works;           /* How many numbers for reports are given */
   _Atomic uint32_t callers;
@@ -190,6 +193,7 @@ uint64_t sdk_now_ms(void);
 uint64_t sdk_pace_book(uint64_t *free_at, uint64_t rate, uint64_t now, size_t bytes);
 int sdk_pace_is_settled(uint64_t free_at, uint64_t now);
 int32_t sdk_random(uint8_t *out, size_t len);
+uint32_t sdk_by_chance(uint32_t below);
 int32_t sdk_random_hex(char *out, size_t digits);
 char *sdk_join(const char *a, const char *b);
 char *sdk_strdup(const char *text);

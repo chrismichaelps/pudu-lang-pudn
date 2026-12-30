@@ -11,8 +11,8 @@ const SOURCES = {
     const carrier = await runtime.dialPeer(address, signal);
     return PeerSource.open(carrier, link, runtime.aead, (host) => runtime.mayDial(carrier.remoteHost, host));
   },
-  relay: async ({ address, link, runtime, signal }) =>
-    PeerSource.open(await meet((s) => runtime.dialRelay(address, s), link.merkleRoot, signal), link, runtime.aead),
+  relay: async ({ address, link, runtime, signal, mirror }) =>
+    PeerSource.open(await meet((s) => runtime.dialRelay(address, s), link.merkleRoot, signal), link, runtime.aead, null, mirror),
   web: async ({ address, runtime, nearby }) =>
     new WebSource(address, (url, options) => runtime.fetch(url, { ...options, nearby }))
 };

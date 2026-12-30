@@ -18,7 +18,9 @@
 #define PEER_REPLY_WAIT_SEC 20      /* A throttled peer may take this long */
 #define PEER_PEX_MAX 16u
 #define RELAY_PING_MS 20000u
-#define RELAY_RETRY_MS 5000u
+#define RELAY_RETRY_MS 5000u        /* The longest wait before joining a relay again */
+#define RELAY_RETRY_FIRST_MS 500u
+#define RELAY_NAP_MS 50
 
 typedef struct {
   pudn_session *session;
@@ -505,6 +507,7 @@ void sdk_peer_serve(pudn_session *s, int fd, int relayed, sdk_pass pass) {
   int32_t rc = accept_handshake(s, fd, &in.conn);
   if (rc == PUDN_PLAYER_OK) {
     sdk_gate_asked(&s->gate, pass, sdk_now_ms());
+    rc = relayed && sdk_mirror_meet(&s->mirror, in.conn.rx_key) ? PUDN_PLAYER_ERR_ARG : rc;
     set_reply_wait(fd);
     pudn_net_set_pacer(sdk_peer_pace, s);
   }
@@ -712,6 +715,13 @@ static int sync_offers(pudn_session *s, uint32_t relay, int fd, id_set *sent, id
   return ok;
 }
 
+/* Twice as long each time, and by chance up to half less, so that not everybody comes at once */
+static uint32_t rejoin_wait(uint32_t *wait) {
+  uint32_t now = *wait;
+  *wait = now < RELAY_RETRY_MS / 2u ? now * 2u : RELAY_RETRY_MS;
+  return now - sdk_by_chance(now / 2u);
+}
+
 /* Stay registered at the relay and dial back whoever it sends */
 static void *attend_main(void *arg) {
   static const uint8_t NOBODY[32] = { 0 };
@@ -719,9 +729,11 @@ static void *attend_main(void *arg) {
   uint32_t relay = ((peer_job *)arg)->relay;
   free(arg);
   id_set *sets = (id_set *)calloc(2u, sizeof(*sets));
+  uint32_t wait = RELAY_RETRY_FIRST_MS;
   while (sets != NULL && !atomic_load(&s->stopping)) {
     int32_t fd = sdk_relay_join(s->relays[relay], 'C', NOBODY, atomic_load(&s->relay_told[relay]));
-    uint64_t pinged = sdk_now_ms();
+    uint64_t joined = sdk_now_ms();
+    uint64_t pinged = joined;
     sets[0].count = 0u;
     while (fd >= 0 && !atomic_load(&s->stopping) && sync_offers(s, relay, fd, &sets[0], &sets[1])) {
       uint8_t record[SDK_RELAY_RECORD_BYTES];
@@ -744,8 +756,11 @@ static void *attend_main(void *arg) {
     if (fd >= 0) {
       close(fd);
     }
-    for (uint32_t waited = 0u; waited < RELAY_RETRY_MS && !atomic_load(&s->stopping); waited += SDK_TICK_MS) {
-      usleep(SDK_TICK_MS * 1000);
+    /* Only a relay that kept us for a while is joined again soon */
+    wait = fd >= 0 && sdk_now_ms() - joined > RELAY_RETRY_MS ? RELAY_RETRY_FIRST_MS : wait;
+    uint64_t until = sdk_now_ms() + rejoin_wait(&wait);
+    while (sdk_now_ms() < until && !atomic_load(&s->stopping)) {
+      usleep(RELAY_NAP_MS * 1000);
     }
   }
   free(sets);

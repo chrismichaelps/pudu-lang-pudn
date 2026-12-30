@@ -18,18 +18,25 @@ export class PeerSource {
   #questions = [];
   #failure = null;
   #trusts;
+  #mirror;
 
-  constructor(channel, link, trusts) {
+  constructor(channel, link, trusts, mirror = null) {
     this.#channel = channel;
     this.#link = link;
     this.#trusts = trusts;
+    this.#mirror = mirror;
     void this.#listen();
   }
 
   /** `trusts` says for a host whether this peer may send us there. Behind a relay nobody knows where a peer is, so none is. */
-  static async open(carrier, link, aead, trusts = null) {
-    return new PeerSource(await openChannel(carrier, link.merkleRoot, aead), link, trusts);
+  static async open(carrier, link, aead, trusts = null, mirror = null) {
+    const source = new PeerSource(await openChannel(carrier, link.merkleRoot, aead), link, trusts, mirror);
+    if (await mirror?.meet(source.#channel, true)) source.#fail(new PudnError('the relay led back here'));
+    return source;
   }
+
+  /** Whether this turned out to be a connection to ourselves. */
+  async isSelf() { return await this.#mirror?.met(this.#channel, true) ?? false; }
 
   async #listen() {
     try {
