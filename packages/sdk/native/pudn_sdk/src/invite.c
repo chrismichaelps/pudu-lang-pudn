@@ -125,10 +125,12 @@ int32_t sdk_invite_link(const char *code, const pudn_parsed_uri *hints, pudn_buf
     sep = "&";
   }
   for (uint32_t i = 0u; i < hints->relay_count; ++i, sep = "&") {
-    pudn_buf_printf(out, "%srelay=%s", sep, hints->relays[i]);
+    pudn_buf_printf(out, "%srelay=", sep);
+    pudn_endpoint_escape(out, hints->relays[i]);
   }
   for (uint32_t i = 0u; i < hints->peer_count; ++i, sep = "&") {
-    pudn_buf_printf(out, "%speer=%s", sep, hints->peers[i]);
+    pudn_buf_printf(out, "%speer=", sep);
+    pudn_endpoint_escape(out, hints->peers[i]);
   }
   return out->failed ? PUDN_SDK_ERR_OOM : PUDN_SDK_OK;
 }

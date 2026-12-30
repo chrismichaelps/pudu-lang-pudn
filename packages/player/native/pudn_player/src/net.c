@@ -65,8 +65,8 @@ int32_t pudn_endpoint_parse(const char *text, pudn_endpoint *out) {
     ++host;
     len -= 2u;
   }
-  if (len >= sizeof(out->host)) {
-    return PUDN_PLAYER_ERR_ARG;
+  if (len >= sizeof(out->host) || (bracketed && memchr(host, ':', len) == NULL)) {
+    return PUDN_PLAYER_ERR_ARG; /* Brackets hold an address with colons, and nothing else */
   }
   for (size_t i = 0u; i < len; ++i) {
     char c = host[i];

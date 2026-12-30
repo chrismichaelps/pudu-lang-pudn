@@ -70,6 +70,12 @@ void pudn_percent_encode(pudn_buf *buf, const char *text, int32_t keep_slash) {
   }
 }
 
+void pudn_endpoint_escape(pudn_buf *buf, const char *address) {
+  for (const char *p = address; *p != '\0'; ++p) {
+    pudn_buf_put(buf, *p == '%' ? "%25" : p, *p == '%' ? 3u : 1u);
+  }
+}
+
 static int32_t read_digest(char out[65], const char *value) {
   if (out[0] != '\0' || !pudn_is_digest_hex(value, strlen(value))) {
     return PUDN_PLAYER_ERR_ARG; /* A repeated digest is ambiguous */
@@ -227,10 +233,12 @@ int32_t pudn_link_format(const pudn_parsed_uri *link, pudn_buf *out) {
     pudn_percent_encode(out, link->name, 0);
   }
   for (uint32_t i = 0u; i < link->peer_count; ++i) {
-    pudn_buf_printf(out, "&peer=%s", link->peers[i]);
+    pudn_buf_text(out, "&peer=");
+    pudn_endpoint_escape(out, link->peers[i]);
   }
   for (uint32_t i = 0u; i < link->relay_count; ++i) {
-    pudn_buf_printf(out, "&relay=%s", link->relays[i]);
+    pudn_buf_text(out, "&relay=");
+    pudn_endpoint_escape(out, link->relays[i]);
   }
   for (uint32_t i = 0u; i < link->source_count; ++i) {
     pudn_buf_text(out, "&web=");
