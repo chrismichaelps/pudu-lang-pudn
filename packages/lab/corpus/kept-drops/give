@@ -1,0 +1,1 @@
+{"version":1,"name":"","device":"phone","contacts":[],"drops":[{"hosts":true,"way":"give","code":"K1GFNENTEEPCGFC2AGD9KXWJKQ","root":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","uses":2,"expires":0,"note":"Hi","objects":["0123456789abcdef"],"peers":["127.0.0.1:9"],"relays":["127.0.0.1:8"]},{"hosts":false,"way":"take","contact":"0123456789abcdef","uses":1}]}

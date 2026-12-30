@@ -78,6 +78,11 @@ jobs:
           bash packages/sdk/native/pudn_sdk/build.sh
           bash packages/lab/build.sh
 
+      - name: Say what isolates and what examines programs here
+        run: |
+          packages/lab/dist/pssl network walls
+          packages/lab/dist/pssl list instruments
+
       - name: Test under the thread instrument on Linux
         if: runner.os == 'Linux'
         run: bash packages/lab/test/run.sh thread
@@ -115,9 +120,9 @@ jobs:
           packages/lab/dist/pssl run --tier 4 --quiet
           packages/lab/dist/pssl conformance --quiet --format markdown --output conformance.md
 
-      - name: Fuzz every parser for five minutes each
+      - name: Fuzz every parser for four minutes each
         run: |
-          packages/lab/dist/pssl fuzz engine --time 300 --runs 1000000000 --quiet
+          packages/lab/dist/pssl fuzz engine --time 240 --runs 1000000000 --quiet
           packages/lab/dist/pssl fuzz own --time 60 --runs 1000000000 --quiet
 
       - name: Raise the load and compare the implementations

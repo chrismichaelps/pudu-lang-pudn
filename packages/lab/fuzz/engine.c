@@ -2,13 +2,14 @@
 /*
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
- * Targets of the engine: everything that reads bytes from somebody else. This
- * is the only file of the laboratory that is linked with a program under test.
+ * Targets of the engine: everything that reads bytes from somebody else. Only
+ * the engine files of this folder are linked with a program under test.
  */
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "engine_session.h"
 #include "harness.h"
 #include "invite.h"
 #include "location.h"
@@ -222,6 +223,7 @@ static void location(const uint8_t *data, size_t len) {
 }
 
 const fuzz_target FUZZ_TARGETS[] = {
-  { "descriptor", descriptor }, { "film", film }, { "handshake", handshake }, { "http", http }, { "invitation", invitation }, { "json", json }, { "link", share_link }, { "location", location },
-  { "media", media }, { "subtitle", subtitle }, { "unpack", unpack }, { "websocket", websocket }, { NULL, NULL }
+  { "calls", fuzz_calls }, { "descriptor", descriptor }, { "directory", fuzz_directory }, { "edits", fuzz_edits }, { "film", film }, { "handshake", handshake }, { "http", http }, { "invitation", invitation },
+  { "json", json }, { "kept-drops", fuzz_kept_drops }, { "kept-objects", fuzz_kept_objects }, { "link", share_link }, { "location", location }, { "media", media },
+  { "replies", fuzz_replies }, { "requests", fuzz_requests }, { "subtitle", subtitle }, { "talk", fuzz_talk }, { "unpack", unpack }, { "websocket", websocket }, { NULL, NULL }
 };

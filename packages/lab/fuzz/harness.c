@@ -20,27 +20,6 @@
 #define INPUT_MOST (1u << 20)
 #define LINE_MOST 4096u
 
-static uint8_t *g_seen = NULL;
-static uint32_t g_guards = 0u;
-static int g_new = 0;
-
-/* The compiler calls these at every edge of an instrumented file */
-void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop);
-void __sanitizer_cov_trace_pc_guard(uint32_t *guard);
-
-void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
-  for (uint32_t *g = start; g < stop && *g == 0u; ++g) {
-    *g = ++g_guards;
-  }
-}
-
-void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
-  if (g_seen != NULL && g_seen[*guard % EDGES] == 0u) {
-    g_seen[*guard % EDGES] = 1u;
-    g_new = 1;
-  }
-}
-
 void fuzz_broken(const char *what) {
   fprintf(stderr, "\nbroken promise: %s\n", what);
   fflush(stderr);
@@ -68,6 +47,29 @@ int fuzz_line(const uint8_t *data, size_t len, int *other) {
   *other = fds[1];
 
   return fds[0];
+}
+
+#ifndef FUZZ_OUTSIDE /* Another engine counts, copies and runs by itself */
+
+static uint8_t *g_seen = NULL;
+static uint32_t g_guards = 0u;
+static int g_new = 0;
+
+/* The compiler calls these at every edge of an instrumented file */
+void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop);
+void __sanitizer_cov_trace_pc_guard(uint32_t *guard);
+
+void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
+  for (uint32_t *g = start; g < stop && *g == 0u; ++g) {
+    *g = ++g_guards;
+  }
+}
+
+void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
+  if (g_seen != NULL && g_seen[*guard % EDGES] == 0u) {
+    g_seen[*guard % EDGES] = 1u;
+    g_new = 1;
+  }
 }
 
 /* A copy of exactly this size, so that one byte too far is noticed */
@@ -190,3 +192,5 @@ int main(int argc, char **argv) {
 
   return 0;
 }
+
+#endif

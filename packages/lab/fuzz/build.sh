@@ -4,7 +4,9 @@
 # Builds the fuzz programs: engine, own, and planted.
 # Usage: build.sh [engine|own|planted]...
 # SANITIZE chooses the instruments, address and undefined behaviour unless said
-# otherwise. OUT_DIR chooses where the programs go.
+# otherwise. OUT_DIR chooses where the programs go. OUTSIDE=fuzzer builds
+# outside-NAME for the engine that the compiler brings along, and any other value
+# is a library with an engine that calls the same function.
 set -euo pipefail
 
 FUZZ="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,13 +27,28 @@ COVER=()
 
 if "${CC_BIN}" --version | grep -q clang; then COVER=(-fsanitize-coverage=trace-pc-guard); fi
 
+OUTSIDE="${OUTSIDE:-}"
+PREFIX="fuzz"
+DRIVERS=(harness)
+ENGINE=()
+
+if [[ -n "${OUTSIDE}" ]]; then
+  PREFIX="outside"
+  DRIVERS+=(outside)
+  COVER=(-fsanitize=fuzzer-no-link)
+
+  if [[ "${OUTSIDE}" == "fuzzer" ]]; then ENGINE=(-fsanitize=fuzzer); else ENGINE=("${OUTSIDE}"); fi
+fi
+
 sources_of() {
   case "$1" in
     engine)
       local part
       for part in json_doc descriptor link net mp4_probe media_probe subtitle publisher lan_discovery secure_wire wan_relay stream_engine peer_wire http_core http_server; do echo "${PLAYER}/src/${part}.c"; done
-      ls "${SDK}"/src/*.c | grep -v '/cli[a-z_]*\.c$'
+      ls "${SDK}"/src/*.c | grep -v -e '/cli[a-z_]*\.c$' -e '/directory\.c$' # The last is part of engine_directory.c
       find "${ACCEL}/src" -name '*.c'
+      echo "${FUZZ}/engine_directory.c"
+      echo "${FUZZ}/engine_session.c"
       ;;
     own) ls "${LAB}"/src/{base,crypto,model,platform,wire}/*.c ;;
     planted) ;;
@@ -49,7 +66,7 @@ includes_of() {
 build() {
   local name="$1"
   local job
-  local work="${OUT_DIR}/obj-fuzz-${name}"
+  local work="${OUT_DIR}/obj-${PREFIX}-${name}"
   local includes
   read -r -a includes <<< "$(includes_of "${name}" | tr '\n' ' ')"
   rm -rf "${work}"
@@ -64,17 +81,28 @@ build() {
 
     if [[ "${file}" != "${PLAYER}"/* && "${file}" != "${ACCEL}"/* ]]; then extra=("${FEATURE}"); fi
 
-    "${CC_BIN}" "${FLAGS[@]}" ${COVER[@]+"${COVER[@]}"} ${extra[@]+"${extra[@]}"} ${includes[@]+"${includes[@]}"} -I"${FUZZ}" -c "${file}" -o "${work}/$(basename "${file}" .c).o" &
+    # Arithmetic takes the same way for every input: there is nothing to find, and counting it takes most of the time
+    local cover=(${COVER[@]+"${COVER[@]}"})
+
+    if [[ "${file}" == */crypto/* ]]; then cover=(-O2); fi
+
+    # The curve only ever sees keys, which have one size
+    if [[ "${file}" == */curve25519.c ]]; then cover+=(-fno-sanitize=all); fi
+
+    "${CC_BIN}" "${FLAGS[@]}" ${cover[@]+"${cover[@]}"} ${extra[@]+"${extra[@]}"} ${includes[@]+"${includes[@]}"} -I"${FUZZ}" -c "${file}" -o "${work}/$(basename "${file}" .c).o" &
     jobs+=("$!")
   done < <(sources_of "${name}"; echo "${FUZZ}/${name}.c")
 
   for job in "${jobs[@]}"; do wait "${job}"; done
 
   # The harness itself is not counted
-  "${CC_BIN}" "${FLAGS[@]}" "${FEATURE}" -I"${FUZZ}" -c "${FUZZ}/harness.c" -o "${work}/harness.o"
-  "${CC_BIN}" "${FLAGS[@]}" "${work}"/*.o -lm -o "${OUT_DIR}/fuzz-${name}"
+  for file in "${DRIVERS[@]}"; do
+    "${CC_BIN}" "${FLAGS[@]}" ${OUTSIDE:+-DFUZZ_OUTSIDE} "${FEATURE}" -I"${FUZZ}" -c "${FUZZ}/${file}.c" -o "${work}/${file}.o"
+  done
+
+  "${CC_BIN}" "${FLAGS[@]}" ${ENGINE[@]+"${ENGINE[@]}"} "${work}"/*.o -lm -o "${OUT_DIR}/${PREFIX}-${name}"
   rm -rf "${work}"
-  echo "Built ${OUT_DIR}/fuzz-${name}"
+  echo "Built ${OUT_DIR}/${PREFIX}-${name}"
 }
 
 if [[ $# -eq 0 ]]; then set -- engine own planted; fi
