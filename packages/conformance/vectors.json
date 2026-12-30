@@ -215,5 +215,61 @@
    "emptyReply": "50445231520001020304050607111111111111111111111111111111111111111111111111111111111111111100000000000000000000ffffc0000207ba5422222222222222220000"
   },
   "lan": "PUDN2 089f7a07d556a76d27bd0978c56586c6129db4fc0fdea08524715d03f51adceb 47700 47780"
+ },
+ "sending": {
+  "codes": {
+   "a short one": {
+    "text": "7K2M9QX4TB04",
+    "code": "7K2M9QX4TB04",
+    "place": "b34c3bf1a00c6145f1c0eae0d69b25c0986589379de6367900f28d7affbaac28"
+   },
+   "a long one": {
+    "text": "0123456789ABCDEFGHJKMNPQRM",
+    "code": "0123456789ABCDEFGHJKMNPQRM",
+    "place": "42022223dbbf17b1a6b35a6fa9b8e154fadc217675b31363f5a178f0953747d2"
+   },
+   "as people write it": {
+    "text": " 7k2m-9QX4 TBo4",
+    "code": "7K2M9QX4TB04",
+    "place": "b34c3bf1a00c6145f1c0eae0d69b25c0986589379de6367900f28d7affbaac28"
+   },
+   "in a link": {
+    "text": "pudn://drop/v1/7K2M9QX4TB04?name=Ana%20B&relay=192.0.2.7:47790&peer=192.0.2.8:47700",
+    "code": "7K2M9QX4TB04",
+    "place": "b34c3bf1a00c6145f1c0eae0d69b25c0986589379de6367900f28d7affbaac28",
+    "name": "Ana B",
+    "relays": [
+     "192.0.2.7:47790"
+    ],
+    "peers": [
+     "192.0.2.8:47700"
+    ]
+   },
+   "behind a web address": {
+    "text": "https://example.org/get#drop/v1/7K2M9QX4TB04?later=1",
+    "code": "7K2M9QX4TB04",
+    "place": "b34c3bf1a00c6145f1c0eae0d69b25c0986589379de6367900f28d7affbaac28"
+   }
+  },
+  "badCodes": {
+   "empty": "",
+   "a wrong symbol": "7K2M9QX4TB05",
+   "one too few": "K2M9QX4TB04",
+   "two swapped": "K72M9QX4TB04",
+   "a letter outside the alphabet": "UK2M9QX4TB04",
+   "a link without a code": "pudn://drop/v1/"
+  },
+  "talk": {
+   "clientToServerKey": "1111111111111111111111111111111111111111111111111111111111111111",
+   "serverToClientKey": "2222222222222222222222222222222222222222222222222222222222222222",
+   "callerNumber": "3333333333333333333333333333333333333333333333333333333333333333",
+   "hostNumber": "4444444444444444444444444444444444444444444444444444444444444444",
+   "commit": "9991a31f01f358cdda4d2f147ffda555173e51ab5df37873307293a39ae6d6c3",
+   "check": "423921",
+   "pairSecret": "1260ed3492f2ee52cc65a565db6168465ec6824b4b26007c8492707861358352",
+   "root": "abababababababababababababababababababababababababababababababab",
+   "meta": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+   "seal": "0cd1ea08a82ed407c06c5e74f4340cbb4941de5c83890ae52d5d0cf763567512"
+  }
  }
 }

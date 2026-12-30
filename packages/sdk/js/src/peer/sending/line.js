@@ -9,6 +9,7 @@ import { MESSAGE } from '../wire/kinds.js';
 
 const PIECE_BYTES = 1800;
 const MESSAGE_BYTES = 64 * 1024;
+const MOST_UNHEARD = 16;
 const HEAR_MS = 20000;
 const DECIDE_MS = 10 * 60 * 1000 + HEAR_MS;
 const STILL_MS = 5000;
@@ -57,12 +58,16 @@ export class Line {
           more = body[0] === 1;
           pieces.push(body.subarray(1));
         }
+        /* Nobody has this much to say before it is their turn */
+        if (this.#heard.length === MOST_UNHEARD) throw new PudnError('the other end talks too much');
         this.#heard.push(read(concat(...pieces)));
         this.#wake();
       }
     } catch (error) {
+      this.#heard = [];
       this.#end.abort(error);
       this.#wake();
+      this.close();
     }
   }
 

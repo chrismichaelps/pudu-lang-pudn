@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "engine.h"
+#include "invite.h"
 #include "pudn_accel.h"
 
 static int g_failed;
@@ -229,6 +230,23 @@ static void check_meeting(const pudn_json_doc *doc) {
   expect(sdk_relay_directory_key(root, got) == PUDN_SDK_OK && memcmp(got, want, 32u) == 0, "meeting", "directory key");
 }
 
+static void check_sending(const pudn_json_doc *doc) {
+  const pudn_json_node *sending = pudn_json_get(doc, pudn_json_root(doc), "sending");
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, sending, "codes")); n != NULL; n = pudn_json_next(doc, n)) {
+    sdk_invite invite;
+    char root[65] = "";
+    const char *name = pudn_json_str(doc, n, "name");
+    int ok = sdk_invite_read(pudn_json_str(doc, n, "text"), &invite) == PUDN_SDK_OK && strcmp(invite.code, pudn_json_str(doc, n, "code")) == 0;
+    expect(ok && strcmp(invite.hints.name, name != NULL ? name : "") == 0 && (pudn_json_get(doc, n, "relays") == NULL ? invite.hints.relay_count == 0u : same_list(doc, n, "relays", invite.hints.relays[0], sizeof(invite.hints.relays[0]), invite.hints.relay_count)) &&
+           (pudn_json_get(doc, n, "peers") == NULL ? invite.hints.peer_count == 0u : same_list(doc, n, "peers", invite.hints.peers[0], sizeof(invite.hints.peers[0]), invite.hints.peer_count)), "code", invite.code);
+    expect(ok && sdk_invite_root(invite.code, root) == PUDN_SDK_OK && strcmp(root, pudn_json_str(doc, n, "place")) == 0, "place of a code", invite.code);
+  }
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, sending, "badCodes")); n != NULL; n = pudn_json_next(doc, n)) {
+    sdk_invite invite;
+    expect(sdk_invite_read(n->text, &invite) != PUDN_SDK_OK, "refused code", n->text);
+  }
+}
+
 static char *read_file(const char *path, size_t *len) {
   FILE *f = fopen(path, "rb");
   char *text = (char *)malloc(1u << 20);
@@ -256,6 +274,7 @@ int main(int argc, char **argv) {
   check_frames(doc, session, "compressedFrames");
   check_hello(doc, session);
   check_meeting(doc);
+  check_sending(doc);
   printf("  [%s] the engine: %d checks, %d failed\n", g_failed == 0 ? "OK" : "FAILED", g_checked, g_failed);
   pudn_json_free(doc);
   free(text);

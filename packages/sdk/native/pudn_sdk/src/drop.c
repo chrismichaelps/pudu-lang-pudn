@@ -522,7 +522,12 @@ static int32_t read_drop(const asked *a, int hosts, drop_way way, uint64_t lifet
   const char *folder = text_in(a, "downloadDir");
   uint64_t uses = number_in(a, "uses", 1u);
   uint64_t lifetime = number_in(a, "lifetime", lifetime_s);
+  uint64_t most = 0u;
   int32_t rc = folder == NULL || folder[0] == '\0' || folder[0] == '/' ? copy_optional(&d->folder, folder) : PUDN_SDK_ERR_ARG;
+  /* A limit that cannot be read must not become no limit */
+  if (pudn_json_get(a->doc, a->root, "mostBytes") != NULL && pudn_json_u64(a->doc, a->root, "mostBytes", &most) != PUDN_PLAYER_OK) {
+    rc = PUDN_SDK_ERR_ARG;
+  }
   rc = rc == PUDN_SDK_OK ? read_gifts(a, d) : rc;
   if (rc == PUDN_SDK_OK && (lifetime > LONGEST_S || (way == WAY_GIVE) != (d->object_count > 0u || d->note != NULL))) {
     rc = PUDN_SDK_ERR_ARG;
@@ -534,7 +539,7 @@ static int32_t read_drop(const asked *a, int hosts, drop_way way, uint64_t lifet
   d->uses = uses == 0u || uses >= DROP_FOREVER ? DROP_FOREVER : (uint32_t)uses;
   d->expires = lifetime == 0u ? 0u : drop_wall_ms() + lifetime * 1000u;
   d->take_all = flag_in(a, "takeAll");
-  d->most_bytes = number_in(a, "mostBytes", 0u);
+  d->most_bytes = most;
   d->confirm = flag_in(a, "confirm");
   d->remember = flag_in(a, "remember");
   *out = d;

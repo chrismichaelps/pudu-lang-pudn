@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import { createPrivateKey, createPublicKey, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createDescriptor, formatLink, parseDescriptor, parseLink, PudnFormatError } from '../../src/format/index.js';
+import { createDescriptor, formatLink, parseDescriptor, parseInvite, parseLink, placeOf, PudnFormatError } from '../../src/format/index.js';
+import { sha256Hex } from '../../src/format/encoding/digest.js';
+import { CHECK_LABEL, commitTo, digitsOf } from '../../src/peer/sending/greeting.js';
+import { sealOf } from '../../src/peer/sending/offer.js';
 import { greet, welcome } from '../../src/peer/wire/handshake.js';
 import { ByteReader } from '../../src/peer/wire/reader.js';
 import { portableAead } from '../../src/peer/crypto/aead.js';
@@ -96,4 +99,17 @@ test('both ciphers seal and open the published frames', () => {
       assert.equal(aead.open(key, nonce, wire.subarray(4, 10), wire.subarray(10)), null);
     }
   }
+});
+
+test('codes lead to the published places, and a talk has the published digits', async () => {
+  const { codes, badCodes, talk } = vectors.sending;
+  for (const [title, { text, code, place, name = null, relays = [], peers = [] }] of Object.entries(codes)) {
+    assert.deepEqual(parseInvite(text), { code, name, relays, peers }, title);
+    assert.equal(await placeOf(code), place, title);
+  }
+  for (const [title, text] of Object.entries(badCodes)) assert.throws(() => parseInvite(text), PudnFormatError, title);
+  assert.equal(await commitTo(talk.callerNumber), talk.commit);
+  const ends = [talk.clientToServerKey, talk.serverToClientKey, talk.callerNumber, talk.hostNumber];
+  assert.equal(digitsOf(await sha256Hex([CHECK_LABEL, ...ends].join('|'))), talk.check);
+  assert.equal(await sealOf({ merkleRoot: talk.root, meta: talk.meta }), talk.seal);
 });

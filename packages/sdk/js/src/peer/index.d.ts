@@ -115,7 +115,7 @@ export interface MeetingOptions {
   seconds?: number;
   /** Ask the giver too, before anything is shown. */
   confirm?: boolean;
-  /** Take what holds at most this many bytes without asking. */
+  /** Take what holds at most this many bytes without asking. Infinity is any size; without it, or with 0, the person is asked. */
   takeUpTo?: number | null;
 }
 

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Chris M. Perez Santiago
 
+import { allowanceOf } from '../content/allowance.js';
 import { Emitter } from '../content/emitter.js';
 
 /** What the session calls each choice that has another name here. */
 function requestOf({ give = [], objects = [], seconds, takeUpTo, to, ...rest }) {
+  const allowed = allowanceOf(takeUpTo);
   return {
     ...rest, paths: give, objects: objects.map((one) => (typeof one === 'string' ? one : one.id)), lifetime: seconds, downloadDir: to,
-    ...(takeUpTo === undefined ? {} : { takeAll: true, mostBytes: takeUpTo })
+    /* The session reads 0 as any size */
+    ...(allowed > 0 ? { takeAll: true, mostBytes: allowed === Infinity ? 0 : allowed } : {})
   };
 }
 
@@ -36,14 +39,14 @@ export class Sending extends Emitter {
   }
 
   /** Wait for somebody: with `give`, `objects` or `note` they receive, without they bring something. */
-  open(options = {}) {
+  async open(options = {}) {
     const { give, objects, note } = options;
     const gives = Boolean(give?.length || objects?.length || note);
     return this.#ask('open', { way: gives ? 'give' : 'take', ...requestOf(options) });
   }
 
   /** Go to somebody who waits, by their code or link. */
-  visit(invitation, options = {}) { return this.#ask('call', { ...requestOf(options), to: invitation }); }
+  async visit(invitation, options = {}) { return this.#ask('call', { ...requestOf(options), to: invitation }); }
 
   /** Send to people met before. Each gets it once there, however long that takes within `seconds`. */
   async send(contacts, options) {

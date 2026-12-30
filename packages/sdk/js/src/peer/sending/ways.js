@@ -67,7 +67,7 @@ async function take(line, guest, options) {
   const offer = readOffer(await line.expect('offer'));
   if (!offer) throw new TalkEnd('broken', 'The line broke.');
   guest.update(offer);
-  const wanted = options.takeUpTo !== null && guest.totalBytes <= options.takeUpTo ? {} : await decided(line, guest);
+  const wanted = options.takeUpTo > 0 && guest.totalBytes <= options.takeUpTo ? {} : await decided(line, guest);
   await line.say('yes', { remember: false });
   const { links } = await line.expect('links');
   const moved = () => guest.objects.reduce((total, { doneBytes }) => total + doneBytes, 0);

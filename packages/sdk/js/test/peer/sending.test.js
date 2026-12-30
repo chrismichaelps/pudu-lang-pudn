@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { cleanText, createCode, createDescriptor, formatInvite, parseInvite, placeOf, readCode, showCode } from '../../src/format/index.js';
 import { connect } from '../../src/node.js';
 import * as computer from '../../src/peer/computer.js';
+import { Line } from '../../src/peer/sending/line.js';
 import * as page from '../../src/peer/index.js';
 
 const command = join(dirname(fileURLToPath(import.meta.url)), '../../../native/pudn_sdk/pudn');
@@ -178,4 +179,32 @@ test('waiting ends in time, and closing frees the other end', async () => {
   visit.close();
   await assert.rejects(page.openPlace({ relays: [] }), /relay/);
   await assert.rejects(page.visitPlace('0000-0000-0001'), /code/);
+});
+
+test('a limit that makes no sense is refused, and none means asking', async (t) => {
+  for (const takeUpTo of [-1, NaN, '1000', 1.5, {}]) {
+    await assert.rejects(page.openPlace({ relays: [relay], takeUpTo }), /takeUpTo/);
+    await assert.rejects(session.sending.open({ takeUpTo }), /takeUpTo/);
+  }
+  for (const takeUpTo of [null, undefined, 0]) {
+    const drop = await session.sending.open({ takeUpTo });
+    assert.equal(drop.takeAll, false);
+    await session.sending.close(drop);
+  }
+  const place = await page.openPlace({ relays: [relay], takeUpTo: 10 });
+  t.after(() => place.close());
+  const visit = await page.visitPlace(place.link, { give: [await objectOf('eleven.txt', 'eleven char')] });
+  t.after(() => visit.close());
+  await guestOf(place, 'asking');
+});
+
+test('whoever talks without end is cut off', async () => {
+  let sent = 0;
+  let closed = false;
+  const line = new Line({
+    receive: async () => { sent += 1; await null; return { kind: 9, body: new TextEncoder().encode('\0{"say":"wait"}') }; },
+    close: () => { closed = true; }
+  });
+  await new Promise((resolve) => line.ended.addEventListener('abort', resolve, { once: true }));
+  assert.ok(closed && sent < 40);
 });

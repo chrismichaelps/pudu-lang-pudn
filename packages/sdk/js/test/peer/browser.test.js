@@ -49,7 +49,6 @@ const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1'
 
 test('a page downloads from a session, and a session from a page', { skip: !browser, timeout: 90_000 }, async (t) => {
   const work = mkdtempSync(join(tmpdir(), 'pudn-browser-'));
-  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
   const probe = createTcpServer();
   const relayPort = await listen(probe);
   await new Promise((resolve) => probe.close(resolve));
@@ -89,6 +88,8 @@ test('a page downloads from a session, and a session from a page', { skip: !brow
   const running = spawn(launcher[0], [...launcher.slice(1), '--headless=new', '--no-first-run', '--no-default-browser-check', '--disable-gpu',
     ...(process.env.CI ? ['--no-sandbox'] : []), `--user-data-dir=${join(work, 'profile')}`, `http://127.0.0.1:${port}/`], { stdio: 'ignore' });
   t.after(() => new Promise((resolve) => { running.once('exit', resolve); running.kill(); }));
+  /* Last, because these run in the order in which they are named */
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
 
   const page = await answer;
   assert.equal(page.error, undefined);

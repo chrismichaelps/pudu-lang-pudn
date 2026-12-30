@@ -12,7 +12,7 @@ const MAX_ITEMS = 32;
 const ITEM_NAME_BYTES = 255;
 const NOTE_BYTES = 3999;
 
-const sealOf = ({ merkleRoot, meta }) => sha256Hex(`PUDN-DROP-SEAL-V1|${merkleRoot}|${meta}`);
+export const sealOf = ({ merkleRoot, meta }) => sha256Hex(`PUDN-DROP-SEAL-V1|${merkleRoot}|${meta}`);
 const isCount = (value, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= 0 && value <= max;
 const nameOf = (text) => cleanText(text, ITEM_NAME_BYTES);
 

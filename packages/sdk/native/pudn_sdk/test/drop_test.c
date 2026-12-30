@@ -457,6 +457,9 @@ static void test_box(void) {
   pudn_session *givers[3];
   pudn_session *box = start("box", NULL);
   char *told = NULL;
+  CHECK(ask(box, &told, "open", "{'way':'take','takeAll':true,'mostBytes':-1}") == PUDN_SDK_ERR_ARG);
+  CHECK(ask(box, &told, "open", "{'way':'take','takeAll':true,'mostBytes':'1000'}") == PUDN_SDK_ERR_ARG);
+  CHECK(ask(box, &told, "open", "{'way':'take','takeAll':true,'mostBytes':null}") == PUDN_SDK_ERR_ARG);
   CHECK(ask(box, &told, "open", "{'way':'take','uses':0,'lifetime':0,'takeAll':true,'mostBytes':250000}") == PUDN_SDK_OK);
   char *link = member(told, "link");
   char *code = member(told, "code");

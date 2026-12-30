@@ -217,12 +217,44 @@ def meeting():
     }
 
 
+SYMBOLS = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def code_of(symbols):
+    return symbols + SYMBOLS[sum((2 * i + 1) * SYMBOLS.index(c) for i, c in enumerate(symbols)) % 32]
+
+
+def sending():
+    digest = lambda *parts: hashlib.sha256("|".join(parts).encode()).hexdigest()
+    place = lambda code: hashlib.pbkdf2_hmac("sha256", code.encode(), b"PUDN-DROP-V1", 600000).hex()
+    short, long = code_of("7K2M9QX4TB0"), code_of("0123456789ABCDEFGHJKMNPQR")
+    wrong = short[:-1] + SYMBOLS[(SYMBOLS.index(short[-1]) + 1) % 32]
+    up, down, caller, host = "11" * 32, "22" * 32, "33" * 32, "44" * 32
+    ends = (up, down, caller, host)
+    root, meta = "ab" * 32, "cd" * 32
+    return {
+        "codes": {
+            "a short one": {"text": short, "code": short, "place": place(short)},
+            "a long one": {"text": long, "code": long, "place": place(long)},
+            "as people write it": {"text": f" {short[:4].lower()}-{short[4:8]} {short[8:]}".replace("0", "o"), "code": short, "place": place(short)},
+            "in a link": {"text": f"pudn://drop/v1/{short}?name=Ana%20B&relay=192.0.2.7:47790&peer=192.0.2.8:47700", "code": short, "place": place(short),
+                          "name": "Ana B", "relays": ["192.0.2.7:47790"], "peers": ["192.0.2.8:47700"]},
+            "behind a web address": {"text": f"https://example.org/get#drop/v1/{short}?later=1", "code": short, "place": place(short)}},
+        "badCodes": {"empty": "", "a wrong symbol": wrong, "one too few": short[1:], "two swapped": short[1] + short[0] + short[2:],
+                     "a letter outside the alphabet": "U" + short[1:], "a link without a code": "pudn://drop/v1/"},
+        "talk": {
+            "clientToServerKey": up, "serverToClientKey": down, "callerNumber": caller, "hostNumber": host,
+            "commit": digest("PUDN-DROP-COMMIT-V1", caller), "check": f"{int(digest('PUDN-DROP-CHECK-V1', *ends)[:8], 16) % 1000000:06d}",
+            "pairSecret": digest("PUDN-DROP-PAIR-V1", *ends), "root": root, "meta": meta, "seal": digest("PUDN-DROP-SEAL-V1", root, meta)},
+    }
+
+
 def every():
     good_links, bad_links = links()
     good_descriptors, bad_descriptors = descriptors()
     return {
         "version": 1, "links": good_links, "badLinks": bad_links, "descriptors": good_descriptors, "badDescriptors": bad_descriptors,
-        "publisherSeed": bytes(range(32)).hex(), "session": handshake(), "meeting": meeting(),
+        "publisherSeed": bytes(range(32)).hex(), "session": handshake(), "meeting": meeting(), "sending": sending(),
     }
 
 

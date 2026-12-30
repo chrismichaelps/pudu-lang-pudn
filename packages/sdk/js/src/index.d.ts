@@ -144,7 +144,7 @@ export interface GiftOptions {
 export interface DropOptions extends GiftOptions {
   /** For how many people, 1 by default; 0 is any number. */
   uses?: number;
-  /** Take what holds at most this many bytes without asking; 0 is any size. */
+  /** Take what holds at most this many bytes without asking. Infinity is any size; without it, or with 0, the person is asked. */
   takeUpTo?: number;
   /** Ask the giver too, before anything is shown. */
   confirm?: boolean;

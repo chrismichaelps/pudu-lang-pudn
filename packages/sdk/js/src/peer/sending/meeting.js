@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Chris M. Perez Santiago
 
+import { allowanceOf } from '../../content/allowance.js';
 import { Emitter } from '../../content/emitter.js';
 import { PudnError } from '../../content/problem.js';
 import { createCode, showCode } from '../../format/invite/code.js';
@@ -46,7 +47,7 @@ export class Meeting extends Emitter {
     super();
     this.#runtime = runtime;
     this.#way = give.length > 0 || note ? 'give' : 'take';
-    this.#terms = { note, name, relays, uses: uses === 0 ? Infinity : uses, confirm, takeUpTo };
+    this.#terms = { note, name, relays, uses: uses === 0 ? Infinity : uses, confirm, takeUpTo: allowanceOf(takeUpTo) };
     this.#gifts = new Gifts(give, relays, (created, at) => hostCreated(runtime, created, at));
     this.state = 'waiting';
     this.guests = [];
@@ -192,7 +193,7 @@ export class Meeting extends Emitter {
 }
 
 /** Wait for somebody. With `give` or `note` they receive, without they bring something. */
-export function openPlace(runtime, options = {}) {
+export async function openPlace(runtime, options = {}) {
   const { uses = 1, seconds = ONE_HOUR_S, page } = options;
   return new Meeting(runtime, { ...options, relays: [...(options.relays ?? [])] }).host({ page, staysOpen: uses !== 1 || seconds === 0 || seconds > ONE_HOUR_S });
 }

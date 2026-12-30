@@ -8,16 +8,18 @@ import { toHex } from '../../format/encoding/hex.js';
 import { TalkEnd } from './line.js';
 
 const NAME_BYTES = 63;
-const CHECK_LABEL = 'PUDN-DROP-CHECK-V1';
+export const CHECK_LABEL = 'PUDN-DROP-CHECK-V1';
 
 const createNumber = () => toHex(crypto.getRandomValues(new Uint8Array(32)));
-const commitTo = (number) => sha256Hex(`PUDN-DROP-COMMIT-V1|${number}`);
+export const commitTo = (number) => sha256Hex(`PUDN-DROP-COMMIT-V1|${number}`);
+/** Six digits out of a digest, for people to compare. */
+export const digitsOf = (digest) => String(parseInt(digest.slice(0, 8), 16) % 1000000).padStart(6, '0');
 const facts = ({ name, relays }) => ({ name, relays });
 const broken = () => new TalkEnd('broken', 'The line broke.');
 
 async function meeting(line, isCaller, ofCaller, ofHost, them) {
   const digest = await line.fingerprint(CHECK_LABEL, isCaller, ofCaller, ofHost);
-  return { check: String(parseInt(digest.slice(0, 8), 16) % 1000000).padStart(6, '0'), name: cleanText(them.name, NAME_BYTES) };
+  return { check: digitsOf(digest), name: cleanText(them.name, NAME_BYTES) };
 }
 
 /** Greet the host of a place, and say whether something is brought or wanted. */

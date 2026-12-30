@@ -1,0 +1,146 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Chris M. Perez Santiago -->
+<!-- Serve this package's folder and open examples/send.html?relay=<host:port or web address of a relay>. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, viewport-fit=cover">
+<title>Send with PUDN</title>
+<style>
+  :root { color-scheme: light dark; font: 17px/1.45 system-ui, sans-serif; --line: color-mix(in srgb, currentColor 22%, transparent); }
+  body { max-width: 34rem; margin: 0 auto; padding: max(1.25rem, env(safe-area-inset-top)) 1.25rem 3rem; }
+  h1 { font-size: 1.5rem; margin: 0 0 1.25rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 .75rem; }
+  section { border-top: 1px solid var(--line); padding: 1.25rem 0; }
+  label { display: block; margin-bottom: .75rem; }
+  input { box-sizing: border-box; display: block; width: 100%; font: inherit; margin-top: .3rem; padding: .65rem; border: 1px solid var(--line); border-radius: .5rem; background: transparent; color: inherit; }
+  button { font: inherit; min-height: 2.9rem; padding: 0 1.1rem; border: 1px solid var(--line); border-radius: .5rem; background: transparent; color: inherit; }
+  button.main { background: #14532d; border-color: #14532d; color: #fff; }
+  output { display: block; }
+  .code { font: 600 1.55rem/1.3 ui-monospace, monospace; overflow-wrap: anywhere; margin: .25rem 0 .75rem; }
+  .row { display: flex; flex-wrap: wrap; gap: .6rem; }
+  li { overflow-wrap: anywhere; }
+  progress { width: 100%; }
+  [hidden] { display: none !important; }
+</style>
+<h1>Send with PUDN</h1>
+<main id="start">
+  <section>
+    <h2>Give something</h2>
+    <label>Files <input id="files" type="file" multiple></label>
+    <label>Message <input id="note" maxlength="500" autocomplete="off"></label>
+    <button id="give" class="main">Make a code</button>
+  </section>
+  <section>
+    <h2>Receive something</h2>
+    <label>Code or link <input id="code" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+    <div class="row"><button id="visit" class="main">Continue</button> <button id="take">Let others send to me</button></div>
+  </section>
+  <section><label>Your name, as others see it <input id="name" maxlength="40" autocomplete="off"></label></section>
+</main>
+<main id="meeting" hidden>
+  <section id="place" hidden>
+    <h2>Pass this on to the other person</h2>
+    <output id="shown" class="code"></output>
+    <div class="row"><button id="share">Share the link</button></div>
+  </section>
+  <section aria-live="polite">
+    <output id="state"></output>
+    <output id="check" class="code" hidden></output>
+    <p id="said" hidden></p>
+    <ul id="items"></ul>
+    <progress id="moved" value="0" hidden></progress>
+    <div id="choice" class="row" hidden><button id="yes" class="main">Accept</button> <button id="no">Decline</button></div>
+  </section>
+  <button id="again">Start again</button>
+</main>
+<script type="module">
+  import { createDescriptor } from '../src/format/index.js';
+  import { openPlace, visitPlace } from '../src/peer/index.js';
+
+  const element = (id) => document.getElementById(id);
+  const relays = new URLSearchParams(location.search).getAll('relay');
+  const page = location.href.split('#', 1)[0];
+  const size = (bytes) => (bytes < 1000 ? `${bytes} bytes` : bytes < 1e6 ? `${(bytes / 1e3).toFixed(1)} kB` : `${(bytes / 1e6).toFixed(1)} MB`);
+  const STATES = {
+    greeting: () => 'Connecting.',
+    asking: ({ name }) => `${name || 'Somebody'} wants to send you this. Check that both screens show the same digits.`,
+    waiting: ({ name }) => `Waiting for ${name || 'the other person'}. Both screens show the same digits.`,
+    moving: () => 'On its way.',
+    passed: () => 'Passed on.',
+    delivered: () => 'Delivered.',
+    declined: ({ error }) => error || 'Declined.',
+    failed: ({ error }) => error || 'This did not work.'
+  };
+  const ENDS = { expired: 'Nobody came in time.', failed: 'This did not work.', declined: 'Declined.' };
+  let meeting;
+  let current;
+
+  function show(guest) {
+    current = guest;
+    element('state').textContent = STATES[guest.state](guest);
+    element('check').textContent = guest.check;
+    element('check').hidden = !guest.check || !['asking', 'waiting'].includes(guest.state);
+    element('said').textContent = guest.note;
+    element('said').hidden = !guest.note;
+    element('choice').hidden = guest.state !== 'asking';
+    element('moved').hidden = guest.state !== 'moving';
+    element('moved').max = guest.totalBytes || 1;
+    element('moved').value = guest.movedBytes;
+    if (guest.state !== 'delivered' || guest.objects.length === 0) {
+      element('items').replaceChildren(...guest.items.map(({ name, bytes }) => Object.assign(document.createElement('li'), { textContent: `${name}, ${size(bytes)}` })));
+    } else {
+      void offerFiles(guest);
+    }
+  }
+
+  async function offerFiles(guest) {
+    const rows = [];
+    for (const file of guest.objects.flatMap(({ files }) => files)) {
+      const link = Object.assign(document.createElement('a'), { textContent: `Save ${file.path}`, download: file.name });
+      link.href = URL.createObjectURL(await file.blob());
+      const row = document.createElement('li');
+      row.append(link);
+      rows.push(row);
+    }
+    element('items').replaceChildren(...rows);
+  }
+
+  async function begin(making) {
+    element('start').hidden = true;
+    element('meeting').hidden = false;
+    element('state').textContent = 'Connecting.';
+    try {
+      meeting = await making();
+      element('state').textContent = meeting.code ? 'Waiting for the other person.' : 'Looking for the other person.';
+      element('place').hidden = !meeting.code;
+      element('shown').textContent = meeting.code ?? '';
+      meeting.on('guest', (guest) => { guest.on('change', show); show(guest); });
+      meeting.on('end', (state) => { if (ENDS[state] && !current) element('state').textContent = ENDS[state]; });
+    } catch (error) {
+      element('state').textContent = error.message;
+    }
+  }
+
+  const options = () => ({ name: element('name').value, relays });
+  const gifts = async () => ({
+    note: element('note').value,
+    give: await Promise.all([...element('files').files].map((file) => createDescriptor([{ path: file.name, blob: file }])))
+  });
+
+  element('give').onclick = () => {
+    if (element('files').files.length > 0 || element('note').value) void begin(async () => openPlace({ ...options(), ...await gifts(), page }));
+    else element('files').focus();
+  };
+  element('take').onclick = () => void begin(() => openPlace({ ...options(), page }));
+  element('visit').onclick = () => void begin(async () => visitPlace(element('code').value, { ...options(), ...await gifts() }));
+  element('yes').onclick = () => current.accept();
+  element('no').onclick = () => current.decline();
+  element('share').onclick = async () => {
+    if (navigator.share) await navigator.share({ url: meeting.link }).catch(() => {});
+    else await navigator.clipboard.writeText(meeting.link).then(() => { element('share').textContent = 'Link copied'; }, () => {});
+  };
+  element('again').onclick = () => { meeting?.close(); location.replace(page); if (location.hash) location.reload(); };
+  if (location.hash.includes('drop/v1/')) element('code').value = location.href;
+</script>
+</html>
