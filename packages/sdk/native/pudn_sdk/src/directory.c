@@ -740,6 +740,18 @@ static int within_rate(sdk_directory *d, const node_address *from, uint64_t now)
   return ++d->rate[hash % RATE_SLOTS] <= RATE_PER_SEC;
 }
 
+static void hear(sdk_directory *d, const node_address *from, const uint8_t *packet, size_t len, uint64_t now) {
+  if (len < HEAD_BYTES || len > FIND_BYTES || memcmp(packet, MAGIC, 4u) != 0 || from->port == 0u ||
+      pudn_net_scope_of(from->ip) == PUDN_SCOPE_NONE || !within_rate(d, from, now)) {
+    return;
+  }
+  for (size_t i = 0u; i < sizeof(PACKET_HANDLERS) / sizeof(PACKET_HANDLERS[0]); ++i) {
+    if ((uint8_t)PACKET_HANDLERS[i].kind == packet[4]) {
+      PACKET_HANDLERS[i].handle(d, from, packet, len, now);
+    }
+  }
+}
+
 static void receive(sdk_directory *d) {
   uint8_t packet[FIND_BYTES + 1u];
   struct pollfd pfd = { d->fd, POLLIN, 0 };
@@ -752,15 +764,8 @@ static void receive(sdk_directory *d) {
     if (len < 0) {
       break;
     }
-    uint64_t now = sdk_now_ms();
-    if ((size_t)len < HEAD_BYTES || (size_t)len > FIND_BYTES || memcmp(packet, MAGIC, 4u) != 0 || !from_socket(&addr, &from) ||
-        from.port == 0u || pudn_net_scope_of(from.ip) == PUDN_SCOPE_NONE || !within_rate(d, &from, now)) {
-      continue;
-    }
-    for (size_t h = 0u; h < sizeof(PACKET_HANDLERS) / sizeof(PACKET_HANDLERS[0]); ++h) {
-      if ((uint8_t)PACKET_HANDLERS[h].kind == packet[4]) {
-        PACKET_HANDLERS[h].handle(d, &from, packet, (size_t)len, now);
-      }
+    if (from_socket(&addr, &from)) {
+      hear(d, &from, packet, (size_t)len, sdk_now_ms());
     }
   }
 }
