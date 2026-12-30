@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "engine.h"
+#include "channel.h"
 #include "circle.h"
 #include "invite.h"
 #include "pudn_accel.h"
@@ -253,6 +254,73 @@ static void check_sending(const pudn_json_doc *doc) {
   }
 }
 
+static size_t bytes_of(const char *hex, uint8_t out[NOTICE_MOST_BYTES + 1u]) { return from_hex(hex, out, NOTICE_MOST_BYTES + 1u); }
+
+static int same_text(const pudn_json_doc *doc, const pudn_json_node *n, const char *member, const char *text) {
+  const char *want = pudn_json_str(doc, n, member);
+  return strcmp(want != NULL ? want : "", text) == 0;
+}
+
+static int same_number(const pudn_json_doc *doc, const pudn_json_node *n, const char *member, uint64_t value) {
+  uint64_t want = 0u;
+  return pudn_json_u64(doc, n, member, &want) == PUDN_PLAYER_OK && want == value;
+}
+
+static void check_notice(const pudn_json_doc *doc, const pudn_json_node *n) {
+  static const char *const KINDS[] = { "", "current", "withdrawn", "ended" };
+  const pudn_json_node *want = pudn_json_get(doc, n, "parsed");
+  const char *kind = pudn_json_str(doc, want, "kind");
+  uint8_t bytes[NOTICE_MOST_BYTES + 1u];
+  uint8_t again[NOTICE_MOST_BYTES];
+  uint8_t seed[32];
+  notice got;
+  size_t len = bytes_of(pudn_json_str(doc, n, "bytes"), bytes);
+  int ok = notice_read(bytes, len, &got) && notice_is_signed(bytes, len);
+  expect(ok && strcmp(KINDS[got.kind], kind) == 0 && same_text(doc, want, "key", got.key) && same_text(doc, want, "root", got.root) &&
+         same_text(doc, want, "meta", got.meta) && same_text(doc, want, "title", got.name) && same_text(doc, want, "name", got.label) &&
+         same_number(doc, want, "number", got.number) && same_number(doc, want, "issued", got.issued) && same_number(doc, want, "expires", got.expires) &&
+         same_number(doc, want, "bytes", got.bytes) && same_number(doc, want, "files", got.files), "notice", kind);
+  (void)from_hex(pudn_json_str(doc, pudn_json_root(doc), "publisherSeed"), seed, sizeof(seed));
+  expect(ok && notice_sign(&got, seed, again) == len && memcmp(again, bytes, len) == 0, "notice signed again", kind);
+}
+
+static void check_channels(const pudn_json_doc *doc) {
+  const pudn_json_node *group = pudn_json_get(doc, pudn_json_root(doc), "channels");
+  uint8_t before[NOTICE_MOST_BYTES + 1u];
+  uint8_t bytes[NOTICE_MOST_BYTES + 1u];
+  size_t before_len = 0u;
+  char root[65] = "";
+  notice got;
+  expect(notice_place(pudn_json_str(doc, group, "key"), root) && same_text(doc, group, "place", root), "channels", "place");
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, group, "notices")); n != NULL; n = pudn_json_next(doc, n)) {
+    check_notice(doc, n);
+  }
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, group, "badNotices")); n != NULL; n = pudn_json_next(doc, n)) {
+    size_t len = bytes_of(n->text, bytes);
+    expect(!notice_read(bytes, len, &got) || !notice_is_signed(bytes, len), "refused notice", n->text);
+  }
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, group, "order")); n != NULL; n = pudn_json_next(doc, n)) {
+    size_t len = bytes_of(n->text, bytes);
+    expect(notice_is_signed(bytes, len) && !notice_beats(bytes, len, bytes, len), "order", "signed, and not above itself");
+    expect(before_len == 0u || (notice_beats(bytes, len, before, before_len) && !notice_beats(before, before_len, bytes, len)), "order", "above the one before");
+    memcpy(before, bytes, len);
+    before_len = len;
+  }
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, group, "links")); n != NULL; n = pudn_json_next(doc, n)) {
+    char key[65];
+    sdk_invite link;
+    const char *text = pudn_json_str(doc, n, "text");
+    expect(sdk_channel_link_read(text, key, &link) == PUDN_SDK_OK && same_text(doc, n, "key", key) && same_number(doc, n, "at", link.at) &&
+           same_text(doc, n, "name", link.hints.name) && same_list(doc, n, "relays", link.hints.relays[0], sizeof(link.hints.relays[0]), link.hints.relay_count) &&
+           same_list(doc, n, "peers", link.hints.peers[0], sizeof(link.hints.peers[0]), link.hints.peer_count), "link of a channel", text);
+  }
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, group, "badLinks")); n != NULL; n = pudn_json_next(doc, n)) {
+    char key[65];
+    sdk_invite link;
+    expect(sdk_channel_link_read(n->text, key, &link) != PUDN_SDK_OK, "refused link of a channel", n->text);
+  }
+}
+
 static char *read_file(const char *path, size_t *len) {
   FILE *f = fopen(path, "rb");
   char *text = (char *)malloc(1u << 20);
@@ -281,6 +349,7 @@ int main(int argc, char **argv) {
   check_hello(doc, session);
   check_meeting(doc);
   check_sending(doc);
+  check_channels(doc);
   printf("  [%s] the engine: %d checks, %d failed\n", g_failed == 0 ? "OK" : "FAILED", g_checked, g_failed);
   pudn_json_free(doc);
   free(text);

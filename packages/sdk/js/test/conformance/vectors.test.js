@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import { createPrivateKey, createPublicKey, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createDescriptor, formatLink, parseDescriptor, parseInvite, parseLink, placeOf, PudnFormatError } from '../../src/format/index.js';
+import {
+  createDescriptor, formatLink, noticeBeats, parseChannelLink, parseDescriptor, parseInvite, parseLink, placeOf, placeOfChannel, PudnFormatError, verifyNotice
+} from '../../src/format/index.js';
 import { sha256Hex } from '../../src/format/encoding/digest.js';
 import { deviceId } from '../../src/peer/sending/device.js';
 import { CHECK_LABEL, commitTo, digitsOf } from '../../src/peer/sending/greeting.js';
@@ -114,4 +116,23 @@ test('codes lead to the published places, and a talk has the published digits', 
   const ends = [talk.clientToServerKey, talk.serverToClientKey, talk.callerNumber, talk.hostNumber];
   assert.equal(digitsOf(await sha256Hex([CHECK_LABEL, ...ends].join('|'))), talk.check);
   assert.equal(await sealOf({ merkleRoot: talk.root, meta: talk.meta }), talk.seal);
+});
+
+test('notices of channels are judged and ordered as published', async () => {
+  const { key, place, notices, badNotices, order, links, badLinks } = vectors.channels;
+  assert.equal(await placeOfChannel(key), place);
+  for (const [title, { bytes, parsed }] of Object.entries(notices)) {
+    const { root, meta, ...rest } = await verifyNotice(unhex(bytes), key);
+    assert.deepEqual({ ...rest, root: root ?? '', meta: meta ?? '' }, parsed, title);
+  }
+  for (const [title, bytes] of Object.entries(badNotices)) await assert.rejects(verifyNotice(unhex(bytes), key), PudnFormatError, title);
+  for (const [at, bytes] of order.entries()) {
+    assert.equal(noticeBeats(unhex(bytes), unhex(bytes)), false);
+    for (const before of order.slice(0, at)) {
+      assert.equal(noticeBeats(unhex(bytes), unhex(before)), true, `${at}`);
+      assert.equal(noticeBeats(unhex(before), unhex(bytes)), false, `${at}`);
+    }
+  }
+  for (const [title, { text, name, ...parsed }] of Object.entries(links)) assert.deepEqual(parseChannelLink(text), { ...parsed, name: name || null }, title);
+  for (const [title, text] of Object.entries(badLinks)) assert.throws(() => parseChannelLink(text), PudnFormatError, title);
 });

@@ -253,12 +253,66 @@ def sending():
     }
 
 
+def notice(kind, seed, number, issued, expires=0, root="", meta="", size=0, files=0, title="", name="", change=None):
+    words = lambda text: bytes([len(text.encode())]) + text.encode()
+    body = (bytes([kind]) + bytes.fromhex(ed25519(seed, b"")[0]) + struct.pack(">QQQ", number, issued, expires) + bytes.fromhex(root or "00" * 32)
+            + bytes.fromhex(meta or "00" * 32) + struct.pack(">QI", size, files) + words(title) + words(name))
+    body = change(body) if change else body
+    return body + bytes.fromhex(ed25519(seed, b"PUDN-NOTICE-V1|" + body)[1])
+
+
+def channels():
+    seed, other = bytes(range(32)), bytes(range(1, 33))
+    key, root, meta = ed25519(seed, b"")[0], "ab" * 32, "cd" * 32
+    now, month = 1800000000, 30 * 86400
+    shown = dict(root=root, meta=meta, size=1234567, files=2, title="Caf\u00e9 film", name="Ana's news")
+    current = notice(1, seed, 1800000000123, now, now + month, **shown)
+    fields = lambda kind, number, **more: {"kind": kind, "key": key, "number": number, "issued": now, "expires": 0, "root": "", "meta": "", "bytes": 0,
+                                           "files": 0, "title": "", "name": "", **more}
+    good = {
+        "current": {"bytes": current.hex(), "parsed": fields("current", 1800000000123, expires=now + month, root=root, meta=meta, bytes=1234567, files=2,
+                                                              title=shown["title"], name=shown["name"])},
+        "withdrawn": {"bytes": notice(2, seed, 1800000000124, now, root=root).hex(), "parsed": fields("withdrawn", 1800000000124, root=root)},
+        "ended": {"bytes": notice(3, seed, 1, now, name="Gone").hex(), "parsed": fields("ended", 1, name="Gone")},
+        "the largest number": {"bytes": notice(3, seed, 2**53 - 1, now).hex(), "parsed": fields("ended", 2**53 - 1)},
+    }
+    number = int.from_bytes(current[-32:], "little") + L
+    make = lambda **changes: notice(**{**dict(kind=1, seed=seed, number=5, issued=now, expires=now + month, **shown), **changes}).hex()
+    bad = {
+        "a signature that was changed": (current[:-64] + bytes([current[-64] ^ 1]) + current[-63:]).hex(),
+        "a second signature for the same words": (current[:-32] + number.to_bytes(32, "little")).hex(),
+        "signed by another key": (current[:-64] + notice(1, other, 1800000000123, now, now + month, **shown)[-64:]).hex(),
+        "a changed number": (current[:40] + bytes([current[40] ^ 1]) + current[41:]).hex(),
+        "one byte too many": (current + b"\0").hex(), "one byte too few": current[:-1].hex(), "nothing": "",
+        "a kind nobody knows": make(kind=4), "number 0": make(number=0), "a number that is too large": make(number=2**53),
+        "current for ever": make(expires=0), "current for too long": make(expires=now + 366 * 86400 + 1), "over before it began": make(expires=now),
+        "current without an object": make(root=""), "current without a name": make(title=""), "current without files": make(files=0),
+        "withdrawn with an end": make(kind=2, meta="", size=0, files=0, title=""), "ended with an object": notice(3, seed, 5, now, root=root).hex(),
+        "text that is no text": make(change=lambda body: body.replace("\u00e9".encode(), b"\xff\xfe")),
+        "a zero inside of text": make(title="a\0b"), "a channel name that is too long": make(name="n" * 65),
+    }
+    lead = f"pudn://channel/v1/{key}"
+    link = lambda text, **more: {"text": text, "key": key, "at": 0, "name": "", "relays": [], "peers": [], **more}
+    return {
+        "key": key, "place": hashlib.sha256(f"PUDN-CHANNEL-V1|{key}".encode()).hexdigest(), "notices": good, "badNotices": bad,
+        # Each one takes the place of every one before it
+        "order": [make(number=4), make(number=5), notice(2, seed, 5, now, root=root).hex(), make(number=6), notice(3, seed, 1, now).hex(),
+                  notice(3, seed, 1, now, name="Gone").hex()],
+        "links": {
+            "only a key": link(lead), "with everything": link(f"{lead}?at=1800000000123&name=Ana%20B&relay=192.0.2.7:47790&peer=192.0.2.8:47700&later=1",
+                                                               at=1800000000123, name="Ana B", relays=["192.0.2.7:47790"], peers=["192.0.2.8:47700"]),
+            "behind a web address": link(f"https://example.org/read#channel/v1/{key}?at=7", at=7), "a number that is none": link(f"{lead}?at=7x")},
+        "badLinks": {"empty": "", "a short key": lead[:-1], "a long key": lead + "0", "large letters": f"pudn://channel/v1/{'AB' * 32}",
+                     "an object": f"pudn://v1/{ID}{root}?root={root}"},
+    }
+
+
 def every():
     good_links, bad_links = links()
     good_descriptors, bad_descriptors = descriptors()
     return {
         "version": 1, "links": good_links, "badLinks": bad_links, "descriptors": good_descriptors, "badDescriptors": bad_descriptors,
-        "publisherSeed": bytes(range(32)).hex(), "session": handshake(), "meeting": meeting(), "sending": sending(),
+        "publisherSeed": bytes(range(32)).hex(), "session": handshake(), "meeting": meeting(), "sending": sending(), "channels": channels(),
     }
 
 
