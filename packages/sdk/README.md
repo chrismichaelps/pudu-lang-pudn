@@ -205,6 +205,14 @@ The `pudn` session serves HTTP on `127.0.0.1` at the gateway port. Routes are de
   - `GET` and `DELETE /v1/objects/{id}`, `GET /v1/objects/{id}/files`, `GET /v1/objects/{id}/descriptor`, `POST /v1/objects/{id}/pause`, `POST /v1/objects/{id}/resume`, `POST /v1/objects/{id}/peers`, `POST /v1/objects/{id}/sources` (body `{"web":"URL"}`), `POST /v1/objects/{id}/select`
 - `/stream/<token>/<id>/<file path>` needs no header and supports HTTP ranges. Media players can use it directly. Both HTTP servers open only video, audio, images except SVG, PDF, plain text, WebVTT, and JSON in place; every other published type is sent as a download, and every file except PDF carries a Content-Security-Policy sandbox header.
 
+### Drops and events
+
+Under `/v1`, the session answers `GET /drops` with the drops, their guests, and every contact, as `pudn_session_drops_json` produces them. `POST /drops/{action}` carries out one action on a drop, where the action is `send`, `close`, `contact`, or `forget`, and the body is the request of that action, as `pudn_session_drop` reads it. Every drops route needs the bearer token, and a method other than the one named is refused with 405. Both routes are in `gateway.c`, and the actions are declared in `pudn_sdk.h`.
+
+The event stream at `GET /events` names each feed. A change of the objects is sent as the event `objects`, and a change of the drops as the event `drops`, whose data is the JSON of `pudn_session_drops_json`. The routes and the event are served by `gateway.c`, and the content is produced by `drop.c`.
+
+`pudn send --to` reads its words in a fixed order. A code is read as a code and an identifier as an identifier before any name is tried. A name counts only when exactly one device or contact has it. When several share it, the command refuses and asks for the identifier, so that a device of a circle cannot take the place of a contact by taking its name.
+
 ## Tests
 
 ```bash

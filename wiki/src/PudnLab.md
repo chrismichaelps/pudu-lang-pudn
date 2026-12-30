@@ -45,7 +45,18 @@ The Linux walls were checked for syntax on the machine where this page was writt
 
 The laboratory measures what the adapters and scenarios describe. A criterion holds for the scenarios it names and the programs it runs; it does not prove the absence of defects elsewhere. Simulated results describe the model, and their agreement with real runs is a claim that each run must state.
 
+## Sending
+
+The laboratory tests sending as well as the peer protocol. The file `src/security/sending.c` holds nine attacks against a box and nine against a circle, which are the two victims of the sending security table. Each attack has a name, a short description, its victim, and the function that performs it. Against a box the attacks send a call with another code, callers who want something else, a number other than the one promised, offers that break a rule, good offers with bytes changed, a link for something other than was agreed, a link that sends the taker to its own network, a message without an end, and sixty guests who greet and say nothing. Against a circle they send a call with another code, a member that claims to be another one, a member that claims to be the keeper, a member that becomes another device, devices without a usable address, good devices with bytes changed, more devices than a circle holds, a device that changes 3,000 times, and a message without an end. The circle is described in [[subsystems/Circles]].
+
+The file `src/wire/sending.c` is a second implementation of the codes, places, and check digits of sending, written apart from the engine. The file `src/wire/vectors.c` checks it against the sending group of the published vectors in `packages/conformance/vectors.json`. That check makes 18 judgments: seven codes, six refused codes, two devices, and the commitment, the seal, and the six check digits of one conversation. Running `pssl conformance --only serialization` reports 74 published examples of all groups as fitting, none as not fitting, and two left for other implementations to judge.
+
+The fuzz targets named `invitation` exist in the engine and in the laboratory's own parsers. The engine target is in `fuzz/engine.c` and the own target in `fuzz/own.c`, and the corpus of both is `corpus/invitation`. The adapters `box` and `circle` in `adapters/pudn.json` start the engine's box and circle commands, which are the programs the sending attacks speak to.
+
+The conformance suite holds four tests of sending, named in `src/run/conformance.c`: `invitation` (nobody gives without the code), `commitment` (a number that was not promised ends the conversation), `agreement` (only what was agreed to is taken), and `membership` (no device takes the place of another).
+
 ## Referenced by
 
 - [[src/_MOC]]
 - [[grammar/c]]
+- [[subsystems/Circles]]

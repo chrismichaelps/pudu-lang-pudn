@@ -34,7 +34,7 @@ After the handshake, a session serves only the object whose link was proven. Req
 
 Each frame after the handshake is sealed with ChaCha20-Poly1305. The frame on the wire is a 4-byte length of the ciphertext, followed by a 6-byte header, followed by the ciphertext. The ciphertext length includes the 16-byte authentication tag. The header holds the kind (1 byte), the flags (1 byte), and the length of the plain body before compression (4 bytes). The 6 header bytes are the additional data for the seal. The nonce is 4 zero bytes followed by an 8-byte little-endian counter, which starts at zero for each direction. A frame that does not open ends the connection. The reference implementation is `peer.py` in this folder.
 
-Flag 1 means that the plain body was compressed, as described below. All other flags are 0.
+Flag 1 means that the plain body was compressed, as described below. All other flags are 0. A frame with a flag bit that is not defined, or with flag 1 when compression was not agreed, is refused with an integrity error, and the reader returns that error to its caller, which ends the exchange (`secure_wire.c`).
 
 ## Messages
 

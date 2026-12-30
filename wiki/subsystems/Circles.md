@@ -12,7 +12,7 @@ A circle is a set of devices that see each other wherever they are. It is the pa
 
 One device keeps the circle. It opens an invitation with a code of the long form, and other devices join with that code or with a link that carries `circle=1`. The keeper holds the list in a drop of the meet way, which keeps devices where a single send keeps guests. A member announces itself with its kind, name, and address. The keeper answers after each change with the whole list of the other devices, so every member learns who is present.
 
-The identifier of a device is the first 16 hexadecimal digits of the SHA-256 digest of `PUDN-DEVICE-V1|` followed by the code of the device's own address. The keeper refuses an identifier that another line already holds, and its own. The address is an invitation to an inbox that lasts for one visit.
+The identifier of a device is the first 16 hexadecimal digits of the SHA-256 digest of `PUDN-DEVICE-V1|` followed by the code of the device's own address. The keeper refuses an identifier that another line already holds, and its own. The address is an invitation to an inbox that lasts for one visit. The keeper closes its inbox however the circle ends, and inboxes are left out of saved drops. A device asks the person before it joins a circle from a link.
 
 ## Presence
 
