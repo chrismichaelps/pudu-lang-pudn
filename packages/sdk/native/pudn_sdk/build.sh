@@ -50,7 +50,7 @@ done
 rm -f "${OUT_DIR}/libpudn_sdk.a"
 ar rcs "${OUT_DIR}/libpudn_sdk.a" "${OBJECTS[@]}"
 if [[ -f "${SDK_DIR}/src/cli.c" ]]; then
-  "${CC_BIN}" "${FLAGS[@]}" "${FEATURES[@]}" "${INCLUDES[@]}" "${SDK_DIR}/src/cli.c" "${OUT_DIR}/libpudn_sdk.a" "${LIBRARIES[@]}" -o "${OUT_DIR}/pudn"
+  "${CC_BIN}" "${FLAGS[@]}" "${FEATURES[@]}" "${INCLUDES[@]}" "${SDK_DIR}/src/cli.c" "${SDK_DIR}/src/cli_send.c" "${OUT_DIR}/libpudn_sdk.a" "${LIBRARIES[@]}" -o "${OUT_DIR}/pudn"
 fi
 rm -rf "${OUT_DIR}/obj"
 echo "Built ${OUT_DIR}/libpudn_sdk.${EXT}, libpudn_sdk.a, and pudn"

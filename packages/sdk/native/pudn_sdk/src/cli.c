@@ -22,45 +22,12 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
-#include "engine.h"
+#include "cli.h"
 
 #define CLI_START_TRIES 100
 #define CLI_POLL_US 200000
 #define CLI_REPLY_SEC 90
 #define DAEMON_FILE "daemon.json"
-
-typedef struct {
-  const char *operands[4];
-  int operand_count;
-  const char *to;
-  const char *name;
-  const char *output;
-  const char *relay;
-  const char *advertise;
-  const char *directory;
-  const char *block_size;
-  const char *port;
-  const char *gateway_port;
-  const char *down;
-  const char *up;
-  const char *files;
-  const char *web;
-  const char *certificate;
-  const char *key;
-  const char *rate;
-  const char *host_rate;
-  const char *host_connections;
-  const char *drain;
-  const char *status_port;
-  int json;
-  int sign;
-  int paused;
-  int detach;
-  int delete_data;
-  int print_only;
-  int no_discovery;
-  int local_only;
-} cli_args;
 
 typedef struct {
   const char *name;
@@ -69,6 +36,10 @@ typedef struct {
 } cli_flag;
 
 static const cli_flag FLAGS[] = {
+  { "--note", offsetof(cli_args, note), 1 }, { "--yes", offsetof(cli_args, yes), 0 },
+  { "--remember", offsetof(cli_args, remember), 0 }, { "--confirm", offsetof(cli_args, confirm), 0 },
+  { "--box", offsetof(cli_args, box), 0 }, { "--trust", offsetof(cli_args, trust), 0 },
+  { "--ask", offsetof(cli_args, ask), 0 }, { "--forget", offsetof(cli_args, forget), 0 },
   { "--to", offsetof(cli_args, to), 1 }, { "--name", offsetof(cli_args, name), 1 },
   { "--output", offsetof(cli_args, output), 1 }, { "-o", offsetof(cli_args, output), 1 },
   { "--relay", offsetof(cli_args, relay), 1 }, { "--advertise", offsetof(cli_args, advertise), 1 },
@@ -86,20 +57,20 @@ static const cli_flag FLAGS[] = {
   { "--no-discovery", offsetof(cli_args, no_discovery), 0 }, { "--local-only", offsetof(cli_args, local_only), 0 }
 };
 
-static volatile sig_atomic_t g_stop = 0;
+volatile sig_atomic_t g_stop = 0;
 
-static void on_signal(int sig) {
+void on_signal(int sig) {
   (void)sig;
   g_stop = 1;
 }
 
-static int fail(const char *text) {
+int fail(const char *text) {
   fprintf(stderr, "pudn: %s\n", text);
   return 1;
 }
 
 /* Text from other people must not reach the terminal as control codes */
-static void print_clean(FILE *out, const char *text) {
+void print_clean(FILE *out, const char *text) {
   for (const char *p = text; *p != '\0'; ++p) {
     fputc((unsigned char)*p < 0x20u || *p == 0x7F ? '?' : *p, out);
   }
@@ -115,7 +86,7 @@ static char *state_dir(void) {
   return set != NULL && set[0] == '/' ? sdk_strdup(set) : home_path(".pudn");
 }
 
-static char *absolute(const char *path) {
+char *absolute(const char *path) {
   char cwd[PATH_MAX];
   if (path[0] == '/') {
     return sdk_strdup(path);
@@ -140,7 +111,7 @@ static char *read_small(const char *dir, const char *leaf) {
 }
 
 /* Send one request to the daemon; returns its status, or -1 when it is not there */
-static int call_daemon(const char *method, const char *path, const char *body, char **out) {
+int call_daemon(const char *method, const char *path, const char *body, char **out) {
   char *dir = state_dir();
   char *token = dir != NULL ? read_small(dir, "token") : NULL;
   char *info = dir != NULL ? read_small(dir, DAEMON_FILE) : NULL;
@@ -244,7 +215,7 @@ static int report(int status, const char *text) {
   return rc;
 }
 
-static int request(const char *method, const char *path, const char *body, char **out) {
+int request(const char *method, const char *path, const char *body, char **out) {
   *out = NULL;
   if (!ensure_daemon()) {
     return fail("Could not start the daemon. See daemon.log in the state folder.");
@@ -252,7 +223,7 @@ static int request(const char *method, const char *path, const char *body, char 
   return report(call_daemon(method, path, body, out), *out);
 }
 
-static const char *human(uint64_t bytes, char out[24]) {
+const char *human(uint64_t bytes, char out[24]) {
   static const char *const UNITS[] = { "B", "KB", "MB", "GB", "TB" };
   double value = (double)bytes;
   size_t unit = 0u;
@@ -264,13 +235,13 @@ static const char *human(uint64_t bytes, char out[24]) {
   return out;
 }
 
-static uint64_t number(const pudn_json_doc *doc, const pudn_json_node *node, const char *key) {
+uint64_t number(const pudn_json_doc *doc, const pudn_json_node *node, const char *key) {
   uint64_t value = 0u;
   (void)pudn_json_u64(doc, node, key, &value);
   return value;
 }
 
-static const char *text_of(const pudn_json_doc *doc, const pudn_json_node *node, const char *key) {
+const char *text_of(const pudn_json_doc *doc, const pudn_json_node *node, const char *key) {
   const char *value = pudn_json_str(doc, node, key);
   return value != NULL ? value : "";
 }
@@ -332,7 +303,7 @@ static int follow(const char *id, wait_goal goal, char **out) {
 }
 
 /* Print one member of a JSON object, or all of it with --json */
-static int print_member(const cli_args *a, const char *text, const char *key) {
+int print_member(const cli_args *a, const char *text, const char *key) {
   pudn_json_doc *doc = pudn_json_parse(text, strlen(text));
   if (doc == NULL) {
     return fail("The daemon sent something unreadable.");
@@ -343,7 +314,7 @@ static int print_member(const cli_args *a, const char *text, const char *key) {
   return 0;
 }
 
-static char *member(const char *text, const char *key) {
+char *member(const char *text, const char *key) {
   pudn_json_doc *doc = text != NULL ? pudn_json_parse(text, strlen(text)) : NULL;
   char *copy = doc != NULL ? sdk_strdup(text_of(doc, pudn_json_root(doc), key)) : NULL;
   pudn_json_free(doc);
@@ -803,6 +774,10 @@ static const cli_command COMMANDS[] = {
   { "resume", 1, cmd_resume, "resume <id>", "Continue, or retry after an error" },
   { "remove", 1, cmd_remove, "remove <id> [--delete]", "Forget it; --delete also deletes a finished download" },
   { "limit", 0, cmd_limit, "limit [--down BYTES] [--up BYTES]", "Cap the speed per second; no value means none" },
+  { "send", 0, cmd_send, "send <file-or-folder>... [--to CODE|LINK|CONTACT] [--note TEXT]\n        [--remember] [--confirm] [--detach]", "Give it to somebody, wherever they are" },
+  { "receive", 0, cmd_receive, "receive [CODE|LINK] [--to DIR] [--remember] [--yes] [--box]", "Take what somebody gives; --box stays open for many" },
+  { "contacts", 0, cmd_contacts, "contacts [NAME|ID] [--name N] [--trust|--ask] [--forget]", "Show or change people met before" },
+  { "name", 1, cmd_name, "name <text>", "What others see when you meet" },
   { "create", 1, cmd_create, "create <file-or-folder> [-o out.pudn] [--sign]", "Write a descriptor without sharing" },
   { "verify", 2, cmd_verify, "verify <file.pudn> <file-or-folder>", "Check files against a descriptor" },
   { "daemon", 0, cmd_daemon, "daemon [--relay H:P,...] [--directory H:P,...] [--no-discovery]", "Run the session in the foreground" },
@@ -840,7 +815,7 @@ static int parse_args(int argc, char **argv, cli_args *a) {
       waiting = flag;
     } else if (flag != NULL) {
       *(int *)((char *)a + flag->offset) = 1;
-    } else if ((!literal && argv[i][0] == '-') || a->operand_count == 4) {
+    } else if ((!literal && argv[i][0] == '-') || a->operand_count == CLI_MOST_OPERANDS) {
       return 0;
     } else {
       a->operands[a->operand_count++] = argv[i];
