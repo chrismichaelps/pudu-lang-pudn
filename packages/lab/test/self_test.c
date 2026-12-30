@@ -1,0 +1,801 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Copyright (C) 2026 Chris M. Perez Santiago
+ *
+ * The laboratory is not trusted either. Its pieces are held against results
+ * that are known beforehand, and its checks against participants that are
+ * wrong on purpose: a check that never fails shows nothing.
+ *
+ * Started with --child, this program is the misbehaving program of its own tests.
+ */
+#include <arpa/inet.h>
+#include <errno.h>
+#include <math.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "digest.h"
+#include "run.h"
+
+static uint32_t g_checks = 0u;
+static uint32_t g_failed = 0u;
+static char g_self[LAB_PATH_BYTES];
+static char g_folder[LAB_PATH_BYTES];
+static const char *g_adapters = NULL;
+
+#define EXPECT(condition) expect((condition) != 0, #condition, __LINE__)
+
+static void expect(int ok, const char *what, int line) {
+  ++g_checks;
+
+  if (!ok) {
+    ++g_failed;
+    fprintf(stderr, "  line %d: %s\n", line, what);
+  }
+}
+
+/* Time and order */
+
+static void test_schedule(void) {
+  event_queue queue = { NULL, 0u, 0u, 0u };
+  lab_random random = lab_random_from(1u, "schedule");
+  sim_event e;
+  uint64_t last = 0u;
+  uint64_t last_order = 0u;
+  uint32_t count = 0u;
+
+  for (uint32_t i = 0u; i < 20000u; ++i) {
+    sim_event one = { .at = lab_random_below(&random, 500u), .a = i };
+
+    queue_push(&queue, one);
+  }
+
+  while (queue_pop(&queue, &e)) {
+    int in_order = e.at > last || (e.at == last && (count == 0u || e.order > last_order));
+
+    if (!in_order) {
+      EXPECT(in_order);
+      break;
+    }
+
+    last = e.at;
+    last_order = e.order;
+    ++count;
+  }
+
+  EXPECT(count == 20000u);
+  EXPECT(!queue_pop(&queue, &e));
+  lab_free(queue.events);
+}
+
+/* The same numbers for the same seed, with the first ones known, as they must not change between versions */
+static void test_random(void) {
+  lab_random one = lab_random_from(7u, "lines");
+  lab_random two = lab_random_from(7u, "lines");
+  lab_random other = lab_random_from(7u, "faults");
+  uint32_t same = 0u;
+  uint32_t hits = 0u;
+  uint32_t buckets[10] = { 0u };
+
+  for (uint32_t i = 0u; i < 1000u; ++i) {
+    uint64_t value = lab_random_next(&one);
+
+    EXPECT(value == lab_random_next(&two));
+    same += value == lab_random_next(&other);
+  }
+
+  EXPECT(same == 0u);
+
+  for (uint32_t i = 0u; i < 100000u; ++i) {
+    hits += (uint32_t)lab_random_chance(&one, 0.3);
+    buckets[lab_random_below(&one, 10u)]++;
+  }
+
+  EXPECT(hits > 29000u && hits < 31000u);
+
+  for (uint32_t i = 0u; i < 10u; ++i) {
+    EXPECT(buckets[i] > 9500u && buckets[i] < 10500u);
+  }
+
+  EXPECT(lab_random_below(&one, 1u) == 0u);
+  EXPECT(!lab_random_chance(&one, 0.0) && lab_random_chance(&one, 1.0));
+}
+
+/* Lines, against what arithmetic says */
+
+typedef struct {
+  uint32_t lost, twice, late, damaged, out_of_order;
+  uint64_t last;
+  double delay;
+  line_counts counts;
+} line_result;
+
+static line_result send_many(const lab_link *link, uint32_t messages, uint64_t bytes, uint64_t gap, int reliable) {
+  line_state state = { 0u, 0u, 0u, 0u };
+  lab_random random = lab_random_from(3u, "test");
+  line_result r;
+  uint64_t before = 0u;
+  uint64_t sender_free = 0u;
+
+  memset(&r, 0, sizeof(r));
+
+  for (uint32_t i = 0u; i < messages; ++i) {
+    uint64_t now = i * gap;
+    transit t = line_send(link, &state, now, bytes, &sender_free, 0u, reliable, &random, &r.counts);
+
+    r.lost += t.lost;
+    r.twice += t.twice;
+    r.late += t.late;
+    r.damaged += t.damaged;
+
+    if (!t.lost) {
+      r.out_of_order += t.arrives < before && !t.late;
+      before = t.late ? before : t.arrives;
+      r.last = t.arrives > r.last ? t.arrives : r.last;
+      r.delay += (double)(t.arrives - now) / messages;
+    }
+  }
+
+  return r;
+}
+
+static void test_lines(void) {
+  /* 100 messages of 10,000 bytes at 1,000,000 bytes per second take one second, and the last needs 50 ms more to arrive */
+  lab_link narrow = { .bandwidth = 1000000u, .latency = 50u * LAB_MS, .mtu = 1500u };
+  line_result r = send_many(&narrow, 100u, 10000u, 0u, 1);
+
+  EXPECT(r.last > 1040u * LAB_MS && r.last < 1110u * LAB_MS);
+  EXPECT(r.counts.bytes_sent >= 1000000u && r.counts.bytes_sent < 1060000u);
+  EXPECT(r.lost == 0u && r.twice == 0u && r.late == 0u && r.damaged == 0u && r.out_of_order == 0u);
+
+  lab_link distant = { .latency = 80u * LAB_MS, .mtu = 1500u };
+
+  r = send_many(&distant, 100u, 100u, 10u * LAB_MS, 1);
+  EXPECT(fabs(r.delay - 80.0 * LAB_MS) < 1.0 * LAB_MS);
+
+  /* A datagram that is lost stays lost; a reliable line sends it again, later */
+  lab_link lossy = { .latency = 10u * LAB_MS, .loss = 0.1, .mtu = 1500u };
+
+  r = send_many(&lossy, 20000u, 500u, LAB_MS, 0);
+  EXPECT(r.lost > 1800u && r.lost < 2200u);
+  r = send_many(&lossy, 20000u, 500u, LAB_MS, 1);
+  EXPECT(r.lost == 0u && r.counts.packets_dropped > 1800u && r.counts.packets_resent == r.counts.packets_dropped);
+  EXPECT(r.delay > 11.0 * LAB_MS);
+
+  lab_link every = { .drop_every = 10u, .mtu = 1500u };
+
+  r = send_many(&every, 1000u, 500u, LAB_MS, 0);
+  EXPECT(r.lost == 100u);
+
+  lab_link odd = { .latency = 20u * LAB_MS, .duplicate = 0.2, .reorder = 0.1, .corrupt = 0.05, .message_loss = 0.02, .mtu = 1500u };
+
+  r = send_many(&odd, 20000u, 500u, LAB_MS, 1);
+  EXPECT(r.twice > 3600u && r.twice < 4400u);
+  EXPECT(r.late > 1700u && r.late < 2300u);
+  EXPECT(r.damaged > 850u && r.damaged < 1150u);
+  EXPECT(r.lost > 300u && r.lost < 500u);
+  EXPECT(r.out_of_order == 0u);
+
+  lab_link shaken = { .latency = 20u * LAB_MS, .jitter = 15u * LAB_MS, .mtu = 1500u };
+
+  r = send_many(&shaken, 5000u, 500u, LAB_MS, 1);
+  EXPECT(r.out_of_order == 0u);
+}
+
+/* Documents */
+
+static lab_scenario *read_scenario(const char *text, char why[256]) {
+  char reason[160] = "";
+  json *document = json_read(text, strlen(text), reason);
+
+  (void)lab_format(why, 256u, "%s", reason);
+
+  return document != NULL ? scenario_from(document, why) : NULL;
+}
+
+#define SCENARIO(more) \
+  "{\"schema\":1,\"id\":\"t\",\"title\":\"t\",\"category\":\"functional\",\"mode\":\"logical\",\"object\":{\"size\":1000000,\"blockSize\":10000}," \
+  "\"participants\":[{\"group\":\"a\",\"roles\":[\"producer\"]},{\"group\":\"b\",\"roles\":[\"peer\"],\"count\":5}]" more "}"
+
+static void test_documents(void) {
+  static const char *const WRONG[] = {
+    "", "[]", "{", "{\"schema\":2}", "{\"schema\":1,\"id\":\"A\"}", SCENARIO(",\"nobody\":1"), SCENARIO(",\"seed\":-1"), SCENARIO(",\"seed\":1.5"), SCENARIO(",\"timeoutMs\":0"),
+    SCENARIO(",\"links\":[{\"with\":{\"loss\":2}}]"), SCENARIO(",\"links\":[{\"profile\":\"moon\"}]"), SCENARIO(",\"links\":[{\"from\":\"x\"}]"),
+    SCENARIO(",\"faults\":[{\"action\":\"explode\",\"group\":\"b\"}]"), SCENARIO(",\"faults\":[{\"action\":\"stop\"}]"), SCENARIO(",\"invariants\":[\"converges\"]"),
+    SCENARIO(",\"invariants\":[\"luck\"]"), SCENARIO(",\"seed\":1,\"seed\":2"), SCENARIO(",\"limits\":{\"connections\":1000}"), SCENARIO(",\"expect\":[{\"min\":1}]")
+  };
+  char why[256] = "";
+  lab_scenario *s = read_scenario(SCENARIO(""), why);
+
+  EXPECT(s != NULL && s->node_count == 6u && s->groups[1].first == 1u);
+  scenario_free(s);
+
+  for (uint32_t i = 0u; i < LAB_COUNT(WRONG); ++i) {
+    why[0] = '\0';
+    s = read_scenario(WRONG[i], why);
+
+    if (s != NULL || why[0] == '\0') {
+      fprintf(stderr, "  accepted or refused without a reason: %s\n", WRONG[i]);
+    }
+
+    EXPECT(s == NULL && why[0] != '\0');
+    scenario_free(s);
+  }
+
+  /* Written twice it stays the same, whatever the spacing was */
+  char reason[160];
+  static const char LOOSE[] = "{ \"b\" : [1, 2.50 ,-3e2,true,null], \"a\":{\"x\":\"\\u00e9\\n\"}}";
+  json *one = json_read(LOOSE, sizeof(LOOSE) - 1u, reason);
+  lab_text first = { NULL, 0u, 0u };
+  lab_text second = { NULL, 0u, 0u };
+
+  EXPECT(one != NULL);
+  json_write(&first, one, 1);
+
+  json *two = json_read(first.data, first.len, reason);
+
+  EXPECT(two != NULL);
+  json_write(&second, two, 1);
+  EXPECT(first.len == second.len && memcmp(first.data, second.data, first.len) == 0);
+  json_free(one);
+  json_free(two);
+  lab_text_free(&first);
+  lab_text_free(&second);
+
+  /* Changes by place */
+  json *document = json_read(SCENARIO(""), sizeof(SCENARIO("")) - 1u, reason);
+
+  EXPECT(scenario_change(document, "participants.1.count", "9", why) == 0);
+  EXPECT(scenario_change(document, "participants.*.region", "2", why) == 0);
+  EXPECT(scenario_change(document, "participants.7.count", "9", why) != 0);
+  EXPECT(scenario_change(document, "limits.window", "4", why) == 0);
+  s = scenario_from(document, why);
+  EXPECT(s != NULL && s->groups[1].count == 9u && s->groups[0].region == 2u && s->limits.window == 4u);
+  scenario_free(s);
+}
+
+static void test_joining(void) {
+  static const char BASE[] = SCENARIO(",\"seed\":5");
+  static const char CHILD[] = "{\"extends\":\"base.json\",\"id\":\"child\",\"object\":{\"size\":5}}";
+  static const char LOOP[] = "{\"extends\":\"loop.json\"}";
+  static const char AWAY[] = "{\"extends\":\"../../etc/hosts\"}";
+  char path[LAB_PATH_BYTES];
+  char why[256] = "";
+
+  lab_join(path, g_folder, "base.json");
+  EXPECT(lab_write_file(path, BASE, sizeof(BASE) - 1u, 0600u) == 0);
+  lab_join(path, g_folder, "loop.json");
+  EXPECT(lab_write_file(path, LOOP, sizeof(LOOP) - 1u, 0600u) == 0);
+  EXPECT(scenario_load(path, why) == NULL);
+  lab_join(path, g_folder, "away.json");
+  EXPECT(lab_write_file(path, AWAY, sizeof(AWAY) - 1u, 0600u) == 0);
+  EXPECT(scenario_load(path, why) == NULL && strstr(why, "outside") != NULL);
+  lab_join(path, g_folder, "child.json");
+  EXPECT(lab_write_file(path, CHILD, sizeof(CHILD) - 1u, 0600u) == 0);
+
+  lab_scenario *s = scenario_load(path, why);
+
+  EXPECT(s != NULL && strcmp(s->id, "child") == 0 && s->seed == 5u && s->object_bytes == 5u && s->block_bytes == 10000u);
+  scenario_free(s);
+}
+
+/* Simulations, and participants that are wrong on purpose */
+
+static check_status simulate(const char *text, const char *check, char trace[65], lab_result **keep) {
+  char why[256] = "";
+  lab_scenario *s = read_scenario(text, why);
+  check_status found = CHECK_NOT_EXECUTED;
+
+  if (s == NULL) {
+    fprintf(stderr, "  %s\n", why);
+
+    return CHECK_ENVIRONMENT;
+  }
+
+  lab_result *r = result_new(s, "experiment");
+
+  logical_run(s, NULL, 0u, r);
+
+  const json *report = result_json(r);
+  const json *checks = json_get(report, "checks");
+
+  for (const json *c = checks->first; c != NULL; c = c->next) {
+    for (uint32_t i = 0u; check != NULL && strcmp(json_str(c, "name", ""), check) == 0 && i < CHECK_COUNT; ++i) {
+      found = strcmp(json_str(c, "status", ""), STATUS_NAMES[i]) == 0 ? (check_status)i : found;
+    }
+  }
+
+  if (trace != NULL) {
+    (void)lab_format(trace, 65u, "%s", json_str(report, "trace", ""));
+  }
+
+  if (check == NULL) {
+    found = result_verdict(r);
+  }
+
+  if (keep != NULL) {
+    *keep = r;
+  } else {
+    result_free(r);
+  }
+
+  scenario_free(s);
+
+  return found;
+}
+
+static void test_repeatable(void) {
+  static const char TEXT[] = SCENARIO(",\"topology\":{\"kind\":\"mesh\"},\"links\":[{\"profile\":\"unstable\"}],\"seed\":11,"
+                                      "\"faults\":[{\"action\":\"crash\",\"group\":\"b\",\"count\":2,\"atMs\":900,\"forMs\":500}]");
+  static const char OTHER[] = SCENARIO(",\"topology\":{\"kind\":\"mesh\"},\"links\":[{\"profile\":\"unstable\"}],\"seed\":12,"
+                                       "\"faults\":[{\"action\":\"crash\",\"group\":\"b\",\"count\":2,\"atMs\":900,\"forMs\":500}]");
+  char one[65] = "1";
+  char two[65] = "2";
+  char three[65] = "3";
+
+  EXPECT(simulate(TEXT, NULL, one, NULL) == CHECK_PASSED);
+  EXPECT(simulate(TEXT, NULL, two, NULL) == CHECK_PASSED);
+  EXPECT(simulate(OTHER, NULL, three, NULL) == CHECK_PASSED);
+  EXPECT(strlen(one) == 64u && strcmp(one, two) == 0 && strcmp(one, three) != 0);
+}
+
+/* Each check has to notice the participant that breaks its rule, and only then may it be believed when it passes */
+static void test_checks_notice(void) {
+  static const char HEAD[] = "{\"schema\":1,\"id\":\"t\",\"title\":\"t\",\"category\":\"security\",\"mode\":\"logical\",\"timeoutMs\":600000,"
+                             "\"object\":{\"size\":2000000,\"blockSize\":20000},\"topology\":{\"kind\":\"mesh\"},\"links\":[{\"profile\":\"lan\"}],";
+  static const struct { const char *check; const char *right; const char *wrong; } CASES[] = {
+    { "verified-only",
+      "\"participants\":[{\"group\":\"a\",\"roles\":[\"producer\"]},{\"group\":\"x\",\"roles\":[\"producer\"],\"behaviour\":\"corrupt\"},{\"group\":\"b\",\"roles\":[\"peer\"],\"count\":4}]}",
+      "\"participants\":[{\"group\":\"a\",\"roles\":[\"producer\"]},{\"group\":\"x\",\"roles\":[\"producer\"],\"behaviour\":\"corrupt\"},"
+      "{\"group\":\"b\",\"roles\":[\"peer\"],\"count\":4,\"defects\":[\"no-verify\"]}]}" },
+    { "identity",
+      "\"participants\":[{\"group\":\"a\",\"roles\":[\"producer\"]},{\"group\":\"x\",\"roles\":[\"producer\"],\"behaviour\":\"substitute\"},{\"group\":\"b\",\"roles\":[\"peer\"],\"count\":4}]}",
+      "\"participants\":[{\"group\":\"a\",\"roles\":[\"producer\"]},{\"group\":\"x\",\"roles\":[\"producer\"],\"behaviour\":\"substitute\"},"
+      "{\"group\":\"b\",\"roles\":[\"peer\"],\"count\":4,\"defects\":[\"no-verify\"]}]}" },
+    { "authorized",
+      "\"participants\":[{\"group\":\"a\",\"roles\":[\"producer\"]},{\"group\":\"x\",\"roles\":[\"consumer\"],\"behaviour\":\"intruder\",\"withoutLink\":true},{\"group\":\"b\",\"roles\":[\"peer\"]}]}",
+      "\"participants\":[{\"group\":\"a\",\"roles\":[\"producer\"],\"defects\":[\"no-auth\"]},{\"group\":\"x\",\"roles\":[\"consumer\"],\"behaviour\":\"intruder\",\"withoutLink\":true},"
+      "{\"group\":\"b\",\"roles\":[\"peer\"]}]}" }
+  };
+
+  for (uint32_t i = 0u; i < LAB_COUNT(CASES); ++i) {
+    lab_text right = { NULL, 0u, 0u };
+    lab_text wrong = { NULL, 0u, 0u };
+
+    lab_printf(&right, "%s%s", HEAD, CASES[i].right);
+    lab_printf(&wrong, "%s%s", HEAD, CASES[i].wrong);
+
+    check_status first = simulate(right.data, CASES[i].check, NULL, NULL);
+    check_status second = simulate(wrong.data, CASES[i].check, NULL, NULL);
+
+    if (first != CHECK_PASSED || second != CHECK_FAILED) {
+      fprintf(stderr, "  %s: %s for the right one, %s for the wrong one\n", CASES[i].check, STATUS_NAMES[first], STATUS_NAMES[second]);
+    }
+
+    EXPECT(first == CHECK_PASSED);
+    EXPECT(second == CHECK_FAILED);
+    lab_text_free(&right);
+    lab_text_free(&wrong);
+  }
+}
+
+/* What the numbers of a transfer have to be: 1,000,000 bytes to five, and never less than that on the lines */
+static void test_accounting(void) {
+  static const char TEXT[] = SCENARIO(",\"topology\":{\"kind\":\"star\"},\"links\":[{\"with\":{\"bandwidth\":10000000,\"latencyMs\":10}}]");
+  lab_result *r = NULL;
+  double value = 0.0;
+
+  EXPECT(simulate(TEXT, NULL, NULL, &r) == CHECK_PASSED);
+  EXPECT(result_metric_get(r, "sim_transfer_verified_bytes", &value) && value == 5000000.0);
+  EXPECT(result_metric_get(r, "sim_network_bytes_sent", &value) && value > 5000000.0 && value < 6000000.0);
+  EXPECT(result_metric_get(r, "sim_transfer_completed", &value) && value == 5.0);
+  EXPECT(result_metric_get(r, "sim_transfer_duration", &value) && value > 100.0);
+  result_free(r);
+}
+
+/* Reports */
+
+static void test_reports(void) {
+  lab_result *r = result_new(NULL, "test");
+  static const char *const COLUMNS[] = { "one", "two", NULL };
+  double value = 0.0;
+
+  EXPECT(result_verdict(r) == CHECK_NOT_EXECUTED);
+  result_check(r, "a", CHECK_UNSUPPORTED, EVIDENCE_SIMULATED, "x");
+  EXPECT(result_verdict(r) == CHECK_UNSUPPORTED);
+  result_check(r, "b", CHECK_PASSED, EVIDENCE_SIMULATED, "=1+1,\"quoted\" | cell \x1b[31m");
+  EXPECT(result_verdict(r) == CHECK_PASSED);
+  result_check(r, "c", CHECK_NOT_EXECUTED, EVIDENCE_SIMULATED, "x");
+  EXPECT(result_verdict(r) == CHECK_NOT_EXECUTED);
+  result_check(r, "d", CHECK_INCONCLUSIVE, EVIDENCE_SIMULATED, "x");
+  EXPECT(result_verdict(r) == CHECK_INCONCLUSIVE);
+  result_check(r, "e", CHECK_ENVIRONMENT, EVIDENCE_SIMULATED, "x");
+  EXPECT(result_verdict(r) == CHECK_ENVIRONMENT);
+  result_check(r, "f", CHECK_FAILED, EVIDENCE_SIMULATED, "x");
+  EXPECT(result_verdict(r) == CHECK_FAILED && result_exit(CHECK_FAILED) == 1 && result_exit(CHECK_PASSED) == 0);
+  result_metric(r, "m", 1.25, "s", EVIDENCE_SIMULATED);
+  EXPECT(result_metric_get(r, "m", &value) && value == 1.25);
+
+  json *row = table_row(result_table(r, "Table", COLUMNS));
+
+  json_add(row, json_text("first"));
+  json_add(row, json_whole(77u));
+
+  /* Every format tells the same, and none lets through what a terminal would obey */
+  for (uint32_t i = 0u; REPORT_FORMATS[i] != NULL; ++i) {
+    lab_text out = { NULL, 0u, 0u };
+
+    report_make(REPORT_FORMATS[i])(&out, result_json(r));
+    lab_put(&out, "", 1u);
+    EXPECT(strstr(out.data, "failed") != NULL && strstr(out.data, "1.25") != NULL && strstr(out.data, "77") != NULL);
+    EXPECT(strchr(out.data, 0x1b) == NULL);
+    lab_text_free(&out);
+  }
+
+  EXPECT(report_make("pdf") == NULL);
+  result_free(r);
+
+  double values[] = { 4.0, 1.0, 3.0, 2.0 };
+  lab_summary s = summary_of(values, 4u);
+
+  EXPECT(s.mean == 2.5 && s.median == 2.5 && s.least == 1.0 && s.most == 4.0 && fabs(s.deviation - 1.2909944) < 1e-6);
+}
+
+/* Examples whose results are published */
+static void test_digests(void) {
+  char hex[65];
+  char many[65];
+  sha256 s;
+  uint8_t digest[32];
+
+  sha256_hex("abc", 3u, hex);
+  EXPECT(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+  sha256_begin(&s);
+
+  for (uint32_t i = 0u; i < 1000u; ++i) {
+    sha256_add(&s, "abcdefg", 7u);
+  }
+
+  sha256_end(&s, digest);
+  lab_hex(digest, sizeof(digest), hex);
+
+  lab_text text = { NULL, 0u, 0u };
+
+  for (uint32_t i = 0u; i < 1000u; ++i) {
+    lab_puts(&text, "abcdefg");
+  }
+
+  sha256_hex(text.data, text.len, many);
+  EXPECT(strcmp(hex, many) == 0);
+  lab_text_free(&text);
+}
+
+/* Programs */
+
+static int child(const char *what) {
+  if (strcmp(what, "say") == 0) {
+    puts("ready");
+
+    return getenv("HOME") == NULL ? 7 : 8;
+  }
+
+  if (strcmp(what, "flood") == 0) {
+    for (uint32_t i = 0u; i < 200000u; ++i) {
+      puts("more and more and more");
+    }
+
+    return 0;
+  }
+
+  if (strcmp(what, "crash") == 0) {
+    (void)raise(SIGSEGV);
+  }
+
+  if (strcmp(what, "stubborn") == 0) {
+    (void)signal(SIGTERM, SIG_IGN);
+    puts("ready");
+    fflush(stdout);
+  }
+
+  if (strcmp(what, "spin") == 0) {
+    for (volatile uint64_t i = 0u;; i = i + 1u) {
+    }
+  }
+
+  if (strcmp(what, "hungry") == 0) {
+    for (uint32_t i = 0u; i < 4000u; ++i) {
+      volatile char *more = (volatile char *)malloc(1u << 20);
+
+      if (more == NULL) {
+        return 9;
+      }
+
+      for (uint32_t at = 0u; at < 1u << 20; at += 512u) {
+        more[at] = (char)(at / 512u + i);
+      }
+
+      lab_sleep_us(2u * LAB_MS);
+    }
+  }
+
+  if (strcmp(what, "outside") == 0) {
+    const char *path = getenv("OUTSIDE");
+    FILE *fp = fopen(path != NULL ? path : "/nowhere", "w");
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9u) };
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+
+    /* An address kept for documents, which leads nowhere */
+    to.sin_addr.s_addr = htonl(0xc0000201u);
+
+    int sent = fd >= 0 && sendto(fd, "x", 1u, 0, (struct sockaddr *)&to, sizeof(to)) == 1;
+
+    printf("file %s, network %s\n", fp != NULL ? "written" : "refused", sent ? "reached" : "refused");
+
+    if (fp != NULL) {
+      fclose(fp);
+    }
+
+    return 0;
+  }
+
+  for (;;) {
+    lab_sleep_us(100u * LAB_MS);
+  }
+}
+
+static process_limits usual_limits(void) { return (process_limits){ .memory = 1u << 30, .processor = 20u, .open_files = 64u, .file_bytes = 0u, .output = 4096u }; }
+
+static lab_process *start_child(const char *what, process_limits limits, int isolated, const char *const *env) {
+  static const char *const NOTHING[] = { "PATH=/usr/bin:/bin", NULL };
+  const char *argv[] = { g_self, "--child", what, NULL };
+  process_plan plan = { what, argv, env != NULL ? env : NOTHING, g_folder, NULL, limits, isolated };
+  char why[256] = "";
+  lab_process *p = process_start(&plan, why);
+
+  if (p == NULL) {
+    fprintf(stderr, "  %s\n", why);
+  }
+
+  return p;
+}
+
+static void test_programs(void) {
+  size_t len = 0u;
+  lab_process *p = start_child("say", usual_limits(), 0, NULL);
+
+  EXPECT(p != NULL && process_wait(p, 10u * LAB_SECOND) == PROCESS_EXITED && process_status(p) == 7);
+
+  char *said = process_output(p, &len);
+
+  EXPECT(strcmp(said, "ready\n") == 0);
+  lab_free(said);
+  process_free(p);
+
+  p = start_child("flood", usual_limits(), 0, NULL);
+  EXPECT(process_wait(p, 20u * LAB_SECOND) == PROCESS_EXITED);
+  said = process_output(p, &len);
+  EXPECT(len <= 8192u);
+  lab_free(said);
+  process_free(p);
+
+  p = start_child("crash", usual_limits(), 0, NULL);
+  EXPECT(process_wait(p, 20u * LAB_SECOND) == PROCESS_CRASHED);
+  process_free(p);
+
+  p = start_child("stubborn", usual_limits(), 0, NULL);
+  said = process_wait_line(p, "ready", 10u * LAB_SECOND);
+  EXPECT(said != NULL);
+  lab_free(said);
+  EXPECT(process_wait(p, 100u * LAB_MS) == PROCESS_RUNNING);
+  EXPECT(process_stop(p, 300u * LAB_MS) == PROCESS_KILLED);
+  process_free(p);
+
+  process_limits small = usual_limits();
+
+  small.processor = 1u;
+  p = start_child("spin", small, 0, NULL);
+
+  process_state state = process_wait(p, 20u * LAB_SECOND);
+
+  EXPECT(state == PROCESS_OVER_LIMIT);
+  process_free(p);
+
+  small = usual_limits();
+  small.memory = 200u << 20;
+  p = start_child("hungry", small, 0, NULL);
+  state = process_wait(p, 60u * LAB_SECOND);
+  EXPECT(state == PROCESS_OVER_LIMIT);
+  EXPECT(process_measure(p).most_memory < 600u << 20);
+  process_free(p);
+  EXPECT(process_running_count() == 0u);
+}
+
+/* What the walls promise on this system is what they do */
+static void test_walls(void) {
+  uint32_t count = 0u;
+  const wall *walls = isolation_walls(&count);
+  char outside[LAB_PATH_BYTES + 16u];
+  size_t len = 0u;
+  int network = 0;
+  int files = 0;
+
+  for (uint32_t i = 0u; i < count; ++i) {
+    network |= strstr(walls[i].what, "network limited to this computer") != NULL && walls[i].state == WALL_YES;
+    files |= strstr(walls[i].what, "files written in the folder") != NULL && walls[i].state == WALL_YES;
+  }
+
+  (void)lab_format(outside, sizeof(outside), "OUTSIDE=%s-outside", g_folder);
+
+  const char *env[] = { "PATH=/usr/bin:/bin", outside, NULL };
+  lab_process *p = start_child("outside", usual_limits(), 1, env);
+
+  if (p == NULL) {
+    fprintf(stderr, "  isolation: not available here, so not tested\n");
+
+    return;
+  }
+
+  (void)process_wait(p, 10u * LAB_SECOND);
+
+  char *said = process_output(p, &len);
+
+  EXPECT(!files || strstr(said, "file refused") != NULL);
+  EXPECT(!network || strstr(said, "network refused") != NULL);
+  (void)unlink(outside + 8);
+  lab_free(said);
+  process_free(p);
+}
+
+/* A laboratory that was killed leaves a list, and the next one ends what is on it */
+static void test_leftovers(void) {
+  char ledger[LAB_PATH_BYTES];
+
+  lab_join(ledger, g_folder, "ledger");
+  process_ledger(ledger);
+
+  lab_process *p = start_child("stubborn", usual_limits(), 0, NULL);
+  char *said = process_wait_line(p, "ready", 10u * LAB_SECOND);
+
+  EXPECT(said != NULL && kill((pid_t)process_id(p), 0) == 0);
+  lab_free(said);
+  EXPECT(process_end_leftovers(ledger) == 1u);
+  EXPECT(process_wait(p, 5u * LAB_SECOND) != PROCESS_RUNNING);
+  process_free(p);
+  EXPECT(process_end_leftovers(ledger) == 0u);
+  process_ledger("");
+}
+
+/* Workspaces and secrets */
+
+static void test_workspace(void) {
+  lab_workspace w;
+  char why[256] = "";
+  char path[LAB_PATH_BYTES];
+  char run[LAB_PATH_BYTES];
+  char again[LAB_PATH_BYTES];
+  char mine[LAB_PATH_BYTES];
+
+  lab_join(path, g_folder, "full");
+  EXPECT(lab_make_folder(path) == 0);
+  lab_join(mine, path, "thesis.txt");
+  EXPECT(lab_write_file(mine, "mine", 4u, 0600u) == 0);
+  EXPECT(workspace_open(&w, path, why) != 0 && lab_exists(mine));
+  lab_join(path, g_folder, "ws");
+  EXPECT(workspace_open(&w, path, why) == 0 && workspace_open(&w, path, why) == 0);
+  EXPECT(workspace_run(&w, "a", run, why) == 0 && workspace_run(&w, "a", again, why) == 0 && strcmp(run, again) != 0);
+
+  clean_counts n = workspace_clean(&w, 1);
+
+  EXPECT(n.runs == 2u && !lab_exists(run));
+}
+
+static void test_secrets(void) {
+  char text[LAB_PATH_BYTES + 256u];
+  lab_text out = { NULL, 0u, 0u };
+  const char *home = getenv("HOME");
+
+  (void)lab_format(text, sizeof(text), "{\"link\":\"pudn://v1/abc?meta=1\", \"h\":\"Bearer 1234\"} %s/file token=99 end", home != NULL ? home : "");
+  redact(&out, text, strlen(text));
+  lab_put(&out, "", 1u);
+  EXPECT(strstr(out.data, "abc") == NULL && strstr(out.data, "1234") == NULL && strstr(out.data, "99") == NULL);
+  EXPECT(strstr(out.data, "\"h\"") != NULL && strstr(out.data, " end") != NULL);
+  EXPECT(home == NULL || strlen(home) < 2u || strstr(out.data, home) == NULL);
+  lab_text_free(&out);
+}
+
+/* A bundle that somebody changed is not run */
+static void test_bundles(void) {
+  lab_workspace w;
+  run_options options;
+  run_outcome out;
+  char why[256] = "";
+  char reason[160] = "";
+  char path[LAB_PATH_BYTES];
+  char bundle[LAB_PATH_BYTES];
+  static const char TEXT[] = SCENARIO(",\"links\":[{\"profile\":\"lan\"}]");
+
+  memset(&options, 0, sizeof(options));
+  lab_join(path, g_folder, "ws");
+  EXPECT(workspace_open(&w, path, why) == 0);
+  options.workspace = &w;
+  options.real.adapters = g_adapters;
+  options.real.trace_lines = 100u;
+  options.bundles = 1;
+  experiment_run(json_read(TEXT, sizeof(TEXT) - 1u, reason), "test", &options, &out);
+  EXPECT(out.verdict == CHECK_PASSED);
+  json_free(out.report);
+  lab_join(bundle, out.folder, "bundle");
+
+  lab_result *r = result_new(NULL, "replay");
+
+  replay_run(bundle, &options, r);
+  EXPECT(result_verdict(r) == CHECK_PASSED);
+  result_free(r);
+  lab_join(path, bundle, "scenario.json");
+  EXPECT(lab_write_file(path, TEXT, sizeof(TEXT) - 1u, 0600u) == 0);
+  r = result_new(NULL, "replay");
+  replay_run(bundle, &options, r);
+  EXPECT(result_verdict(r) == CHECK_ENVIRONMENT);
+  result_free(r);
+}
+
+/* The network mode asks first */
+static void test_permission(void) {
+  static const char TEXT[] = "{\"schema\":1,\"id\":\"t\",\"title\":\"t\",\"category\":\"network\",\"mode\":\"network\",\"object\":{\"link\":\"pudn://v1/x\"},"
+                             "\"participants\":[{\"group\":\"a\",\"implementation\":\"pudn\",\"roles\":[\"consumer\"]}]}";
+  char why[256] = "";
+  lab_scenario *s = read_scenario(TEXT, why);
+
+  EXPECT(s != NULL);
+
+  if (s != NULL) {
+    lab_result *r = result_new(s, "experiment");
+    real_options options = { .adapters = g_adapters, .folder = g_folder };
+
+    real_run(s, &options, r);
+    EXPECT(result_verdict(r) == CHECK_NOT_EXECUTED);
+    result_free(r);
+  }
+
+  scenario_free(s);
+}
+
+static const struct { const char *name; void (*run)(void); } TESTS[] = {
+  { "events come in the order of their time", test_schedule }, { "equal seeds give equal chance", test_random }, { "lines do what arithmetic says", test_lines },
+  { "documents are strict", test_documents }, { "documents join", test_joining }, { "a history repeats", test_repeatable }, { "checks notice what is wrong", test_checks_notice },
+  { "bytes add up", test_accounting }, { "reports agree", test_reports }, { "digests are the published ones", test_digests }, { "programs keep to their limits", test_programs },
+  { "walls hold", test_walls }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets },
+  { "bundles repeat and cannot be changed", test_bundles }, { "the network asks first", test_permission }
+};
+
+int main(int argc, char **argv) {
+  if (argc == 3 && strcmp(argv[1], "--child") == 0) {
+    return child(argv[2]);
+  }
+
+  if (argc != 3 || realpath(argv[0], g_self) == NULL || realpath(argv[1], g_folder) == NULL) {
+    fprintf(stderr, "Usage: %s FOLDER ADAPTERS\n", argv[0]);
+
+    return 2;
+  }
+
+  g_adapters = argv[2];
+
+  for (uint32_t i = 0u; i < LAB_COUNT(TESTS); ++i) {
+    uint32_t before = g_failed;
+    size_t memory = lab_memory_used();
+
+    TESTS[i].run();
+    expect(lab_memory_used() <= memory, "memory was given back", __LINE__);
+    printf("  [%s] %s\n", g_failed == before ? "OK" : "FAIL", TESTS[i].name);
+  }
+
+  printf("%u checks, %u failed\n", g_checks, g_failed);
+
+  return g_failed == 0u ? 0 : 1;
+}
