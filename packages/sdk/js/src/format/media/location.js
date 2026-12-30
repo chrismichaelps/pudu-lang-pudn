@@ -3,17 +3,21 @@
 // Where a photo or film was taken, as cameras write it into the file. Everything else stays as it
 // is and where it is, because a file is full of offsets that a shorter one would break.
 
-const MAX_PHOTO = 256 << 20;
-const MAX_INDEX = 64 << 20;
+import { PudnFormatError } from '../problem.js';
+import { detectMedia } from './index.js';
+
+const MAX_PART = 256 << 20;
 const MAX_VALUE = 256;
 const BLANK = 0x20;
+const CLOSERS = new Map([[0x22, 0x22], [0x27, 0x27], [0x3e, 0x3c]]);
 const GPS_POINTER = 0x8825;
 const POSITION = new Set([2, 4]); /* Latitude and longitude */
 const TYPE_BYTES = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
 const FILM_PLACE = /[+-]\d{2,6}(?:\.\d+)?[+-]\d{3,7}(?:\.\d+)?(?:[+-]\d+(?:\.\d+)?)?\//g;
 
 const ascii = (text) => Uint8Array.from(text, (letter) => letter.charCodeAt(0));
-const TAGS_AHEAD = ascii('Exif\0\0');
+const TAG_HEADS = [[0x49, 0x49, 42, 0], [0x4d, 0x4d, 0, 42]];
+const DESCRIBING = new Set(['moov', 'meta', 'uuid', 'udta']);
 const WRITTEN_OUT = ascii('exif:GPS');
 const PHOTO_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'mif1', 'msf1', 'avif']);
 
@@ -31,8 +35,6 @@ class Tags {
     this.bytes = bytes.subarray(base);
     this.isLittle = bytes[base] === 0x49;
   }
-
-  static fits(bytes, base) { return startsWith(bytes, [0x49, 0x49, 42, 0], base) || startsWith(bytes, [0x4d, 0x4d, 0, 42], base); }
 
   short(at) { return this.view.getUint16(at, this.isLittle); }
   long(at) { return this.view.getUint32(at, this.isLittle); }
@@ -76,62 +78,146 @@ class Tags {
   }
 }
 
-/* The same facts once more, as text: name="value" or <name>value</name> */
+/* The same facts once more, as text: name="value", name='value' or <name>value</name> */
 function blankWritten(bytes, at) {
   let from = at;
-  while (from < bytes.length && from < at + MAX_VALUE && bytes[from] !== 0x22 && bytes[from] !== 0x3e) from++;
-  const end = bytes.indexOf(bytes[from] === 0x22 ? 0x22 : 0x3c, from + 1);
+  while (from < bytes.length && from < at + MAX_VALUE && !CLOSERS.has(bytes[from])) from++;
+  const end = bytes.indexOf(CLOSERS.get(bytes[from]), from + 1);
   if (end < 0 || end - from > MAX_VALUE || bytes.subarray(from + 1, end).every((byte) => byte === BLANK)) return false;
   bytes.fill(BLANK, from + 1, end);
   return true;
 }
 
-function cleanPhoto(bytes) {
-  let found = Tags.fits(bytes, 0) && new Tags(bytes, 0).removePosition();
-  for (const at of positions(bytes, TAGS_AHEAD)) {
-    const base = at + TAGS_AHEAD.length;
-    if (Tags.fits(bytes, base)) found = new Tags(bytes, base).removePosition() || found;
+/* Tags carry their own header, whatever file they lie in */
+function cleanTags(bytes) {
+  let found = false;
+  for (const head of TAG_HEADS) {
+    for (const base of positions(bytes, head)) found = new Tags(bytes, base).removePosition() || found;
   }
+  return found;
+}
+
+function cleanWritten(bytes) {
+  let found = false;
   for (const at of positions(bytes, WRITTEN_OUT)) found = blankWritten(bytes, at) || found;
+  return found;
+}
+
+/** Turn each box of this kind that fits into one that readers skip. */
+function dropBoxes(bytes, kind) {
+  let found = false;
+  for (const at of positions(bytes, ascii(kind))) {
+    if (at < 4) continue;
+    const size = new DataView(bytes.buffer, bytes.byteOffset + at - 4, 4).getUint32(0);
+    if (size < 8 || at - 4 + size > bytes.length) continue;
+    bytes.set(ascii('free'), at);
+    bytes.fill(0, at + 4, at - 4 + size);
+    found = true;
+  }
   return found;
 }
 
 function cleanFilm(bytes) {
   const places = [...new TextDecoder('latin1').decode(bytes).matchAll(FILM_PLACE)];
   for (const { 0: place, index } of places) bytes.fill(BLANK, index, index + place.length);
-  return places.length > 0;
+  return [places.length > 0, dropBoxes(bytes, 'loci'), cleanWritten(bytes), cleanTags(bytes)].some(Boolean);
 }
 
-/** The index of a film, which may lie behind gigabytes of pictures. */
-async function findIndex(blob) {
+/** A photo may hold a film as well, the moment around it. */
+function cleanPhoto(bytes) {
+  let found = [cleanTags(bytes), cleanWritten(bytes)].some(Boolean);
+  for (const at of positions(bytes, ascii('moov'))) {
+    if (at < 4) continue;
+    const size = new DataView(bytes.buffer, bytes.byteOffset + at - 4, 4).getUint32(0);
+    if (size >= 8 && at - 4 + size <= bytes.length) found = cleanFilm(bytes.subarray(at - 4, at - 4 + size)) || found;
+  }
+  return found;
+}
+
+function checksum(bytes) {
+  let sum = 0xffffffff;
+  for (const byte of bytes) {
+    sum ^= byte;
+    for (let bit = 0; bit < 8; bit++) sum = (sum >>> 1) ^ (sum & 1 ? 0xedb88320 : 0);
+  }
+  return (sum ^ 0xffffffff) >>> 0;
+}
+
+/** The parts of this kind of picture end in a checksum, so only those that name places are touched. */
+function cleanChunks(bytes) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let found = false;
+  for (let at = 8; at + 12 <= bytes.length;) {
+    const end = at + 8 + view.getUint32(at);
+    if (end + 4 > bytes.length) break;
+    const kind = textAt(bytes, at + 4, 4);
+    const body = bytes.subarray(at + 8, end);
+    if (kind === 'zTXt' || (kind === 'iTXt' && body[body.indexOf(0) + 1] === 1)) throw unchecked();
+    if ((kind === 'eXIf' && cleanTags(body)) || (kind === 'iTXt' && cleanWritten(body))) {
+      view.setUint32(end, checksum(bytes.subarray(at + 4, end)));
+      found = true;
+    }
+    at = end + 4;
+  }
+  return found;
+}
+
+const unchecked = () => new PudnFormatError('whether this file names a place could not be checked');
+
+/** The parts of a film that describe it. They may lie behind gigabytes of pictures. */
+async function filmParts(blob) {
+  const parts = [];
   for (let at = 0; at + 8 <= blob.size;) {
     const head = new Uint8Array(await blob.slice(at, at + 16).arrayBuffer());
     const view = new DataView(head.buffer);
     const short = view.getUint32(0);
     const size = short === 1 && head.length === 16 ? Number(view.getBigUint64(8)) : short === 0 ? blob.size - at : short;
-    if (size < 8) return null;
-    if (textAt(head, 4, 4) === 'moov') return size <= MAX_INDEX ? { at, size, clean: cleanFilm } : null;
+    if (size < 8 || at + size > blob.size) throw unchecked();
+    if (DESCRIBING.has(textAt(head, 4, 4))) parts.push({ at, size, clean: cleanFilm });
     at += size;
   }
-  return null;
+  if (parts.length === 0) throw unchecked();
+  return parts;
 }
 
-async function findPart(blob) {
-  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
-  const isBoxed = textAt(head, 4, 4) === 'ftyp';
-  if (isBoxed && !PHOTO_BRANDS.has(textAt(head, 8, 4))) return findIndex(blob);
-  const isPhoto = isBoxed || startsWith(head, [0xff, 0xd8, 0xff]) || Tags.fits(head, 0);
-  return isPhoto && blob.size <= MAX_PHOTO ? { at: 0, size: blob.size, clean: cleanPhoto } : null;
+/** Factory for how each kind of file is looked through; the first that fits is taken. */
+const READERS = [
+  { fits: (head) => textAt(head, 4, 4) === 'ftyp' && !isPhotoBox(head), parts: filmParts },
+  { fits: (head) => startsWith(head, [0x89, 0x50, 0x4e, 0x47]), parts: (blob) => [{ at: 0, size: blob.size, clean: cleanChunks }] },
+  {
+    fits: (head) => isPhotoBox(head) || startsWith(head, [0xff, 0xd8, 0xff]) || TAG_HEADS.some((one) => startsWith(head, one)) || (textAt(head, 0, 4) === 'RIFF' && textAt(head, 8, 4) === 'WEBP'),
+    parts: (blob) => [{ at: 0, size: blob.size, clean: cleanPhoto }]
+  }
+];
+
+function isPhotoBox(head) {
+  if (textAt(head, 4, 4) !== 'ftyp') return false;
+  const end = Math.min(head.length, new DataView(head.buffer).getUint32(0));
+  for (let at = 8; at + 4 <= end; at += 4) if (at !== 12 && PHOTO_BRANDS.has(textAt(head, at, 4))) return true;
+  return false;
 }
 
 /**
  * The same photo or film without the place it was taken at, or null when it names none. Reads JPEG,
- * HEIC, AVIF, TIFF, MP4 and QuickTime files; what a picture shows stays as it is.
+ * HEIC, AVIF, TIFF, PNG, WebP, MP4 and QuickTime files; what a picture shows stays as it is. Fails for
+ * other pictures and films, and for those too large or too broken to look through.
  */
-export async function removeLocation(blob) {
-  const part = await findPart(blob);
-  if (!part) return null;
-  const bytes = new Uint8Array(await blob.slice(part.at, part.at + part.size).arrayBuffer());
-  if (!part.clean(bytes)) return null;
-  return new Blob([blob.slice(0, part.at), bytes, blob.slice(part.at + part.size)], { type: blob.type });
+export async function removeLocation(blob, name = blob.name ?? '') {
+  const head = new Uint8Array(await blob.slice(0, 256).arrayBuffer());
+  const reader = READERS.find(({ fits }) => fits(head));
+  if (!reader) {
+    if (['image', 'video'].includes(detectMedia(head, name).kind) || /^(image|video)\//.test(blob.type)) throw unchecked();
+    return null;
+  }
+  const pieces = [];
+  let from = 0;
+  let found = false;
+  for (const { at, size, clean } of await reader.parts(blob)) {
+    if (size > MAX_PART) throw unchecked();
+    const bytes = new Uint8Array(await blob.slice(at, at + size).arrayBuffer());
+    found = clean(bytes) || found;
+    pieces.push(blob.slice(from, at), bytes);
+    from = at + size;
+  }
+  return found ? new Blob([...pieces, blob.slice(from)], { type: blob.type }) : null;
 }

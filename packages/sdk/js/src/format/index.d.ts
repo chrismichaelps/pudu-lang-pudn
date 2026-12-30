@@ -65,8 +65,11 @@ export function sha256Hex(data: string | BufferSource): Promise<string>;
 export function merkleRoot(digests: string[]): Promise<string>;
 export function isPortablePath(path: unknown): boolean;
 export function detectMedia(head: Uint8Array, path: string): MediaType;
-/** The same photo or film without the place it was taken at, or null when it names none. For JPEG, HEIC, AVIF, TIFF, MP4 and QuickTime. */
-export function removeLocation(blob: Blob): Promise<Blob | null>;
+/**
+ * The same photo or film without the place it was taken at, or null when it names none. For JPEG, HEIC, AVIF,
+ * TIFF, PNG, WebP, MP4 and QuickTime. Throws `PudnFormatError` when a picture or film could not be checked.
+ */
+export function removeLocation(blob: Blob, name?: string): Promise<Blob | null>;
 export function autoBlockSize(totalBytes: number): number;
 export function readSpan(sources: Source[], start: number, end: number): Promise<Uint8Array>;
 export function createDescriptor(files: Iterable<File | { path: string; blob: Blob }>, options?: CreateOptions): Promise<Created>;

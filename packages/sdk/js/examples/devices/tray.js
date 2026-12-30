@@ -19,24 +19,35 @@ function draw() {
 
 /* One after the other, as each photo is read as a whole */
 async function lookForPlaces(list) {
-  const without = [];
-  for (const file of list) without.push(await removeLocation(file).catch(() => null)); /* Who cannot be read here fails when it is sent */
-  return without;
+  const seen = [];
+  for (const file of list) {
+    seen.push(await removeLocation(file).then((without) => ({ file, without, isKnown: true }), () => ({ file, without: null, isKnown: false })));
+  }
+  return seen;
 }
 
 export function choose(list) {
   chosen = [...list];
   created = null;
-  element('place').hidden = true;
+  element('place').hidden = element('unknown').hidden = true;
   element('leave-place').checked = true;
   draw();
   const mine = looked = lookForPlaces(chosen);
-  void mine.then((without) => {
-    const count = without.filter(Boolean).length;
-    if (mine !== looked || count === 0) return;
+  void mine.then((seen) => {
+    if (mine !== looked) return;
+    const count = seen.filter(({ without }) => without).length;
+    const unknown = seen.filter(({ isKnown }) => !isKnown).length;
     element('place-words').textContent = `Leave out where ${count === 1 ? '1 file was' : `${count} files were`} taken`;
-    element('place').hidden = false;
+    element('place').hidden = count === 0;
+    element('unknown').textContent = `${files(unknown)} may tell where ${unknown === 1 ? 'it was' : 'they were'} taken. This could not be checked. Pick a device to send anyway.`;
+    element('unknown').hidden = unknown === 0;
   });
+}
+
+/** Whether all that was just chosen could be checked, so that it may go without another tap. */
+export async function isSure() {
+  const mine = looked;
+  return (await mine).every(({ isKnown }) => isKnown) && mine === looked;
 }
 
 export const isEmpty = () => chosen.length === 0 && !element('note').value.trim();
@@ -51,15 +62,17 @@ export function pick(then = null) {
 /** What a sending takes. Files are read once, however many devices get them. */
 export async function gifts() {
   const leavesPlace = element('leave-place').checked;
-  created ??= looked.then((without) => Promise.all(chosen.map((file, i) =>
-    createDescriptor([{ path: file.name, blob: (leavesPlace && without[i]) || file }]))));
-  return { give: await created, note: element('note').value.trim() };
+  const note = element('note').value.trim();
+  created ??= looked.then((seen) => Promise.all(seen.map(({ file, without }) =>
+    createDescriptor([{ path: file.name, blob: (leavesPlace && without) || file }]))));
+  return { give: await created, note };
 }
 
 element('files').onchange = () => {
   if (element('files').files.length === 0) return;
   choose(element('files').files);
-  onChosen?.();
+  const then = onChosen;
+  if (then) void isSure().then((sure) => sure && then());
 };
 element('choose').onclick = () => pick();
 element('note').oninput = draw;

@@ -3,9 +3,11 @@
 // Made photos and films with a place in them, which has to go while all the rest stays.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { crc32 } from 'node:zlib';
 import { removeLocation } from '../../src/format/index.js';
 
 const WRITTEN = '<x:xmpmeta exif:GPSLatitude="18,27.5N" tiff:Make="Camera"><exif:GPSLongitude>66,6.3W</exif:GPSLongitude></x:xmpmeta>';
+const refused = { name: 'PudnFormatError' };
 const bytesOf = async (blob) => Buffer.from(await blob.arrayBuffer());
 
 /** Tags as a camera writes them: orientation, a camera name, and a list of the position. */
@@ -81,9 +83,58 @@ test('other pictures and films', async () => {
   assert.ok(after.includes('the end'));
 });
 
+/** A part of a picture that ends in its checksum. */
+const chunk = (kind, body) => {
+  const inside = Buffer.concat([Buffer.from(kind), Buffer.from(body)]);
+  const out = Buffer.alloc(inside.length + 8);
+  out.writeUInt32BE(inside.length - 4);
+  inside.copy(out, 4);
+  out.writeUInt32BE(crc32(inside), inside.length + 4);
+  return out;
+};
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
+const text = (isPacked, body) => Buffer.concat([Buffer.from('XML:com.adobe.xmp\0'), Buffer.from([isPacked, 0, 0, 0]), Buffer.from(body)]);
+
+test('pictures whose parts carry checksums keep them right', async () => {
+  const before = Buffer.concat([PNG, chunk('eXIf', tags(true)), chunk('iTXt', text(0, WRITTEN)), chunk('IDAT', 'pixels'), chunk('IEND', '')]);
+  const cleaned = await removeLocation(new Blob([before]));
+  const after = await bytesOf(cleaned);
+  assert.ok(!after.includes('18,27') && !after.includes('66,6'));
+  for (let at = 8; at < after.length;) {
+    const end = at + 8 + after.readUInt32BE(at);
+    assert.equal(after.readUInt32BE(end), crc32(after.subarray(at + 4, end)));
+    at = end + 4;
+  }
+  assert.equal(await removeLocation(cleaned), null);
+  await assert.rejects(removeLocation(new Blob([PNG, chunk('iTXt', text(1, 'packed'))])), refused);
+  assert.ok(await removeLocation(new Blob(['RIFF\0\0\0\0WEBPEXIF\0\0\0\0', tags(false)])));
+});
+
+test('a place is found wherever a file keeps it', async () => {
+  const film = box('moov', box('udta', box('loci', '\0\0\0\0\x15\xc7Home\0\0', 'position')));
+  const living = Buffer.concat([photo(tags(true, { hasPlace: false })), box('ftyp', 'mp42\0\0\0\0'), film]);
+  const after = await bytesOf(await removeLocation(new Blob([living])));
+  assert.ok(!after.includes('loci') && !after.includes('Home') && !after.includes('position'));
+  assert.equal(after.length, living.length);
+
+  const quoted = await bytesOf(await removeLocation(new Blob([photo(tags(true, { hasPlace: false }), "<a exif:GPSLatitude='18,27.5N'/>")])));
+  assert.ok(!quoted.includes('18,27'));
+  const described = Buffer.concat([box('ftyp', 'isom'), box('uuid', WRITTEN), box('moov', 'nothing')]);
+  assert.ok(!(await bytesOf(await removeLocation(new Blob([described])))).includes('18,27'));
+  /* A photo whose first brand says nothing, and tags without the usual words before them */
+  assert.ok(await removeLocation(new Blob([box('ftyp', 'abcd\0\0\0\0heic'), box('mdat', '\0\0\0\0', tags(true))])));
+});
+
+test('what cannot be checked is not called clean', async () => {
+  for (const unknown of [box('ftyp', 'isom'), 'GIF89a...', Buffer.concat([box('ftyp', 'isom'), Buffer.from([0, 0, 9, 0]), Buffer.from('moov')])]) {
+    await assert.rejects(removeLocation(new Blob([unknown])), refused);
+  }
+  await assert.rejects(removeLocation(new Blob(['raw'], { type: 'image/x-raw' })), refused);
+});
+
 test('what has no place is left alone, however broken it is', async () => {
   const whole = photo(tags(true), WRITTEN);
-  for (const plain of ['', 'x', 'just words exif:GPSLatitude="1"', photo(tags(true, { hasPlace: false })), box('ftyp', 'isom')]) {
+  for (const plain of ['', 'x', 'just words exif:GPSLatitude="1"', photo(tags(true, { hasPlace: false }))]) {
     assert.equal(await removeLocation(new Blob([plain])), null);
   }
   for (let length = 0; length < whole.length; length += 3) {
@@ -97,7 +148,7 @@ test('what has no place is left alone, however broken it is', async () => {
       state = (state * 1103515245 + 12345) % 2147483648;
       broken[4 + (state >> 8) % 210] = state >> 4;
     }
-    const cleaned = await removeLocation(new Blob([broken]));
+    const cleaned = await removeLocation(new Blob([broken])).catch((error) => { assert.equal(error.name, 'PudnFormatError'); return null; });
     assert.ok(cleaned === null || cleaned.size === broken.length);
   }
 });

@@ -8,7 +8,7 @@ import { joinCircle, openCircle } from '../../src/peer/index.js';
 import { receive } from './arrivals.js';
 import { createIcon, drawPath } from './icons.js';
 import { Sky } from './sky.js';
-import { choose, gifts, isEmpty, pick } from './tray.js';
+import { choose, gifts, isEmpty, isSure, pick } from './tray.js';
 import { element, say } from './words.js';
 
 const STORE = 'pudn-circle';
@@ -32,8 +32,10 @@ async function send(device) {
 }
 
 const sky = new Sky((device, dropped) => {
-  if (dropped) choose(dropped);
-  if (isEmpty()) pick(() => void send(device));
+  if (dropped) {
+    choose(dropped);
+    void isSure().then((sure) => sure && send(device));
+  } else if (isEmpty()) pick(() => void send(device));
   else void send(device);
 });
 
