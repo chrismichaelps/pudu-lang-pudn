@@ -8,6 +8,7 @@ export { sha256Hex } from './encoding/digest.js';
 export { merkleRoot } from './merkle.js';
 export { isPortablePath } from './path.js';
 export { detectMedia } from './media/index.js';
+export { removeLocation } from './media/location.js';
 export { autoBlockSize } from './descriptor/blocks.js';
 export { readSpan } from './descriptor/span.js';
 export { createDescriptor } from './descriptor/create.js';
