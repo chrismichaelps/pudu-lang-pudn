@@ -26,6 +26,7 @@
 
 #define CLI_START_TRIES 100
 #define CLI_POLL_US 200000
+#define CLI_STOP_TRIES 600 /* Thirty seconds */
 #define CLI_REPLY_SEC 90
 #define DAEMON_FILE "daemon.json"
 
@@ -40,7 +41,7 @@ static const cli_flag FLAGS[] = {
   { "--remember", offsetof(cli_args, remember), 0 }, { "--confirm", offsetof(cli_args, confirm), 0 },
   { "--box", offsetof(cli_args, box), 0 }, { "--trust", offsetof(cli_args, trust), 0 },
   { "--ask", offsetof(cli_args, ask), 0 }, { "--forget", offsetof(cli_args, forget), 0 },
-  { "--to", offsetof(cli_args, to), 1 }, { "--name", offsetof(cli_args, name), 1 },
+  { "--close", offsetof(cli_args, close), 0 }, { "--to", offsetof(cli_args, to), 1 }, { "--name", offsetof(cli_args, name), 1 },
   { "--output", offsetof(cli_args, output), 1 }, { "-o", offsetof(cli_args, output), 1 },
   { "--relay", offsetof(cli_args, relay), 1 }, { "--advertise", offsetof(cli_args, advertise), 1 },
   { "--directory", offsetof(cli_args, directory), 1 },
@@ -534,13 +535,34 @@ static int cmd_limit(const cli_args *a) {
   return rc;
 }
 
+/* The process of the daemon as it wrote it down, 0 when there is none */
+static pid_t daemon_process(void) {
+  char *dir = state_dir();
+  char *info = dir != NULL ? read_small(dir, DAEMON_FILE) : NULL;
+  pudn_json_doc *doc = info != NULL ? pudn_json_parse(info, strlen(info)) : NULL;
+  uint64_t pid = doc != NULL ? number(doc, pudn_json_root(doc), "pid") : 0u;
+  pudn_json_free(doc);
+  free(info);
+  free(dir);
+  return pid <= INT32_MAX ? (pid_t)pid : 0;
+}
+
+/* Come back only when it is gone, so that the next command starts a new one */
 static int cmd_stop(const cli_args *a) {
   char *text = NULL;
   (void)a;
+  pid_t pid = daemon_process();
   int status = call_daemon("POST", "/shutdown", "{}", &text);
   int rc = status == -1 ? (fprintf(stderr, "The daemon is not running.\n"), 0) : report(status, text);
+  int gone = status == -1 || rc != 0 || pid <= 0;
+  for (int i = 0; !gone && i < CLI_STOP_TRIES; ++i) {
+    gone = kill(pid, 0) != 0;
+    if (!gone) {
+      usleep(CLI_POLL_US / 4);
+    }
+  }
   free(text);
-  return rc;
+  return gone ? rc : fail("It is still closing its transfers.");
 }
 
 static int32_t load_seed(uint8_t seed[32]) {
@@ -776,6 +798,7 @@ static const cli_command COMMANDS[] = {
   { "limit", 0, cmd_limit, "limit [--down BYTES] [--up BYTES]", "Cap the speed per second; no value means none" },
   { "send", 0, cmd_send, "send <file-or-folder>... [--to CODE|LINK|CONTACT] [--note TEXT]\n        [--remember] [--confirm] [--detach]", "Give it to somebody, wherever they are" },
   { "receive", 0, cmd_receive, "receive [CODE|LINK] [--to DIR] [--remember] [--yes] [--box]", "Take what somebody gives; --box stays open for many" },
+  { "drops", 0, cmd_drops, "drops [ID|CODE] [--close] [--json]", "Show what is open to others, or close it" },
   { "contacts", 0, cmd_contacts, "contacts [NAME|ID] [--name N] [--trust|--ask] [--forget]", "Show or change people met before" },
   { "name", 1, cmd_name, "name <text>", "What others see when you meet" },
   { "create", 1, cmd_create, "create <file-or-folder> [-o out.pudn] [--sign]", "Write a descriptor without sharing" },

@@ -26,14 +26,14 @@
 <h1>Send with PUDN</h1>
 <main id="start">
   <section>
-    <h2>Give something</h2>
+    <h2 id="giving">Give something</h2>
     <label>Files <input id="files" type="file" multiple></label>
     <label>Message <input id="note" maxlength="500" autocomplete="off"></label>
     <button id="give" class="main">Make a code</button>
   </section>
-  <section>
-    <h2>Receive something</h2>
-    <label>Code or link <input id="code" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
+  <section id="going">
+    <h2 id="inviter">Receive something</h2>
+    <label id="coded">Code or link <input id="code" autocapitalize="characters" autocomplete="off" spellcheck="false"></label>
     <div class="row"><button id="visit" class="main">Continue</button> <button id="take">Let others send to me</button></div>
   </section>
   <section><label>Your name, as others see it <input id="name" maxlength="40" autocomplete="off"></label></section>
@@ -55,7 +55,7 @@
   <button id="again">Start again</button>
 </main>
 <script type="module">
-  import { createDescriptor } from '../src/format/index.js';
+  import { createDescriptor, parseInvite } from '../src/format/index.js';
   import { openPlace, visitPlace } from '../src/peer/index.js';
 
   const element = (id) => document.getElementById(id);
@@ -140,7 +140,24 @@
     if (navigator.share) await navigator.share({ url: meeting.link }).catch(() => {});
     else await navigator.clipboard.writeText(meeting.link).then(() => { element('share').textContent = 'Link copied'; }, () => {});
   };
-  element('again').onclick = () => { meeting?.close(); location.replace(page); if (location.hash) location.reload(); };
-  if (location.hash.includes('drop/v1/')) element('code').value = location.href;
+  element('again').onclick = () => { meeting?.close(); history.replaceState(null, '', page); location.reload(); };
+
+  /* Whoever follows an invitation needs no code, and may bring something along */
+  function welcome({ name }) {
+    element('code').value = location.href;
+    element('inviter').textContent = `${name ?? 'Somebody'} invites you`;
+    element('giving').textContent = 'Bring something along, if you like';
+    for (const id of ['coded', 'take', 'give']) element(id).hidden = true;
+    element('start').append(element('going'));
+    element('start').prepend(element('inviter'));
+  }
+
+  if (location.hash.includes('drop/v1/')) {
+    try {
+      welcome(parseInvite(location.href));
+    } catch (error) {
+      element('inviter').textContent = `This invitation cannot be read: ${error.message}`;
+    }
+  }
 </script>
 </html>

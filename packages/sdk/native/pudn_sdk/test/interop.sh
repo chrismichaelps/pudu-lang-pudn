@@ -10,11 +10,16 @@ PUDN="${SDK_DIR}/pudn"
 NODE_BIN="${SDK_DIR}/../../../player/native/pudn_player/pudn_node"
 WORK="$(mktemp -d)"
 SEED_PID=""
+RELAY_PID=""
+BOX_PID=""
 export PUDN_HOME="${WORK}/home" PUDN_DOWNLOADS="${WORK}/downloads" PUDN_LOCAL_ONLY=1 PUDN_NO_DISCOVERY=1
 
 cleanup() {
   "${PUDN}" stop >/dev/null 2>&1 || true
-  if [[ -n "${SEED_PID}" ]]; then kill "${SEED_PID}" 2>/dev/null || true; fi
+  PUDN_HOME="${WORK}/second" "${PUDN}" stop >/dev/null 2>&1 || true
+  for pid in "${SEED_PID}" "${RELAY_PID}" "${BOX_PID}"; do
+    if [[ -n "${pid}" ]]; then kill "${pid}" 2>/dev/null || true; fi
+  done
   wait 2>/dev/null || true
   rm -rf "${WORK}"
 }
@@ -49,3 +54,47 @@ LINK="$("${PUDN}" share "${WORK}/From Session" 2>/dev/null | grep -o 'pudn://[^ 
 "${NODE_BIN}" sync --data-dir "${WORK}/sync" --peer-port 7832 --uri "${LINK}" --out "${WORK}/copy" > "${WORK}/sync.log" 2>&1
 diff -r "${WORK}/From Session" "${WORK}/copy"
 echo "  [OK] a standalone node downloads from a session"
+
+# A box asks about everybody who comes, stays for the next one, and closes with its command
+second() { PUDN_HOME="${WORK}/second" PUDN_DOWNLOADS="${WORK}/second-downloads" "${PUDN}" "$@"; }
+wait_for() {
+  for _ in $(seq 200); do
+    if grep -qs "$1" "$2"; then return 0; fi
+    sleep 0.1
+  done
+  cat "$2" >&2
+  return 1
+}
+"${PUDN}" relay --port 7833 --no-discovery > "${WORK}/relay.log" 2>&1 &
+RELAY_PID=$!
+wait_for "relay on port" "${WORK}/relay.log"
+"${PUDN}" stop >/dev/null 2>&1
+export PUDN_RELAY=127.0.0.1:7833
+echo "wanted" > "${WORK}/wanted.txt"
+echo "unwanted" > "${WORK}/unwanted.txt"
+mkfifo "${WORK}/answers"
+exec 3<>"${WORK}/answers"
+"${PUDN}" receive --box < "${WORK}/answers" > "${WORK}/box.out" 2> "${WORK}/box.err" &
+BOX_PID=$!
+wait_for "pudn://drop" "${WORK}/box.out"
+CODE="$(head -1 "${WORK}/box.out")"
+echo y >&3
+second send "${WORK}/wanted.txt" --to "${CODE}" --note "Take this" > "${WORK}/give.log" 2>&1
+wait_for "wanted.txt" "${WORK}/box.out"
+cmp "${WORK}/wanted.txt" "${WORK}/downloads/wanted.txt"
+grep -q "sent: Take this" "${WORK}/box.err"
+echo n >&3
+if second send "${WORK}/unwanted.txt" --to "${CODE}" > "${WORK}/give.log" 2>&1; then exit 1; fi
+grep -q "They said no" "${WORK}/give.log"
+[[ ! -e "${WORK}/downloads/unwanted.txt" ]]
+kill -TERM "${BOX_PID}"
+wait "${BOX_PID}"
+if "${PUDN}" drops | grep -q waiting; then exit 1; fi
+echo "  [OK] a box asks about each sender and closes with its command"
+
+if "${PUDN}" receive --box --detach > "${WORK}/left.log" 2>&1; then exit 1; fi
+CODE="$("${PUDN}" receive --box --detach --yes | head -1)"
+"${PUDN}" drops | grep -q "waiting *${CODE}"
+"${PUDN}" drops "${CODE}" --close
+if "${PUDN}" drops | grep -q waiting; then exit 1; fi
+echo "  [OK] a box left alone needs --yes, and can be found and closed"

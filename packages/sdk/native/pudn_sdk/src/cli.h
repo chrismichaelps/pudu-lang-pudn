@@ -52,6 +52,7 @@ typedef struct {
   int trust;
   int ask;
   int forget;
+  int close;
 } cli_args;
 
 extern volatile sig_atomic_t g_stop;
@@ -70,6 +71,7 @@ char *member(const char *text, const char *key);
 /* cli_send.c */
 int cmd_send(const cli_args *a);
 int cmd_receive(const cli_args *a);
+int cmd_drops(const cli_args *a);
 int cmd_contacts(const cli_args *a);
 int cmd_name(const cli_args *a);
 
