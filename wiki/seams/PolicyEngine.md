@@ -14,7 +14,7 @@ tags: [seam, critical]
 
 ## Classification
 
-CRITICAL — enforces RBAC/ABAC, tenant isolation, capability scope, and fail-closed lease expiration across data-plane and control-plane operations.
+CRITICAL — enforces RBAC/ABAC, tenant isolation, capability scope, and fail-closed lease expiration (`Security/Policy/Engine.pudu`, `Control/Lease/PolicyLease.pudu`) across data-plane and control-plane operations.
 
 ## Health
 

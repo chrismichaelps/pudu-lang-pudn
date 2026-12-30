@@ -6,7 +6,7 @@ tags: [module, sdk, native, javascript]
 
 # PudnSdk
 
-Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `PudnSdk.Model`, `PudnSdk.Problem`, `PudnSdk.Client`, `PudnSdk.Native.Engine`). The Pudu package is the primary SDK: it runs the engine inside the Pudu program through foreign calls, with no separate process or HTTP between them. Also the C11 session library `packages/sdk/native/pudn_sdk/` (`libpudn_sdk`, ABI 2, `include/pudn_sdk.h`, and the `pudn` command), and the JavaScript package `packages/sdk/js/` (`@chrismichaelps/pudn`).
+Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `PudnSdk.Model`, `PudnSdk.Problem`, `PudnSdk.Client`, `PudnSdk.Sending`, `PudnSdk.Native.Engine`). The Pudu package is the primary SDK: it runs the engine inside the Pudu program through foreign calls, with no separate process or HTTP between them. Also the C11 session library `packages/sdk/native/pudn_sdk/` (`libpudn_sdk`, ABI 7, `include/pudn_sdk.h`, and the `pudn` command), and the JavaScript package `packages/sdk/js/` (`@chrismichaelps/pudn`).
 
 ## Responsibilities
 
@@ -20,21 +20,23 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 - A session needs its own state folder (`InUse` otherwise). Each session is closed once; the program stops if it is used after close.
 - Every handshake and awaited answer has a total time limit (`pudn_net_set_deadline`, 20 s plus the block size at 4 KiB/s; waiting for our own speed limit moves the limit only by the share of the chunk the peer really sent). Once every block is asked for, a second peer is asked for blocks more than 5 s late. Covered by the session test "a peer that barely sends".
 
+- Web addresses: `Session.addSource(session, id, address)` and `Client.addSource`; the engine refuses servers on this machine or a private network unless the session is local only.
+
 ## Limits
 
-- A shared link works only while its session is open. Paths must be absolute.
+- A shared object stays shared after a restart until its owner removes or pauses it. The state and download folders and shared paths must be absolute, and are refused otherwise (`session.c`).
 - The directory needs an entry point to join. Its records are not signed; content is verified against the link.
-- No hole punching. Peers behind NAT need a relay that someone runs, or the router port an open session opens. The project runs no public entry point or relay. The directory and router port are tested with simulated routers on one machine only.
-- Peers are not identity-checked; content is.
+- No hole punching. Peers behind NAT need a relay that someone runs, or a router port that an open session asks the router to map. The request first sends a small binary message to the gateway on port 5351, then falls back to a device search and an HTTP request (`router.c`). A router is trusted only for the port number it answers with. The project runs no public entry point or relay. The directory and router port are tested with simulated routers on one machine only.
+- Peers are not identity-checked; content is. The handshake proves possession of the link key, and no identity or authentication code exists in `peer.c`.
 - After the handshake a session serves only the object whose link was proven, and a paused object gives no descriptor, blocks or peer addresses while paused ("one link opens one object" in `session_test.c`).
-- The browser page must be served from this computer or localhost, and both browsers must reach the same gateway.
-- Browser and native sessions do not transfer to each other directly.
+- A browser page needs a secure context (https or localhost) and a relay it can reach. It needs no gateway.
+- Browser pages and native sessions meet each other only through a relay. A browser page has no contacts (see [[src/PudnSdk/Sending]]).
 - `pudn_node` holds one object per process.
-- Listeners are IPv4.
+- Sessions and relays that accept outside peers listen on every interface over IPv6 and IPv4 where the host has IPv6 (`pudn_net_listen_any` in `session.c` and `relay.c`); a host without IPv6 falls back to IPv4. A local-only session listens on the loopback address through `pudn_peer_listen`.
 
 ## Referenced by
 
 - [[src/_MOC]]
 - [[src/Pudn/Object/Link/ShareLink]]
 - [[src/Pudn/Object/PudnFile/Portable]]
-- Web addresses: `Session.addSource(session, id, address)` and `Client.addSource`; the engine refuses servers on this machine or a private network unless the session is local only. Interface version 6; web addresses were added in version 3, the relay controls in version 5, and the activity report (`Session.activity`, `pudn_session_activity_json`) in version 6.
+- [[src/PudnSdk/Sending]]

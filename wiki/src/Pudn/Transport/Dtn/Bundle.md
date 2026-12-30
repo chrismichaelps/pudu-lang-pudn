@@ -2,7 +2,7 @@
 type: module
 path: "@root/src/Pudn/Transport/Dtn/Bundle.pudu"
 fidelity: Active
-domain: "[[domain/Transport]]"
+domain: "[[seams/Transport]]"
 subsystem: "[[subsystems/_MOC]]"
 grammar: "[[grammar/pudu]]"
 depth_score: 0.85
@@ -74,4 +74,4 @@ DEPTH 0.85 (DEEP).
 
 ## Referenced by
 
-[[src/_MOC]] · [[domain/Transport]] · [[src/Pudn/Core/Types/Profile]]
+[[src/_MOC]] · [[seams/Transport]] · [[src/Pudn/Core/Types/Profile]]

@@ -40,10 +40,12 @@ Never accumulate unrelated C kernels into a single monolithic file. Partition by
 - Zero undefined behavior: explicit `size_t` / `uint32_t` / `uint64_t` bounds checking on every buffer length and index before dereferencing.
 - Staging buffers are bounded by `PUDN_ACCEL_MAX_STAGE_BYTES` (16 MiB) with safe resize and overflow checks.
 - Constant-time comparisons (`pudn_accel_ct_equal`) must never short-circuit on mismatch.
+- The laboratory in `packages/lab` keeps the same comment style and adds one spacing rule: a variable definition, a loop, or a condition stands apart from its neighbours by an empty line. `test/spacing.py` adds what is missing when run without `--check`, and `--check` only reports it. See [[src/PudnLab]].
 
 ## Referenced by
 
 - [[00-INDEX]]
 - [[grammar/pudu]]
 - [[seams/NativeAccel]]
+- [[src/PudnLab]]
 - [[decisions/ADR-0002-c11-native-accelerator]]

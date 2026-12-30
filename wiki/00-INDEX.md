@@ -12,9 +12,9 @@ The front door to the PUDN architectural vault. Code is a faithful projection of
 
 | Map | Contents |
 | --- | --- |
-| [[src/_MOC]] | Workspace source mirrors (`Pudn`, `PudnPlayer`, `PudnDesktop`). |
+| [[src/_MOC]] | Workspace source mirrors (`Pudn`, `PudnPlayer`, `PudnSdk`, `PudnDesktop`), and the laboratory [[src/PudnLab]]. |
 | [[architecture/_MOC]] | Canonical vocabulary, dependency layers, and quality dashboard. |
-| [[domain/_MOC]] | Domain glossary: canonical PUDN concepts (`Object`, `Manifest`, `PudnFile`, `Block`, `Peer`, `Exchange`, `Feed`, `Stream`, `Tenant`). |
+| [[domain/_MOC]] | Domain glossary: canonical PUDN concepts (`Object`, `Manifest`, `PudnFile`, `Block`, `Peer`, `Exchange`, `Feed`, `Stream`, `Tenant`, `Drop`, `Contact`). |
 | [[seams/_MOC]] | Seam registry with capacity, lifecycle, and drift tracking. |
 | [[subsystems/_MOC]] | Bounded contexts across the 10 PUDN layers. |
 | [[decisions/_MOC]] | Architecture Decision Records (ADRs). |

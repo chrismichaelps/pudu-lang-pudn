@@ -14,7 +14,7 @@ tags: [seam, backbone]
 
 ## Classification
 
-BACKBONE — decouples PUDN exchange/framing semantics from underlying delivery adapters (direct stream, relay tunnel, origin HTTP gateway, in-memory loopback).
+BACKBONE — decouples PUDN exchange/framing semantics from underlying delivery adapters (the `TransportKind` profiles `DirectStream`, `BrowserDataChannel`, `RelayTunnel`, `OriginHttp`, `LanLocal`, and `InMemoryLoopback` in `Transport/Channel/Transport.pudu`).
 
 ## Health
 

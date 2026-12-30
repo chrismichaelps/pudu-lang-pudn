@@ -14,11 +14,11 @@ tags: [seam, backbone]
 
 ## Classification
 
-BACKBONE — separates block persistence (in-memory, filesystem) from verification decorators, tenant-scoped caching, and replication policy.
+BACKBONE — separates block persistence (the in-memory `BlockStore` in `Storage/Store/BlockStore.pudu`, and `saveBlockFile` and `loadBlockFile` for files) from verified access (`putVerified` and `getVerified`, which check the digest), tenant-scoped keys (`partitionKey`), and the replication policy in `Storage/Policy`.
 
 ## Health
 
-DRIFT 0 (HEALTHY). Verifying decorator prevents unverified bytes from ever being persisted or served.
+DRIFT 0 (HEALTHY). `putVerified` verifies a block before it is stored, and `getVerified` returns only a block in a readable verified state.
 
 ## Referenced by
 

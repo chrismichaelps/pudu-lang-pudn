@@ -10,7 +10,7 @@ aliases: [Language, Architecture Vocabulary]
 - **Interface:** Everything a caller must know: exported types, signatures, invariants, error kinds, and ordering constraints.
 - **Depth:** Ratio of hidden algorithmic/protocol complexity to the surface area a caller must learn.
 - **Seam:** An explicit architectural boundary separating a contract from pluggable strategies or adapters (`BACKBONE`, `CRITICAL`, `EXPLORATORY`, `INTERNAL`).
-- **Tier:** A strictly ordered subfolder inside a unit; a module may only import from its own tier or a lower tier.
+- **Tier:** A strictly ordered subfolder inside a unit, listed lowest first in `units.toml` (`tiers`). A module imports only its own folder or the folders listed before it, and `tools/Dag.pudu check` refuses violations.
 
 ## Referenced by
 

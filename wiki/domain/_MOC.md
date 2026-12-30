@@ -19,6 +19,8 @@ Canonical PUDN domain vocabulary. Every module, seam, and type maps directly to 
 | [[domain/Stream]] | Verified progressive range reader with bounded lookahead, consumer backpressure, and seek reprioritization. |
 | [[domain/Feed]] | Signed, causally ordered append-only event stream and immutable revision history with gap repair. |
 | [[domain/Tenant]] | Multi-tenant security domain isolating discovery, caches, authorization capabilities, quotas, and audit trails. |
+| [[domain/Drop]] | One invitation or one call to send: a meeting place, guests, and bounded lists of items. |
+| [[domain/Contact]] | A person met before by sending, with a name, a trusted flag, and a standing place. |
 
 ## Referenced by
 

@@ -14,7 +14,7 @@ tags: [seam, critical]
 
 ## Classification
 
-CRITICAL — chains local process, LAN, workspace rendezvous, distributed directory, and origin fallback while isolating tenant records.
+CRITICAL — chains the stages `LocalProcess`, `LanDiscovery`, `WorkspaceRendezvous`, `DistributedDirectory`, and `OriginFallback` in `Discovery/Pipeline/Resolver.pudu`, over a tenant-scoped `DiscoveryDirectory`.
 
 ## Health
 

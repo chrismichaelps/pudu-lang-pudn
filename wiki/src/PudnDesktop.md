@@ -17,22 +17,23 @@ The PUDN desktop app, written in Pudu on `Std.Desktop` over the SDK package (`pa
 - `PudnDesktop.Desk`: the open SDK session and every library action (add, pause, resume, select files, remove, open a file).
 - `PudnDesktop.Commands`: the calls the page may make, by name, and the events sent to it.
 - `PudnDesktop.Shell`: the window, its menu, file drop, deep links, and the page security policy.
+- `PudnDesktop.Native.Opened`: collects the files the system asks the app to open, through the native library `pudn_open` (`native/pudn_open/open_files.c`), which is bound by symbol lookup and `dlopen`.
 - Network settings: two switches, "Let people find what I share" and "Relay or entry point, to meet people outside this network". The settings panel shows the network state. Both apply at the next start.
 
 ## Dependencies
 
 Ordered from the bottom up:
 
-1. `Wire` and `Intake` (no desktop modules)
+1. `Wire`, `Intake`, and `Native.Opened` (no desktop modules)
 2. `Places` (uses `Wire`)
 3. `Desk` (uses `Intake`, `Places`, `Wire`)
 4. `Commands` (uses `Desk`, `Intake`, `Places`, `Wire`)
-5. `Shell` (uses `Commands`, `Desk`, `Intake`, `Places`, `Wire`)
+5. `Shell` (uses `Commands`, `Desk`, `Intake`, `Native.Opened`, `Places`, `Wire`)
 6. `Main` (uses `Places`, `Shell`)
 
 ## Legacy shell
 
-`src/PudnDesktop.pudu`, `src/PudnDesktop/Native/Bridge/WebView.pudu`, and `native/pudn_webview/` are an earlier WebView shell (`libpudn_webview`, ABI 1). The app does not use them.
+`src/PudnDesktop.pudu` and `src/PudnDesktop/Native/Bridge/WebView.pudu` bind the native library in `native/pudn_webview/` (`libpudn_webview`, ABI 1). Neither is imported by `Main` or by `Shell`; `Shell` imports the Pudu standard module `Std.Desktop.Webview`, which is a different thing.
 
 ## Referenced by
 
