@@ -7,9 +7,12 @@ module PudnSdk.SessionTest
 import Std.Concurrent as Concurrent
 import Std.Env as Env
 import Std.Io as Io
+import Std.Option as Option
 import Std.Result as Result
 import Std.Test as Test
 import PudnSdk
+import PudnSdk.Channels {Channel}
+import PudnSdk.Channels as Channels
 import PudnSdk.Model {FileInfo, ObjectInfo}
 import PudnSdk.Model as Model
 import PudnSdk.Problem as Problem
@@ -305,6 +308,49 @@ fn gathering(home: &Session.Session, member: &Session.Session) -> Result[Facts, 
     ])
 }
 
+fn channelWhen(session: &Session.Session, key: Str, title: Str) -> Result[Channel, SdkError] {
+  var left = WAIT_MILLIS
+
+  while left > 0 {
+    let known = Session.channels(session)?.filter(|channel: Channel| channel.key == key && channel.title == Some(title))
+
+    if !known.isEmpty() { return Ok(known[0]) }
+
+    Concurrent.sleep(POLL_MILLIS)
+    left = left - POLL_MILLIS
+  }
+
+  Err(Problem.problem(Problem.TimedOut, "the channel never named " + title))
+}
+
+fn publishing(owner: &Session.Session, reader: &Session.Session, source: Str, folder: Str) -> Result[Facts, SdkError] {
+  let opened = Session.onChannel(owner, &Channels.Open("News", Channels.Path(source + "/a.txt", Model.KeepLocation)))?
+  let first = channelWhen(owner, opened.key, "a.txt")?
+  let followed = Session.onChannel(reader, &Channels.Follow(first.link, Channels.Wants{..Channels.everything(), folder: Some(folder)}))?
+  let heard = channelWhen(reader, opened.key, "a.txt")?
+  Session.onChannel(owner, &Channels.Publish(opened.key, Channels.Path(source + "/b.txt", Model.KeepLocation)))?
+  let second = channelWhen(owner, opened.key, "b.txt")?
+  let secret = Session.channelSecret(owner, opened.key)?
+  let stolen = Session.channelSecret(reader, opened.key)
+  let kept = Session.forgetChannel(owner, opened.key, false)
+  let withdrawn = Session.onChannel(owner, &Channels.Withdraw(opened.key))?
+  let ended = Session.onChannel(owner, &Channels.End(opened.key))?
+  let late = Session.onChannel(owner, &Channels.Publish(opened.key, Channels.Path(source + "/a.txt", Model.KeepLocation)))
+  Session.forgetChannel(owner, opened.key, false)?
+  Session.forgetChannel(reader, opened.key, false)?
+
+  Ok([
+      ("a new channel is ours", opened.own && opened.name == Some("News")),
+      ("a follower learns what is current", !followed.own && Channels.standingOf(&heard) == Channels.Current && heard.checked > 0),
+      ("a new edition has a higher number and the same key", Option.unwrapOr(second.number, 0) > Option.unwrapOr(first.number, 0) && second.key == first.key),
+      ("only the owner has the key", secret.length() == 64 && failedAs(&stolen, Problem.InvalidInput)),
+      ("a channel in use is not forgotten by accident", failedAs(&kept, Problem.InUse)),
+      ("nothing is current once it was taken back", Channels.standingOf(&withdrawn) == Channels.Withdrawn),
+      ("an ended channel stays ended", Channels.standingOf(&ended) == Channels.Ended && failedAs(&late, Problem.Cancelled)),
+      ("forgotten channels are gone", Session.channels(owner)?.isEmpty() && Session.channels(reader)?.isEmpty())
+    ])
+}
+
 fn told(outcome: Result[Facts, SdkError]) -> Facts {
   match outcome {
     case Ok(facts) => facts
@@ -330,10 +376,11 @@ fn observe(root: Str) -> Facts {
 
   match opened {
     case (Ok(seeder), Ok(viewer)) => {
-      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(told(leavingPlaces(&seeder, &viewer, root))).concat(told(gathering(&seeder, &viewer))).concat(refusing(&seeder, first))
+      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(told(leavingPlaces(&seeder, &viewer, root))).concat(told(gathering(&seeder, &viewer))).concat(told(publishing(&seeder, &viewer, source, root + "/news"))).concat(refusing(&seeder, first))
+      let held = Result.map(Session.list(&seeder), |objects: Array[ObjectInfo]| objects.length())
       Session.close(&seeder)
       Session.close(&viewer)
-      facts.concat([("a reopened session keeps its objects", countAfterReopening(first) == Ok(2))])
+      facts.concat([("a reopened session keeps its objects", countAfterReopening(first) == held)])
     }
     case _ => [("both sessions open", false)]
   }

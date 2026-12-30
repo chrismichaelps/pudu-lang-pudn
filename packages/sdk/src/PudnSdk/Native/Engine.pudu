@@ -15,7 +15,7 @@ import PudnSdk.Problem {SdkError}
 
 /** Version of the engine interface these declarations were written for. */
 @since("0.1.0")
-export const ENGINE_ABI: Int = 8
+export const ENGINE_ABI: Int = 9
 
 /** Most bytes one read may ask for. */
 @since("0.1.0")
@@ -73,6 +73,8 @@ export foreign "pudn_sdk" {
   fn descriptorText symbol "pudn_session_descriptor" (session: SessionHandle, id: Str, out text: owned TextHandle by freeText) -> Int32
   fn dropAction symbol "pudn_session_drop" (session: SessionHandle, action: Str, request: Str, out text: owned TextHandle by freeText) -> Int32
   fn dropsJson symbol "pudn_session_drops_json" (session: SessionHandle, out text: owned TextHandle by freeText) -> Int32
+  fn channelAction symbol "pudn_session_channel" (session: SessionHandle, action: Str, request: Str, out text: owned TextHandle by freeText) -> Int32
+  fn channelsJson symbol "pudn_session_channels_json" (session: SessionHandle, out text: owned TextHandle by freeText) -> Int32
   fn openRelay symbol "pudn_relay_open_flat" (port: Int32, reach: Int32, directory: Str, out relay: owned RelayHandle by closeRelay) -> Int32
   fn secureRelay symbol "pudn_relay_secure" (relay: RelayHandle, certificate: Str, key: Str) -> Int32
   fn limitRelay symbol "pudn_relay_limit" (relay: RelayHandle, rate: UInt64, hostRate: UInt64, hostConnections: UInt32) -> ()

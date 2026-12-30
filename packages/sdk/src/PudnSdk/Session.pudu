@@ -10,6 +10,8 @@ import Std.Concurrent as Concurrent
 import Std.Env as Env
 import Std.Json as Json
 import Std.Option as Option
+import PudnSdk.Channels {Channel, ChannelList, Secret, Step}
+import PudnSdk.Channels as Channels
 import PudnSdk.Model {FileInfo, FileList, NetworkInfo, ObjectInfo, ObjectList, ShareOptions, StatusInfo}
 import PudnSdk.Model as Model
 import PudnSdk.Native.Engine as Engine
@@ -346,6 +348,45 @@ fn asked(session: &Session, action: &Action) -> Result[Json.Json, SdkError] {
   let made = Sending.requestFor(action)
   acceptable(&[made[1]])?
   parsed(Engine.takeText(unsafe(foreign) { Engine.dropAction(session.handle, made[0], made[1]) })?)
+}
+
+/** Every channel, of our own and followed. */
+@since("0.3.0")
+export fn channels(session: &Session) -> Result[Array[Channel], SdkError] {
+  let decoded: Result[ChannelList, Json.DecodeError] = ChannelList.decode(&parsed(Engine.takeText(unsafe(foreign) { Engine.channelsJson(session.handle) })?)?)
+  let Ok(answer) = decoded else { return Err(unreadable()) }
+
+  Ok(answer.channels)
+}
+
+/** Carries out a step about a channel and tells how the channel stands after it. */
+@since("0.3.0")
+export fn onChannel(session: &Session, step: &Step) -> Result[Channel, SdkError] {
+  let decoded: Result[Channel, Json.DecodeError] = Channel.decode(&stepped(session, &Channels.requestFor(step))?)
+  let Ok(channel) = decoded else { return Err(unreadable()) }
+
+  Ok(channel)
+}
+
+/** The key of a channel of our own. Whoever has it can publish there, so keep it in a safe place. */
+@since("0.3.0")
+export fn channelSecret(session: &Session, key: Str) -> Result[Str, SdkError] {
+  let decoded: Result[Secret, Json.DecodeError] = Secret.decode(&stepped(session, &Channels.secretRequest(key))?)
+  let Ok(kept) = decoded else { return Err(unreadable()) }
+
+  Ok(kept.secret)
+}
+
+/** Forgets a channel. One of our own that has not ended is refused, unless `loseKey` says that its key may go too. */
+@since("0.3.0")
+export fn forgetChannel(session: &Session, key: Str, loseKey: Bool) -> Result[(), SdkError] {
+  stepped(session, &Channels.forgetRequest(key, loseKey))?
+  Ok(())
+}
+
+fn stepped(session: &Session, made: &(Str, Str)) -> Result[Json.Json, SdkError] {
+  acceptable(&[made[1]])?
+  parsed(Engine.takeText(unsafe(foreign) { Engine.channelAction(session.handle, made[0], made[1]) })?)
 }
 
 /** Waits until names, sizes, and files are known. */

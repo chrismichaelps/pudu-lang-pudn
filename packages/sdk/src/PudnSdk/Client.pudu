@@ -15,6 +15,8 @@ import Std.Json as Json
 import Std.Option as Option
 import Std.Process as Process
 import Std.Result as Result
+import PudnSdk.Channels {Channel, ChannelList, Secret, Step}
+import PudnSdk.Channels as Channels
 import PudnSdk.Model {FileInfo, FileList, ObjectInfo, ObjectList, ShareOptions}
 import PudnSdk.Model as Model
 import PudnSdk.Problem as Problem
@@ -248,6 +250,44 @@ fn oneDrop(client: &Client, action: &Action) -> Result[Drop, SdkError] {
 fn asked(client: &Client, action: &Action) -> Result[Json.Json, SdkError] {
   let made = Sending.requestFor(action)
   callJson(client, Http.Post, "/drops/" + made[0], made[1])
+}
+
+/** Every channel, of our own and followed. */
+@since("0.3.0")
+export fn channels(client: &Client) -> Result[Array[Channel], SdkError] {
+  let decoded: Result[ChannelList, Json.DecodeError] = ChannelList.decode(&callJson(client, Http.Get, "/channels", "")?)
+  let Ok(answer) = decoded else { return Err(unreadable()) }
+
+  Ok(answer.channels)
+}
+
+/** Carries out a step about a channel and tells how the channel stands after it. */
+@since("0.3.0")
+export fn onChannel(client: &Client, step: &Step) -> Result[Channel, SdkError] {
+  let decoded: Result[Channel, Json.DecodeError] = Channel.decode(&stepped(client, &Channels.requestFor(step))?)
+  let Ok(channel) = decoded else { return Err(unreadable()) }
+
+  Ok(channel)
+}
+
+/** The key of a channel of our own. Whoever has it can publish there, so keep it in a safe place. */
+@since("0.3.0")
+export fn channelSecret(client: &Client, key: Str) -> Result[Str, SdkError] {
+  let decoded: Result[Secret, Json.DecodeError] = Secret.decode(&stepped(client, &Channels.secretRequest(key))?)
+  let Ok(kept) = decoded else { return Err(unreadable()) }
+
+  Ok(kept.secret)
+}
+
+/** Forgets a channel. One of our own that has not ended is refused, unless `loseKey` says that its key may go too. */
+@since("0.3.0")
+export fn forgetChannel(client: &Client, key: Str, loseKey: Bool) -> Result[(), SdkError] {
+  stepped(client, &Channels.forgetRequest(key, loseKey))?
+  Ok(())
+}
+
+fn stepped(client: &Client, made: &(Str, Str)) -> Result[Json.Json, SdkError] {
+  callJson(client, Http.Post, "/channels/" + made[0], made[1])
 }
 
 /** Stops the session itself. */

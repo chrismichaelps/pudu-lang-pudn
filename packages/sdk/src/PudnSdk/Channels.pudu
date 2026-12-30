@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Channels — links that stay while what they lead to changes */
+@since("0.3.0")
+module PudnSdk.Channels
+
+import Std.Json {Decode, Encode}
+import Std.Json as Json
+import Std.List as List
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import PudnSdk.Model as Model
+import PudnSdk.Model {Location}
+
+/**
+ * @PudnSdk.Channels.Channel — a key, and what its owner says is current
+ *
+ * `key` is its real name; `name` is only what the owner calls it. `issued`, `expires` and `checked` are
+ * seconds since 1970, and `checked` is when somebody last confirmed what is known here, 0 for never.
+ * `object` is the id of the current object in this session once it is here. `conflict` tells that the
+ * owner signed two different things with one number.
+ */
+
+@since("0.3.0")
+export type Channel = {
+  key: Str,
+  own: Bool,
+  state: Str,
+  name: Option[Str],
+  link: Str,
+  get: Bool,
+  mostBytes: Int,
+  downloadDir: Option[Str],
+  object: Option[Str],
+  checked: Int,
+  conflict: Bool,
+  number: Option[Int],
+  issued: Option[Int],
+  expires: Option[Int],
+  objectId: Option[Str],
+  title: Option[Str],
+  bytes: Option[Int],
+  files: Option[Int],
+  pending: Option[Str],
+  error: Option[Str]
+} derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Channels.ChannelList — the answer that holds all channels */
+@since("0.3.0")
+export type ChannelList = { channels: Array[Channel] } derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Channels.Secret — the answer that holds the key of a channel of our own */
+@since("0.3.0")
+export type Secret = { secret: Str } derives Show, Ord, Encode, Decode
+
+/**
+ * @PudnSdk.Channels.Standing — how a channel stands
+ *
+ * A `Stale` one says what was current when it was last heard of, but too long ago to rely on.
+ * Nothing is current on a `Withdrawn` one until its owner publishes again, and never again on an `Ended` one.
+ */
+
+@since("0.3.0")
+export type Standing =
+  | Empty
+  | Preparing
+  | Seeking
+  | Current
+  | Stale
+  | Withdrawn
+  | Ended
+  | UnknownStanding
+derives Show, Ord
+
+/** Factory table from the session's names to `Standing`. */
+const STANDING_BY_NAME: Array[(Str, Standing)] = [
+  ("empty", Empty),
+  ("preparing", Preparing),
+  ("seeking", Seeking),
+  ("current", Current),
+  ("stale", Stale),
+  ("withdrawn", Withdrawn),
+  ("ended", Ended)
+]
+
+/** Typed standing of `channel`. */
+@since("0.3.0")
+export fn standingOf(channel: &Channel) -> Standing {
+  let matching = STANDING_BY_NAME.filter(|entry: (Str, Standing)| entry[0] == channel.state)
+
+  Option.unwrapOr(List.first(&matching.map(|entry: (Str, Standing)| entry[1])), UnknownStanding)
+}
+
+/** @PudnSdk.Channels.Edition — what to make current: an absolute path, or the id of an object that is here */
+@since("0.3.0")
+export type Edition =
+  | Path(Str, Location)
+  | Held(Str)
+
+/**
+ * @PudnSdk.Channels.Wants — what to do about news
+ *
+ * `take` gets what is current by itself, up to `mostBytes` when that is given. `folder` is absolute.
+ */
+
+@since("0.3.0")
+export type Wants = { take: Bool, mostBytes: Option[Int], folder: Option[Str] }
+
+/** Takes everything that becomes current. */
+@since("0.3.0")
+export fn everything() -> Wants { Wants{take: true, mostBytes: None, folder: None} }
+
+/** Only shows what is current. */
+@since("0.3.0")
+export fn onlyShow() -> Wants { Wants{..everything(), take: false} }
+
+/**
+ * @PudnSdk.Channels.Step — the kinds of thing a session can be asked about a channel
+ *
+ * `Open` makes a channel with a name and its first edition, `Restore` goes on with a key kept elsewhere,
+ * `Publish` changes what is current, `Withdraw` takes it back, and `End` closes the channel for good.
+ * `Follow` takes a link, `Change` other wants, `Fetch` gets the current one once and `Check` looks for news now.
+ */
+
+@since("0.3.0")
+export type Step =
+  | Open(Str, Edition)
+  | Restore(Str)
+  | Publish(Str, Edition)
+  | Withdraw(Str)
+  | End(Str)
+  | Follow(Str, Wants)
+  | Change(Str, Wants)
+  | Fetch(Str)
+  | Check(Str)
+
+type Members = Array[(Str, Json.Json)]
+
+/** Factory from a `Step` to the name and the body that a session takes. */
+@since("0.3.0")
+export fn requestFor(step: &Step) -> (Str, Str) {
+  let made: (Str, Members) = match *step {
+    case Open(name, edition) => ("open", [("name", Json.Text(name))].concat(editionOf(&edition)))
+    case Restore(secret) => ("open", [("secret", Json.Text(secret))])
+    case Publish(key, edition) => ("publish", named(key).concat(editionOf(&edition)))
+    case Withdraw(key) => ("withdraw", named(key))
+    case End(key) => ("end", named(key))
+    case Follow(link, wants) => ("follow", [("link", Json.Text(link))].concat(wantsOf(&wants)))
+    case Change(key, wants) => ("change", named(key).concat(wantsOf(&wants)))
+    case Fetch(key) => ("fetch", named(key))
+    case Check(key) => ("check", named(key))
+  }
+
+  written(made[0], &made[1])
+}
+
+/** The request for the key of a channel. */
+@since("0.3.0")
+export fn secretRequest(key: Str) -> (Str, Str) { written("secret", &named(key)) }
+
+/** The request to forget a channel. */
+@since("0.3.0")
+export fn forgetRequest(key: Str, loseKey: Bool) -> (Str, Str) { written("forget", &named(key).concat([("loseKey", Json.Boolean(loseKey))])) }
+
+fn written(action: Str, members: &Members) -> (Str, Str) { (action, Json.encode(&Json.object(members))) }
+
+fn named(key: Str) -> Members { [("channel", Json.Text(key))] }
+
+fn editionOf(edition: &Edition) -> Members {
+  match *edition {
+    case Path(path, location) => [("path", Json.Text(path)), ("location", Json.Text(Model.locationName(location)))]
+    case Held(id) => [("object", Json.Text(id))]
+  }
+}
+
+fn wantsOf(wants: &Wants) -> Members {
+  let base: Members = [("get", Json.Boolean(wants.take)), ("mostBytes", Json.Number(Option.unwrapOr(wants.mostBytes, 0)))]
+
+  match wants.folder {
+    case Some(folder) => base.concat([("downloadDir", Json.Text(folder))])
+    case None => base
+  }
+}
