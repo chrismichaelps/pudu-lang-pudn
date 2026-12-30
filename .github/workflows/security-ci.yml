@@ -31,7 +31,7 @@ jobs:
           python3 -c '
           import pathlib, re, sys
           bad = []
-          for root in ["packages/core/native/pudn_accel", "packages/player/native/pudn_player", "packages/desktop/native/pudn_webview", "packages/sdk/native/pudn_sdk"]:
+          for root in ["packages/core/native/pudn_accel", "packages/player/native/pudn_player", "packages/desktop/native/pudn_webview", "packages/sdk/native/pudn_sdk", "packages/lab"]:
               for p in sorted(pathlib.Path(root).rglob("*")):
                   if p.suffix not in (".c", ".h"): continue
                   txt = p.read_text()

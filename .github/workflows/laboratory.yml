@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (C) 2026 Chris M. Perez Santiago
+# The laboratory by tiers: 1 is fast, 2 runs real programs, 3 attacks and
+# fuzzes them, 4 is long and runs once a week or when somebody asks for it.
+name: PUDN Laboratory
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PSSL_WORKSPACE: ${{ github.workspace }}/pssl-workspace
+
+jobs:
+  fast:
+    name: Tier 1 (${{ matrix.os }}, ${{ matrix.cc }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, cc: clang }
+          - { os: ubuntu-latest, cc: gcc }
+          - { os: macos-latest, cc: clang }
+    env:
+      CC: ${{ matrix.cc }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test the laboratory itself
+        run: |
+          bash packages/lab/build.sh
+          bash packages/lab/test/run.sh
+
+      - name: Check every scenario and run those of the first tier
+        run: |
+          packages/lab/dist/pssl scenario check
+          packages/lab/dist/pssl run --tier 1 --quiet
+
+      - name: Analyse the code
+        if: matrix.cc == 'clang' && runner.os == 'Linux'
+        run: bash packages/lab/build.sh analyze
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tier-1-${{ matrix.os }}-${{ matrix.cc }}
+          path: pssl-workspace/runs
+          if-no-files-found: ignore
+          retention-days: 30
+
+  criteria:
+    name: Tiers 2 and 3 (${{ matrix.os }})
+    needs: fast
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the programs under test
+        run: |
+          bash packages/player/native/pudn_player/build.sh
+          bash packages/sdk/native/pudn_sdk/build.sh
+          bash packages/lab/build.sh
+
+      - name: Test under the thread instrument on Linux
+        if: runner.os == 'Linux'
+        run: bash packages/lab/test/run.sh thread
+
+      - name: Show what each acceptance criterion rests on
+        run: bash packages/lab/test/criteria.sh 3 "${PSSL_WORKSPACE}"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: tier-3-${{ matrix.os }}
+          path: pssl-workspace/runs
+          if-no-files-found: ignore
+          retention-days: 90
+
+  extended:
+    name: Tier 4
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: criteria
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the programs under test
+        run: |
+          bash packages/player/native/pudn_player/build.sh
+          bash packages/sdk/native/pudn_sdk/build.sh
+          bash packages/lab/build.sh
+          bash packages/lab/fuzz/build.sh
+
+      - name: Run the long experiments and the whole conformance suite
+        run: |
+          packages/lab/dist/pssl run --tier 4 --quiet
+          packages/lab/dist/pssl conformance --quiet --format markdown --output conformance.md
+
+      - name: Fuzz every parser for five minutes each
+        run: |
+          packages/lab/dist/pssl fuzz engine --time 300 --runs 1000000000 --quiet
+          packages/lab/dist/pssl fuzz own --time 60 --runs 1000000000 --quiet
+
+      - name: Raise the load and compare the implementations
+        run: |
+          packages/lab/dist/pssl stress one-to-many --quiet
+          packages/lab/dist/pssl benchmark real-one-to-two --with pudn,pudn-node --repeat 10 --format json --output benchmark.json
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tier-4
+          path: |
+            conformance.md
+            benchmark.json
+            pssl-workspace/runs
+          if-no-files-found: ignore
+          retention-days: 90
