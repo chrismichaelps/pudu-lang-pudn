@@ -208,6 +208,7 @@ static void release_session(pudn_session *s) {
   free(s->state_dir);
   free(s->download_dir);
   pthread_mutex_destroy(&s->pace_lock);
+  sdk_gate_destroy(&s->gate);
   pthread_mutex_destroy(&s->save_lock);
   pthread_cond_destroy(&s->idle);
   pthread_mutex_destroy(&s->lock);
@@ -239,6 +240,7 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   pthread_mutex_init(&s->lock, NULL);
   pthread_mutex_init(&s->save_lock, NULL);
   pthread_mutex_init(&s->pace_lock, NULL);
+  sdk_gate_init(&s->gate);
   pthread_cond_init(&s->idle, NULL);
   s->lock_fd = -1;
   s->peer_fd = -1;

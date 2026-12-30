@@ -15,6 +15,7 @@
 #include <stdatomic.h>
 #include "activity.h"
 #include "directory.h"
+#include "gate.h"
 #include "pudn_format.h"
 #include "pudn_http.h"
 #include "pudn_net.h"
@@ -25,7 +26,6 @@
 #define SDK_MAX_PEERS 64u           /* Known peers per object */
 #define SDK_MAX_WORKERS 16u         /* Connections per download */
 #define SDK_MAX_RUNNING 24u         /* Objects hashing or downloading at once */
-#define SDK_MAX_INBOUND 128u
 #define SDK_MAX_HTTP 64u
 #define SDK_TICK_MS 250
 #define SDK_ANNOUNCE_MS 5000u
@@ -129,7 +129,7 @@ struct pudn_session {
   _Atomic int stopping;
   _Atomic int stop_requested;
   _Atomic int dirty;
-  _Atomic uint32_t inbound;
+  sdk_gate gate;                    /* Those who called and are being answered */
   _Atomic uint32_t http;
   _Atomic uint32_t works;           /* How many numbers for reports are given */
   _Atomic uint32_t callers;
@@ -211,7 +211,7 @@ int32_t sdk_peer_descriptor(sdk_object *o, const sdk_peer *peer, pudn_secure_con
 int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t cap);
 int32_t sdk_peer_greet(sdk_object *o, pudn_secure_conn *conn, peer_kind kind);
 int32_t sdk_peer_hear(sdk_object *o, pudn_secure_conn *conn, peer_kind kind, uint8_t *map, size_t cap);
-void sdk_peer_serve(pudn_session *s, int fd, int relayed);
+void sdk_peer_serve(pudn_session *s, int fd, int relayed, sdk_pass pass);
 void *sdk_peer_listen_main(void *arg);
 void *sdk_peer_discover_main(void *arg);
 int sdk_peer_attend(pudn_session *s, uint32_t relay);

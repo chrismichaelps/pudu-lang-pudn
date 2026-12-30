@@ -985,6 +985,52 @@ static void test_edges(void) {
   pudn_session_close(a);
 }
 
+static int was_dropped(int fd) {
+  char byte;
+  return recv(fd, &byte, 1u, MSG_DONTWAIT) == 0;
+}
+
+/* One address cannot take every place, and whoever is served keeps its own */
+static void test_gate(void) {
+  static const uint8_t FROM_CROWD[16] = { 4u, 9u };
+  static const uint8_t FROM_ELSEWHERE[16] = { 4u, 8u };
+  static int lines[SDK_MAX_INBOUND + 1u][2];
+  sdk_pass passes[SDK_MAX_INBOUND + 1u];
+  sdk_gate gate;
+  sdk_gate_init(&gate);
+  for (uint32_t i = 0u; i <= SDK_MAX_INBOUND; ++i) {
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, lines[i]) == 0);
+  }
+  /* The first is served, the second comes from elsewhere, and the crowd takes the rest */
+  passes[0] = sdk_gate_enter(&gate, lines[0][0], FROM_CROWD, 100u);
+  sdk_gate_asked(&gate, passes[0], 100u);
+  passes[1] = sdk_gate_enter(&gate, lines[1][0], FROM_ELSEWHERE, 101u);
+  for (uint32_t i = 2u; i < SDK_MAX_INBOUND; ++i) {
+    passes[i] = sdk_gate_enter(&gate, lines[i][0], FROM_CROWD, 100u + i);
+    CHECK(passes[i] != 0u);
+  }
+  passes[SDK_MAX_INBOUND] = sdk_gate_enter(&gate, lines[SDK_MAX_INBOUND][0], FROM_ELSEWHERE, 500u);
+  CHECK(passes[SDK_MAX_INBOUND] != 0u);
+  CHECK(was_dropped(lines[2][1]) && !was_dropped(lines[0][1]) && !was_dropped(lines[1][1]) && !was_dropped(lines[3][1]));
+  /* The one who had to go cannot take the place of its follower with it */
+  sdk_gate_leave(&gate, passes[2]);
+  CHECK(sdk_gate_line(&gate, passes[SDK_MAX_INBOUND], lines[SDK_MAX_INBOUND][0]) == 1);
+  CHECK(sdk_gate_line(&gate, passes[2], lines[2][0]) == 0);
+  /* With everybody served nobody has to go, until somebody was silent for long */
+  for (uint32_t i = 1u; i <= SDK_MAX_INBOUND; ++i) {
+    sdk_gate_asked(&gate, passes[i], 1000u + i);
+  }
+  CHECK(sdk_gate_enter(&gate, lines[2][0], FROM_ELSEWHERE, 2000u) == 0u);
+  sdk_gate_asked(&gate, passes[0], 9000u);
+  sdk_pass late = sdk_gate_enter(&gate, lines[2][0], FROM_ELSEWHERE, 2000u + SDK_GATE_IDLE_MS);
+  CHECK(late != 0u && was_dropped(lines[1][1]) && !was_dropped(lines[0][1]));
+  sdk_gate_destroy(&gate);
+  for (uint32_t i = 0u; i <= SDK_MAX_INBOUND; ++i) {
+    close(lines[i][0]);
+    close(lines[i][1]);
+  }
+}
+
 /* Asking again after an error tries again, and a crash leaves a download that goes on */
 static void test_second_try(void) {
   char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES], again[PUDN_SDK_ID_BYTES];
@@ -1781,6 +1827,7 @@ int main(int argc, char **argv) {
     { "one link opens one object", test_one_link_one_object },
     { "empty objects, bad input, dead links", test_edges },
     { "a second try after an error", test_second_try },
+    { "places for callers", test_gate },
     { "flat calls", test_flat_calls }
   };
   for (size_t i = 0u; i < sizeof(TESTS) / sizeof(TESTS[0]); ++i) {

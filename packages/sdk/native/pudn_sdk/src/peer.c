@@ -23,6 +23,7 @@
 typedef struct {
   pudn_session *session;
   int fd;
+  sdk_pass pass;
   uint32_t relay;                   /* Which of the session's relays called */
   uint8_t secret[32];
 } peer_job;
@@ -477,8 +478,8 @@ static int32_t accept_handshake(pudn_session *s, int fd, pudn_secure_conn *conn)
   return rc;
 }
 
-/* Answer one connection until it closes, idles out, or breaks the protocol */
-void sdk_peer_serve(pudn_session *s, int fd, int relayed) {
+/* Answer one connection until it closes, idles out, breaks the protocol, or has to make room */
+void sdk_peer_serve(pudn_session *s, int fd, int relayed, sdk_pass pass) {
   uint8_t payload[PEER_REQUEST_BYTES];
   inbound in;
   memset(&in, 0, sizeof(in));
@@ -487,6 +488,7 @@ void sdk_peer_serve(pudn_session *s, int fd, int relayed) {
   pudn_net_no_sigpipe(fd);
   int32_t rc = accept_handshake(s, fd, &in.conn);
   if (rc == PUDN_PLAYER_OK) {
+    sdk_gate_asked(&s->gate, pass, sdk_now_ms());
     set_reply_wait(fd);
     pudn_net_set_pacer(sdk_peer_pace, s);
   }
@@ -508,6 +510,7 @@ void sdk_peer_serve(pudn_session *s, int fd, int relayed) {
       break;
     }
     payload[len] = '\0';
+    sdk_gate_asked(&s->gate, pass, sdk_now_ms());
     rc = PUDN_PLAYER_ERR_ARG; /* Goodbye and unknown frames end the session */
     for (size_t i = 0u; i < sizeof(FRAME_HANDLERS) / sizeof(FRAME_HANDLERS[0]); ++i) {
       if (FRAME_HANDLERS[i].kind == kind) {
@@ -518,14 +521,14 @@ void sdk_peer_serve(pudn_session *s, int fd, int relayed) {
   pudn_net_set_pacer(NULL, NULL);
   focus(&in, NULL);
   free(in.block);
+  sdk_gate_leave(&s->gate, pass);
   close(fd);
 }
 
 static void *inbound_main(void *arg) {
   peer_job job = *(peer_job *)arg;
   free(arg);
-  sdk_peer_serve(job.session, job.fd, 0);
-  atomic_fetch_sub(&job.session->inbound, 1u);
+  sdk_peer_serve(job.session, job.fd, 0, job.pass);
   sdk_session_thread_done(job.session);
   return NULL;
 }
@@ -534,28 +537,39 @@ static void *answer_main(void *arg) {
   peer_job job = *(peer_job *)arg;
   free(arg);
   int32_t fd = sdk_relay_join(job.session->relays[job.relay], 'A', job.secret);
-  if (fd >= 0) {
-    sdk_peer_serve(job.session, fd, 1);
+  if (fd >= 0 && sdk_gate_line(&job.session->gate, job.pass, fd)) {
+    sdk_peer_serve(job.session, fd, 1, job.pass);
+  } else {
+    sdk_gate_leave(&job.session->gate, job.pass);
+    if (fd >= 0) {
+      close(fd);
+    }
   }
-  atomic_fetch_sub(&job.session->inbound, 1u);
   sdk_session_thread_done(job.session);
   return NULL;
 }
 
-/* Start an inbound worker; closes fd when the session is at its limit */
+/* Start an inbound worker; closes fd when there is no place for it. Callers through one relay share an address. */
 static void start_inbound(pudn_session *s, void *(*entry)(void *), int fd, uint32_t relay, const uint8_t *secret) {
   peer_job *job = (peer_job *)calloc(1u, sizeof(*job));
-  int admitted = atomic_fetch_add(&s->inbound, 1u) < SDK_MAX_INBOUND;
+  uint8_t address[16];
+  sdk_gate_address(fd, address);
+  if (secret != NULL) {
+    address[0] = 'R';
+    address[1] = (uint8_t)relay;
+  }
   if (job != NULL) {
     job->session = s;
     job->fd = fd;
     job->relay = relay;
+    job->pass = sdk_gate_enter(&s->gate, fd, address, sdk_now_ms());
     if (secret != NULL) {
       memcpy(job->secret, secret, 16u);
     }
   }
-  if (job == NULL || !admitted || !sdk_session_spawn(s, entry, job)) {
-    atomic_fetch_sub(&s->inbound, 1u);
+  sdk_pass pass = job != NULL ? job->pass : 0u;
+  if (pass == 0u || !sdk_session_spawn(s, entry, job)) {
+    sdk_gate_leave(&s->gate, pass);
     free(job);
     if (fd >= 0) {
       close(fd);
