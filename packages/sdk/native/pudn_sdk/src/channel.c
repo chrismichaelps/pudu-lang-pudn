@@ -27,6 +27,7 @@
 #define DAY_S (24u * 60u * 60u)
 #define LIFETIME_S (30u * DAY_S)
 #define SHORTEST_S 60u
+#define CLOCKS_APART_MS (10u * 60u * 1000u)
 
 typedef enum { HEARD_FALSE = 0, HEARD_LESS, HEARD_SAME, HEARD_NEW } heard;
 
@@ -93,6 +94,9 @@ static sdk_channel *find_channel(const sdk_channels *all, const char *key) {
   }
   return c;
 }
+
+/* Whether a link knew of a newer notice than the one held here */
+static int is_outrun(const sdk_channel *c) { return c->len > 0u && c->now.kind != NOTICE_ENDED && c->now.number < c->floor; }
 
 /* What is known now, with the lock held. The bytes were judged before. */
 static void settle_on(sdk_channel *c, const uint8_t *bytes, size_t len, const notice *n) {
@@ -199,7 +203,7 @@ static heard compare(sdk_channel *c, pudn_secure_conn *conn) {
   }
   pthread_mutex_lock(&all->lock);
   end = hear(c, frame + CHANNEL_MARK_BYTES, len - CHANNEL_MARK_BYTES);
-  if (end >= HEARD_SAME) {
+  if (end >= HEARD_SAME && !is_outrun(c)) {
     c->checked = wall_s();
   }
   pthread_mutex_unlock(&all->lock);
@@ -397,7 +401,7 @@ static int settle_next(pudn_session *s) {
   c->unsettled = 0;
   notice n = c->now;
   int large = !c->fetch && c->most_bytes != 0u && n.bytes > c->most_bytes;
-  int take = c->len > 0u && !c->owns && n.kind == NOTICE_CURRENT && (c->get || c->fetch);
+  int take = c->len > 0u && !is_outrun(c) && !c->owns && n.kind == NOTICE_CURRENT && (c->get || c->fetch);
   int stop = c->len > 0u && n.kind != NOTICE_CURRENT && c->brought && !c->stopped;
   int resume = c->len > 0u && n.kind == NOTICE_CURRENT && c->stopped;
   char *folder = c->folder != NULL ? sdk_strdup(c->folder) : NULL;
@@ -417,13 +421,15 @@ static int settle_next(pudn_session *s) {
     c->stopped = stop;
     all->dirty = 1;
   }
-  if (take && c->now.number == n.number && c->now.kind == n.kind) {
+  /* Kept also when another notice of the same object came meanwhile, which the next pass carries out */
+  if (take && !large && rc == PUDN_SDK_OK && (c->now.root[0] == '\0' || strcmp(c->now.root, n.root) == 0)) {
     int again = strcmp(c->object, id) == 0; /* Told once more of what it brought before */
+    memcpy(c->object, id, sizeof(c->object));
+    c->brought = brought || (again && c->brought);
+    all->dirty = 1;
+  }
+  if (take && c->now.number == n.number && c->now.kind == n.kind) {
     snprintf(c->error, sizeof(c->error), "%s", large ? "It is larger than agreed." : rc != PUDN_SDK_OK ? "It could not be taken." : "");
-    if (!large && rc == PUDN_SDK_OK) {
-      memcpy(c->object, id, sizeof(c->object));
-      c->brought = brought || (again && c->brought);
-    }
     c->fetch = 0;
     all->dirty = 1;
   }
@@ -446,7 +452,7 @@ static const char *state_of(const sdk_channel *c) {
   if (c->len == 0u) {
     return c->pending[0] != '\0' ? "preparing" : c->owns ? "empty" : "seeking";
   }
-  return c->now.kind == NOTICE_CURRENT && wall_s() >= c->now.expires ? "stale" : NAME_OF(KINDS, c->now.kind);
+  return c->now.kind == NOTICE_CURRENT && (wall_s() >= c->now.expires || is_outrun(c)) ? "stale" : NAME_OF(KINDS, c->now.kind);
 }
 
 /* A link knows how far the channel is, so that nobody can be shown less than that */
@@ -931,7 +937,7 @@ int32_t sdk_channel_link_read(const char *text, char key[65], sdk_invite *hints)
   return PUDN_SDK_OK;
 }
 
-/* Another link to a channel that is known only adds ways to it */
+/* Another link to a channel that is known adds ways to it, and may know of a newer notice */
 static int32_t ask_follow(const asked *a, char **out) {
   char key[65];
   sdk_invite link;
@@ -946,6 +952,9 @@ static int32_t ask_follow(const asked *a, char **out) {
     c->check_at = 0u;
     if (link.hints.peer_count + link.hints.relay_count > 0u) {
       c->hints = link.hints;
+    }
+    if (!c->owns && link.at > c->floor && link.at <= wall_ms() + CLOCKS_APART_MS) {
+      c->floor = link.at;
     }
     rc = read_wants(a, c);
     a->session->channels->dirty = 1;

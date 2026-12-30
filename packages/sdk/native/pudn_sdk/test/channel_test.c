@@ -329,6 +329,76 @@ static void test_judging(void) {
   pudn_session_close(s);
 }
 
+/* A link to a channel that is known raises what counts as current, within what a clock can tell */
+static void test_newer_link(void) {
+  uint8_t bytes[NOTICE_MOST_BYTES];
+  pudn_session *s = start("newer", NULL);
+  uint64_t base = (uint64_t)time(NULL) * 1000u;
+  notice n = example(base);
+  seen now;
+  size_t len = notice_sign(&n, SEED, bytes);
+  char key[65];
+  memcpy(key, n.key, sizeof(key));
+  CHECK(ask(s, NULL, "follow", "{'link':'pudn://channel/v1/%s','get':false}", key) == PUDN_SDK_OK);
+  CHECK(tell(s, key, bytes, len) == CHANNEL_MARK_BYTES + len);
+  CHECK(look(s, key, &now) && strcmp(now.state, "current") == 0);
+  CHECK(ask(s, NULL, "follow", "{'link':'pudn://channel/v1/%s?at=%llu','get':false}", key, (unsigned long long)NOTICE_MOST_NUMBER) == PUDN_SDK_OK);
+  CHECK(look(s, key, &now) && strcmp(now.state, "current") == 0);
+  CHECK(ask(s, NULL, "follow", "{'link':'pudn://channel/v1/%s?at=%llu','get':false}", key, (unsigned long long)base + 10u) == PUDN_SDK_OK);
+  CHECK(look(s, key, &now) && strcmp(now.state, "stale") == 0);
+  n = example(base + 5u);
+  len = notice_sign(&n, SEED, bytes);
+  (void)tell(s, key, bytes, len);
+  CHECK(look(s, key, &now) && strcmp(now.state, "stale") == 0 && now.number == base);
+  pudn_session_close(s);
+
+  s = start("newer", NULL);
+  CHECK(look(s, key, &now) && strcmp(now.state, "stale") == 0);
+  n = example(base + 10u);
+  len = notice_sign(&n, SEED, bytes);
+  CHECK(tell(s, key, bytes, len) == CHANNEL_MARK_BYTES + len);
+  CHECK(look(s, key, &now) && strcmp(now.state, "current") == 0 && now.number == base + 10u);
+  pudn_session_close(s);
+}
+
+/* Each object is withdrawn at the moment it appears here, and is stopped all the same */
+static void test_withdrawn_at_once(void) {
+  pudn_session *s = start("at-once", NULL);
+  notice n = example(1u);
+  uint8_t bytes[NOTICE_MOST_BYTES];
+  char id[sizeof(PUDN_OBJECT_ID_PREFIX) + 64u];
+  size_t len = notice_sign(&n, SEED, bytes);
+  char key[65];
+  memcpy(key, n.key, sizeof(key));
+  CHECK(ask(s, NULL, "follow", "{'link':'pudn://channel/v1/%s'}", key) == PUDN_SDK_OK);
+  for (uint32_t i = 0u; i < 30u; ++i) {
+    pudn_object_info info;
+    uint32_t waited = 0u;
+    n = example(100u + 2u * i);
+    snprintf(n.root + 60, 5u, "%04x", i);
+    len = notice_sign(&n, SEED, bytes);
+    snprintf(id, sizeof(id), "%s%s", PUDN_OBJECT_ID_PREFIX, n.root);
+    CHECK(tell(s, key, bytes, len) > 0u);
+    n.kind = NOTICE_WITHDRAWN;
+    n.number++;
+    n.expires = 0u;
+    n.bytes = 0u;
+    n.files = 0u;
+    n.name[0] = '\0';
+    len = notice_sign(&n, SEED, bytes);
+    CHECK(len > 0u);
+    while (pudn_session_info(s, id, &info) != PUDN_SDK_OK && waited++ < WAIT_MS * 10u) {
+      usleep(100);
+    }
+    CHECK(tell(s, key, bytes, len) == CHANNEL_MARK_BYTES + len);
+    for (waited = 0u; waited < WAIT_MS && (pudn_session_info(s, id, &info) != PUDN_SDK_OK || info.state != PUDN_STATE_PAUSED); waited += 20u) {
+      usleep(20000);
+    }
+    CHECK(info.state == PUDN_STATE_PAUSED);
+  }
+  pudn_session_close(s);
+}
+
 /* From the first object to the end of the channel, with a stop in between */
 static void test_life(void) {
   pudn_session *owner = start("owner", NULL);
@@ -504,6 +574,8 @@ int main(int argc, char **argv) {
   test_rules();
   test_order();
   test_judging();
+  test_withdrawn_at_once();
+  test_newer_link();
   test_life();
   test_owner_away();
   test_kept_key();
