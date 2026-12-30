@@ -631,6 +631,16 @@ int32_t pudn_accel_ed25519_sign_raw(
   return PUDN_RC_OK;
 }
 
+/* Whether S is written in the one way it may be: below the group order, lowest byte first */
+static int ed_is_below_order(const uint8_t s[32]) {
+  for (int i = 31; i >= 0; --i) {
+    if (s[i] != ED_L[i]) {
+      return s[i] < ED_L[i];
+    }
+  }
+  return 0;
+}
+
 /*
  * NAME
  *      pudn_accel_ed25519_verify_raw - verify an RFC 8032 Ed25519 signature
@@ -657,8 +667,8 @@ int32_t pudn_accel_ed25519_verify_raw(
   if (sig == NULL || pub == NULL || (msg == NULL && msg_len > 0u)) {
     return PUDN_RC_INVALID_ARG;
   }
-  /* Reject non-canonical S >= L (malleability guard) */
-  if ((sig[63] & 224u) != 0u) {
+  /* Otherwise anybody could turn a valid signature into another one */
+  if (!ed_is_below_order(sig + 32)) {
     return PUDN_RC_AUTH_FAILED;
   }
   gf p[4], q[4];

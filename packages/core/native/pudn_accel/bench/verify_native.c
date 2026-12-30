@@ -440,6 +440,19 @@ static void verify_curve25519_rfcs(void) {
   ed_sig[0] ^= 0x01u;
   assert(pudn_accel_ed25519_verify_raw(ed_sig, (const uint8_t *)"", 0u, ed_pub) == PUDN_RC_AUTH_FAILED);
 
+  /* The same words must have one signature only: S plus the order of the group fits the equation too */
+  static const uint8_t ORDER[32] = { 0xedu, 0xd3u, 0xf5u, 0x5cu, 0x1au, 0x63u, 0x12u, 0x58u, 0xd6u, 0x9cu, 0xf7u, 0xa2u, 0xdeu, 0xf9u, 0xdeu, 0x14u,
+                                     0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0x10u };
+  uint32_t carry = 0u;
+  memcpy(ed_sig, ed_sig_exp, 64);
+  for (int i = 0; i < 32; ++i) {
+    carry += (uint32_t)ed_sig[32 + i] + ORDER[i];
+    ed_sig[32 + i] = (uint8_t)carry;
+    carry >>= 8;
+  }
+  assert(carry == 0u);
+  assert(pudn_accel_ed25519_verify_raw(ed_sig, (const uint8_t *)"", 0u, ed_pub) == PUDN_RC_AUTH_FAILED);
+
   /* Staged FFI round-trip for Ed25519 */
   const uint8_t msg[3] = { 'p', 'u', 'd' };
   uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a(32);
