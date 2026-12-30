@@ -233,6 +233,7 @@ uint64_t usage_started(pid_t pid) {
 #define LANDLOCK_CREATE 444
 #define LANDLOCK_ADD 445
 #define LANDLOCK_RESTRICT 446
+#define RULES_WANTED 3 /* The first that also keeps files from being emptied */
 #define MAY_WRITE (1u << 1)
 #define MAY_REMOVE (3u << 4)
 #define MAY_MAKE (0x7fu << 6)
@@ -258,9 +259,8 @@ static int may_change(long rules, const char *path, int flags, uint64_t rights) 
 
 /* After this the process and all it starts can change nothing outside of the folder */
 static int limit_writing(const char *folder) {
-  long version = landlock_version();
-  uint64_t rights = MAY_WRITE | MAY_REMOVE | MAY_MAKE | (version >= 2 ? MAY_MOVE : 0u) | (version >= 3 ? MAY_CUT : 0u);
-  long rules = version > 0 ? syscall(LANDLOCK_CREATE, &rights, sizeof(rights), 0u) : -1;
+  uint64_t rights = MAY_WRITE | MAY_REMOVE | MAY_MAKE | MAY_MOVE | MAY_CUT;
+  long rules = landlock_version() >= RULES_WANTED ? syscall(LANDLOCK_CREATE, &rights, sizeof(rights), 0u) : -1;
   int ok = rules >= 0 && folder != NULL && may_change(rules, folder, O_DIRECTORY, rights) && may_change(rules, "/dev/null", 0, rights & (MAY_WRITE | MAY_CUT)) &&
            syscall(LANDLOCK_RESTRICT, rules, 0u) == 0;
 
@@ -272,7 +272,7 @@ static int limit_writing(const char *folder) {
 }
 
 int isolation_strict(char why[256]) {
-  if (landlock_version() <= 0) {
+  if (landlock_version() < RULES_WANTED) {
     (void)lab_format(why, 256u, "this system cannot limit where a program writes");
 
     return -1;
@@ -292,9 +292,9 @@ const wall *isolation_walls(uint32_t *count) {
     { "files written in the folder of the run only", WALL_NO, "this system cannot limit where a program writes" }
   };
 
-  if (landlock_version() > 0) {
+  if (landlock_version() >= RULES_WANTED) {
     walls[LAB_COUNT(walls) - 1u].state = WALL_YES;
-    walls[LAB_COUNT(walls) - 1u].how = "access rules of the system";
+    walls[LAB_COUNT(walls) - 1u].how = "access rules of the system for contents and names, and a call filter for permissions, owners and times";
   }
 
   *count = LAB_COUNT(walls);
@@ -377,6 +377,10 @@ int isolation_enter(char why[256]) {
 #define CALL_FSMOUNT 432
 #define CALL_CLONE3 435
 #define CALL_MOUNT_SETATTR 442
+#define CALL_FCHMODAT2 452
+#define CALL_SETXATTRAT 463
+#define CALL_REMOVEXATTRAT 466
+#define CALL_FILE_SETATTR 469
 
 int isolation_child(const char *folder) {
 #ifdef THIS_ARCH
@@ -393,6 +397,13 @@ int isolation_child(const char *folder) {
     REFUSE(SYS_setns), REFUSE(SYS_unshare), REFUSE(SYS_keyctl), REFUSE(SYS_add_key), REFUSE(SYS_request_key), REFUSE(SYS_process_vm_writev),
     REFUSE(SYS_process_vm_readv), REFUSE(SYS_swapon), REFUSE(SYS_swapoff), REFUSE(SYS_sethostname), REFUSE(SYS_userfaultfd),
     REFUSE(CALL_OPEN_TREE), REFUSE(CALL_MOVE_MOUNT), REFUSE(CALL_FSOPEN), REFUSE(CALL_FSCONFIG), REFUSE(CALL_FSMOUNT), REFUSE(CALL_MOUNT_SETATTR),
+    /* The access rules do not cover who may use a file and when it changed, and no program here needs to set that */
+    REFUSE(SYS_fchmod), REFUSE(SYS_fchmodat), REFUSE(CALL_FCHMODAT2), REFUSE(SYS_fchown), REFUSE(SYS_fchownat), REFUSE(SYS_utimensat),
+    REFUSE(SYS_setxattr), REFUSE(SYS_lsetxattr), REFUSE(SYS_fsetxattr), REFUSE(CALL_SETXATTRAT),
+    REFUSE(SYS_removexattr), REFUSE(SYS_lremovexattr), REFUSE(SYS_fremovexattr), REFUSE(CALL_REMOVEXATTRAT), REFUSE(CALL_FILE_SETATTR),
+#ifdef SYS_chmod
+    REFUSE(SYS_chmod), REFUSE(SYS_chown), REFUSE(SYS_lchown), REFUSE(SYS_utime), REFUSE(SYS_utimes), REFUSE(SYS_futimesat),
+#endif
 #ifdef SYS_kexec_file_load
     REFUSE(SYS_kexec_file_load),
 #endif
