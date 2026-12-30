@@ -178,6 +178,24 @@ Environment variables: `PUDN_HOME`, `PUDN_DOWNLOADS` (default download folder), 
 
 Default ports: peers 47700, gateway 47780 (loopback), relay 47790.
 
+## Sending and circles
+
+Sending moves files from one device to another, in either direction, through a code, a link, a contact, or a circle of devices. The sending rules are fixed by the sending group of `packages/conformance/vectors.json`, described in `packages/conformance/SPECIFICATION.md`.
+
+A circle is opened by one device and joined by the others with its code or link. Each device is listed with its kind and name, and the list follows the devices that come and go. Anything sent to a device of the circle goes from device to device and does not pass through the device that keeps the circle.
+
+In Pudu, `Session.gather` opens a circle and `Session.join` joins one by its code or link. `Session.hand` sends a gift to one device by its identifier, and `Session.sendTo` sends to a list of contacts. The module `PudnSdk.Sending` provides `Sending.always` for terms that take any number of times, `devicesOf` and `kindOf` to read the devices of a board, and the action `Describe` for the kind of a device. The client in `PudnSdk.Client` has the same calls.
+
+In JavaScript, `openCircle` and `joinCircle` are exported by the page and computer entries of the package. A `Circle` emits `change` when a device comes or goes, `guest` when one of them sends, and `end` when the circle is over. `circle.send(device, gifts)` sends to a device, and `circle.close()` ends it. The session of the package has the same operations as `client.sending.circle` and `client.sending.sendTo`. The function `qrPath` produces the picture of a link for a screen.
+
+On the command line, `pudn circle [CODE|LINK] [--to DIR] [--yes] [--detach]` opens a circle, or joins the one of a code or link, and stays in it. `pudn send ... --to DEVICE` sends to a device by its identifier or name. `pudn drops [ID|CODE] [--close] [--json]` lists what is open to others, or closes it. `pudn receive ... --box` stays open and takes from every sender that comes.
+
+The examples `packages/sdk/js/examples/devices/` and `packages/sdk/js/examples/send.html` run in any browser. Serve the folder `packages/sdk/js` with a local server, then open the page with the address of a relay as its parameter, for example `examples/devices/index.html?relay=192.0.2.7:47790`. A relay may be given as a host and port or as a web address. The page takes part only while it is open, and a photograph taken on a phone keeps its location data unless the phone's picker removes it.
+
+Trust: encryption end to end protects what is sent against the relay and against anybody outside the circle. It does not protect against the members. The keeper hands out the addresses, and every member learns them, so the devices of a circle must trust each other. A dishonest keeper or member could wait in the place of another device, and only comparing the six check digits on the two screens reveals it. A circle is therefore for one's own devices and for people one trusts; for strangers, a single code is the right tool.
+
+Limits: whoever has the link of a circle sees its devices and can send to them. There is no way yet to remove one member, so a leaked link calls for a new circle. The list of devices lasts only while the keeper is present, and it returns with the keeper, so a computer that is always on is the best keeper. Names are chosen by each device, so the check digits are what shows who is present. Circles and sending have been tested on one computer with a local relay, with the engine, the pages, and a simulated phone. They have not been tested on real phones or across real networks.
+
 ## Gateway
 
 The `pudn` session serves HTTP on `127.0.0.1` at the gateway port. Routes are defined in [`native/pudn_sdk/src/gateway.c`](native/pudn_sdk/src/gateway.c). The Pudu package does not use the gateway; only `PudnSdk.Client` and the command line do.

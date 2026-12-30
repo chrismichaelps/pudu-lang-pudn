@@ -7,9 +7,9 @@ aliases: [Global Sending, Drops]
 
 # PudnSdk.Sending
 
-Sending lets anyone send files to anyone, over the internet or within a local network, in either direction. One sender may give to many receivers, and many senders may give to one receiver. A sender may give to a contact met before, to a code read aloud or typed, or to a link. A local network is only a faster path, which the engine chooses by itself.
+Sending lets anyone send files to anyone, over the internet or within a local network, in either direction. One sender may give to many receivers, and many senders may give to one receiver. A sender may give to a contact met before, to a code read aloud or typed, to a link, or to a device of a circle ([[subsystems/Circles]]). A local network is only a faster path, which the engine chooses by itself.
 
-The mechanism is implemented in four places: the C engine in `packages/sdk/native/pudn_sdk/src/` (`talk.c`, `drop.c`, `drop.h`, `invite.c`, `courier.c`, `cli_send.c`), the Pudu module `packages/sdk/src/PudnSdk/Sending.pudu`, the JavaScript peer code in `packages/sdk/js/src/peer/sending/`, and the JavaScript session and format code in `packages/sdk/js/src/session/sending.js` and `packages/sdk/js/src/format/invite/`.
+The mechanism is implemented in four places: the C engine in `packages/sdk/native/pudn_sdk/src/` (`talk.c`, `drop.c`, `drop.h`, `invite.c`, `courier.c`, `cli_send.c`, `circle.c`, `circle.h`), the Pudu module `packages/sdk/src/PudnSdk/Sending.pudu`, the JavaScript peer code in `packages/sdk/js/src/peer/sending/`, and the JavaScript session and format code in `packages/sdk/js/src/session/sending.js` and `packages/sdk/js/src/format/invite/`.
 
 ## Codes and links
 
@@ -43,9 +43,9 @@ The rules below concern the device that is told of a relay. A relay named by som
 
 ## Commands and calls
 
-The command line has four commands: `pudn send <file-or-folder>... [--to CODE|LINK|CONTACT] [--note TEXT] [--remember] [--confirm] [--detach]`, `pudn receive [CODE|LINK] [--to DIR] [--remember] [--yes] [--box]`, `pudn contacts [NAME|ID] [--name N] [--trust|--ask] [--forget]`, and `pudn name <text>`. A receive with `--box` stays open for several senders.
+The command line has six commands: `pudn send <file-or-folder>... [--to CODE|LINK|DEVICE|CONTACT] [--note TEXT] [--remember] [--confirm] [--detach]`, `pudn receive [CODE|LINK] [--to DIR] [--remember] [--yes] [--box]`, `pudn contacts [NAME|ID] [--name N] [--trust|--ask] [--forget]`, `pudn name <text>`, `pudn circle [CODE|LINK] [--to DIR] [--yes] [--detach]`, and `pudn drops [ID|CODE] [--close] [--json]`. A receive with `--box` stays open for several senders. A circle opens a set of devices that see each other; `pudn send --to` names one of them by its identifier or name.
 
-The Pudu module `PudnSdk.Sending` defines the types `Item`, `Guest`, `Drop`, `Contact`, `Board`, `Sent`, `Gift`, `Terms`, `Answer`, and `Action`, and the functions that build the requests the engine reads. The C ABI carries the calls `pudn_session_drop` and `pudn_session_drops_json`, which are declared in `pudn_sdk.h` at ABI 7. The JavaScript package sends from pages and programs. The example `packages/sdk/js/examples/send.html` is a page for phones that gives and receives.
+The Pudu module `PudnSdk.Sending` defines the types `Item`, `Guest`, `Drop`, `Contact`, `Device`, `DeviceKind`, `Board`, `Sent`, `Gift`, `Terms`, `Answer`, and `Action`, with the actions `Gather`, `Join`, and `Describe`, and the functions that build the requests the engine reads. Circles are described in [[subsystems/Circles]]. The C ABI carries the calls `pudn_session_drop` and `pudn_session_drops_json`, which are declared in `pudn_sdk.h` at ABI 7. The JavaScript package sends from pages and programs. The example `packages/sdk/js/examples/send.html` is a page for phones that gives and receives, and `packages/sdk/js/examples/devices/` keeps or joins a circle of devices in any browser.
 
 ## Limits
 
@@ -58,6 +58,7 @@ The codes, places, commitments, check digits, and seals are fixed by the sending
 ## Referenced by
 
 - [[src/PudnSdk]]
+- [[subsystems/Circles]]
 - [[domain/Drop]]
 - [[domain/Contact]]
 - [[decisions/ADR-0005-sending-by-code]]

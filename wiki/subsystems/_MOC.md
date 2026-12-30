@@ -17,6 +17,8 @@ aliases: [Subsystems MOC]
 | Governance & Acceleration | 7–8 | `control`, `coding` |
 | Public Facade | 9 | `entry` |
 
+The sending subsystem sits in the SDK rather than in these layers. Its pages are [[subsystems/Circles]] and [[src/PudnSdk/Sending]].
+
 ## Referenced by
 
 - [[00-INDEX]]

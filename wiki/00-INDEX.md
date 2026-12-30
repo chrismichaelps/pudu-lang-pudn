@@ -16,7 +16,7 @@ The front door to the PUDN architectural vault. Code is a faithful projection of
 | [[architecture/_MOC]] | Canonical vocabulary, dependency layers, and quality dashboard. |
 | [[domain/_MOC]] | Domain glossary: canonical PUDN concepts (`Object`, `Manifest`, `PudnFile`, `Block`, `Peer`, `Exchange`, `Feed`, `Stream`, `Tenant`, `Drop`, `Contact`). |
 | [[seams/_MOC]] | Seam registry with capacity, lifecycle, and drift tracking. |
-| [[subsystems/_MOC]] | Bounded contexts across the 10 PUDN layers. |
+| [[subsystems/_MOC]] | Bounded contexts across the 10 PUDN layers, and the device circles of sending ([[subsystems/Circles]]). |
 | [[decisions/_MOC]] | Architecture Decision Records (ADRs). |
 
 ## Governance pages
