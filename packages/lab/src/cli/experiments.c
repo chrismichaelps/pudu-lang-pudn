@@ -400,8 +400,10 @@ int command_list(cli *c) {
   }
 
   if (strcmp(what, "attacks") == 0) {
-    for (uint32_t i = 0u; i < ATTACK_COUNT; ++i) {
-      printf("%-24s %-10s %s\n", ATTACK_LIST[i].name, VICTIM_NAMES[ATTACK_LIST[i].against], ATTACK_LIST[i].about);
+    for (uint32_t i = 0u; attack_at(i) != NULL; ++i) {
+      const lab_attack *attack = attack_at(i);
+
+      printf("%-24s %-10s %s\n", attack->name, VICTIM_NAMES[attack->against], attack->about);
     }
 
     return 0;

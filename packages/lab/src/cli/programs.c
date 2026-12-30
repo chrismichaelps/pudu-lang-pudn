@@ -112,8 +112,8 @@ int command_security(cli *c) {
   char why[256] = "";
   uint32_t known = c->only == NULL;
 
-  for (uint32_t i = 0u; i < ATTACK_COUNT; ++i) {
-    known |= c->only != NULL && strcmp(c->only, ATTACK_LIST[i].name) == 0;
+  for (uint32_t i = 0u; attack_at(i) != NULL; ++i) {
+    known |= c->only != NULL && strcmp(c->only, attack_at(i)->name) == 0;
   }
 
   if (c->count != 1u || !known) {

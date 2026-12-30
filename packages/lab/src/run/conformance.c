@@ -49,11 +49,15 @@ static const conformance_test TESTS[] = {
   { "flags", "flags that nobody defined are refused", ASK_SERVER, 0u, 0u, NULL, "unknown-flags" },
   { "errors", "broken messages do no harm", ASK_SERVER, 0u, 0u, NULL, "strange-messages" },
   { "integrity", "forged blocks are never kept", ASK_CLIENT, 0u, 0u, NULL, "forged-blocks" },
-  { "descriptor", "a description of something else is refused", ASK_CLIENT, 0u, 0u, NULL, "wrong-descriptor" }
+  { "descriptor", "a description of something else is refused", ASK_CLIENT, 0u, 0u, NULL, "wrong-descriptor" },
+  { "invitation", "nobody gives without the code", ASK_SERVER, 0u, 0u, NULL, "drop-other-code" },
+  { "commitment", "a number that was not promised ends the conversation", ASK_SERVER, 0u, 0u, NULL, "drop-false-number" },
+  { "agreement", "only what was agreed to is taken", ASK_SERVER, 0u, 0u, NULL, "drop-other-link" },
+  { "membership", "no device takes the place of another", ASK_SERVER, 0u, 0u, NULL, "circle-taken-place" }
 };
 const char *const CONFORMANCE_NAMES[] = {
   "serialization", "transfer", "one-byte", "exact-blocks", "resume", "reconnection", "cancellation", "version", "authentication", "weak-key", "replay", "seal", "flags", "errors",
-  "integrity", "descriptor", NULL
+  "integrity", "descriptor", "invitation", "commitment", "agreement", "membership", NULL
 };
 
 typedef struct {

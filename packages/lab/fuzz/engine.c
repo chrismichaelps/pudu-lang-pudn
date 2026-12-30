@@ -10,10 +10,12 @@
 #include <unistd.h>
 
 #include "harness.h"
+#include "invite.h"
 #include "pudn_accel.h"
 #include "pudn_format.h"
 #include "pudn_http.h"
 #include "pudn_player.h"
+#include "pudn_sdk.h"
 #include "websocket.h"
 
 #define SMALL 4096u
@@ -65,6 +67,18 @@ static void descriptor(const uint8_t *data, size_t len) {
   free(text);
 }
 
+static void same_ways(const pudn_parsed_uri *one, const pudn_parsed_uri *two) {
+  PROMISE(one->peer_count == two->peer_count && one->relay_count == two->relay_count);
+
+  for (uint32_t i = 0u; i < one->peer_count; ++i) {
+    PROMISE(strcmp(one->peers[i], two->peers[i]) == 0);
+  }
+
+  for (uint32_t i = 0u; i < one->relay_count; ++i) {
+    PROMISE(strcmp(one->relays[i], two->relays[i]) == 0);
+  }
+}
+
 static void share_link(const uint8_t *data, size_t len) {
   char *text = as_text(data, len);
   pudn_parsed_uri uri;
@@ -75,7 +89,8 @@ static void share_link(const uint8_t *data, size_t len) {
 
     PROMISE(pudn_link_format(&uri, &out) == PUDN_PLAYER_OK);
     PROMISE(pudn_uri_parse(out.data, &back) == PUDN_PLAYER_OK);
-    PROMISE(strcmp(uri.name, back.name) == 0 && uri.peer_count == back.peer_count && uri.relay_count == back.relay_count);
+    PROMISE(strcmp(uri.name, back.name) == 0);
+    same_ways(&uri, &back);
     pudn_buf_free(&out);
   }
 
@@ -93,6 +108,27 @@ static void http(const uint8_t *data, size_t len) {
     close(fd);
     close(other);
   }
+}
+
+/* A link made from what was read must lead to the same place in the same ways */
+static void invitation(const uint8_t *data, size_t len) {
+  char *text = as_text(data, len);
+  sdk_invite one;
+
+  if (sdk_invite_read(text, &one) == PUDN_SDK_OK) {
+    size_t symbols = strlen(one.code);
+    pudn_buf out = { NULL, 0u, 0u, 0 };
+    sdk_invite two;
+
+    PROMISE(symbols == SDK_CODE_SHORT || symbols == SDK_CODE_LONG);
+    PROMISE(sdk_invite_link(one.code, &one.hints, &out) == PUDN_SDK_OK);
+    PROMISE(sdk_invite_read(out.data, &two) == PUDN_SDK_OK);
+    PROMISE(strcmp(one.code, two.code) == 0 && strcmp(one.hints.name, two.hints.name) == 0);
+    same_ways(&one.hints, &two.hints);
+    pudn_buf_free(&out);
+  }
+
+  free(text);
 }
 
 static void film(const uint8_t *data, size_t len) {
@@ -157,6 +193,6 @@ static void websocket(const uint8_t *data, size_t len) {
 }
 
 const fuzz_target FUZZ_TARGETS[] = {
-  { "descriptor", descriptor }, { "film", film }, { "handshake", handshake }, { "http", http }, { "json", json }, { "link", share_link },
+  { "descriptor", descriptor }, { "film", film }, { "handshake", handshake }, { "http", http }, { "invitation", invitation }, { "json", json }, { "link", share_link },
   { "media", media }, { "subtitle", subtitle }, { "unpack", unpack }, { "websocket", websocket }, { NULL, NULL }
 };

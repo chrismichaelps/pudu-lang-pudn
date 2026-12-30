@@ -13,7 +13,7 @@
 #define SOON (3u * LAB_SECOND)
 #define CROWD 200u
 
-const char *const VICTIM_NAMES[] = { "peer", "relay", "directory", "gateway", "fetcher", NULL };
+const char *const VICTIM_NAMES[] = { "peer", "relay", "directory", "gateway", "fetcher", "box", "circle", NULL };
 
 static uint64_t soon(void) { return lab_now_us() + SOON; }
 

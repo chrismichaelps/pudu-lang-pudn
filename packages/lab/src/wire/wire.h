@@ -22,7 +22,7 @@
 #define WIRE_JOIN 37u
 #define WIRE_ENDPOINT 256u
 
-typedef enum { KIND_HAVE = 1, KIND_GETB, KIND_BLOCK, KIND_PEX, KIND_REG, KIND_BYE, KIND_DESC, KIND_MAP } frame_kind;
+typedef enum { KIND_HAVE = 1, KIND_GETB, KIND_BLOCK, KIND_PEX, KIND_REG, KIND_BYE, KIND_DESC, KIND_MAP, KIND_DROP } frame_kind;
 #define CAP_SEALED 1u
 #define CAP_PACKED 2u
 #define CAP_PEX 8u
@@ -130,6 +130,34 @@ typedef struct {
 } directory_reply;
 int directory_read_reply(const uint8_t *data, size_t len, directory_reply *out);
 void lan_announcement(const char *root, uint16_t peer, uint16_t http, lab_text *out);
+
+/* Sending: two people's devices that meet at the place of a code */
+#define DROP_CODE_SHORT 12u
+#define DROP_CODE_LONG 26u
+#define DROP_ID 17u
+typedef struct {
+  char code[DROP_CODE_LONG + 1u];
+  char name[256];
+  char peers[8][WIRE_ENDPOINT];
+  char relays[4][WIRE_ENDPOINT];
+  uint32_t peer_count;
+  uint32_t relay_count;
+  int circle;
+} drop_invite;
+int drop_read(const char *text, drop_invite *out);
+/* A code of the long form, from the numbers of an experiment */
+void drop_code(lab_random *random, char out[DROP_CODE_LONG + 1u]);
+void drop_place(const char *code, char out[65]);
+void drop_device(const char *code, char out[DROP_ID]);
+void drop_commit(const char *number, char out[65]);
+void drop_seal(const char *root, const char *meta, char out[65]);
+void drop_check(const uint8_t caller_key[32], const uint8_t host_key[32], const char *caller, const char *host, char out[7]);
+/* One message in pieces, or raw bytes that need not be one */
+int drop_say(wire_session *session, const char *text, size_t len, uint64_t deadline);
+/* NULL when the line ends, stays silent, or holds no message */
+json *drop_hear(wire_session *session, uint64_t deadline);
+/* Greets as the one who came; false_number shows another number than the one it promised */
+int drop_greet(wire_session *session, const char *way, const char *name, int false_number, char check[7], uint64_t deadline);
 
 /* Runs the published examples. Each finding goes to the caller. status: 1 fits, 0 does not, -1 not judged here */
 typedef void (*vector_finding)(void *context, const char *name, int status, const char *detail);

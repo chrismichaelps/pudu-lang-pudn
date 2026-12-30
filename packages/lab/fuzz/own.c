@@ -61,6 +61,22 @@ static void own_link(const uint8_t *data, size_t len) {
   lab_text_free(&text);
 }
 
+static void own_invitation(const uint8_t *data, size_t len) {
+  drop_invite invite;
+  lab_text text = { NULL, 0u, 0u };
+
+  lab_put(&text, data, len);
+  lab_put(&text, "", 1u);
+
+  if (drop_read(text.data, &invite) == 0) {
+    drop_invite again;
+
+    PROMISE(drop_read(invite.code, &again) == 0 && strcmp(invite.code, again.code) == 0);
+  }
+
+  lab_text_free(&text);
+}
+
 static void own_unpack(const uint8_t *data, size_t len) {
   lab_text out = { NULL, 0u, 0u };
 
@@ -75,5 +91,5 @@ static void own_reply(const uint8_t *data, size_t len) {
 }
 
 const fuzz_target FUZZ_TARGETS[] = {
-  { "descriptor", own_descriptor }, { "json", own_json }, { "link", own_link }, { "reply", own_reply }, { "scenario", own_scenario }, { "unpack", own_unpack }, { NULL, NULL }
+  { "descriptor", own_descriptor }, { "invitation", own_invitation }, { "json", own_json }, { "link", own_link }, { "reply", own_reply }, { "scenario", own_scenario }, { "unpack", own_unpack }, { NULL, NULL }
 };

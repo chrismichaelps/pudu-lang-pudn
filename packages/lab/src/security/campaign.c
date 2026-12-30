@@ -33,9 +33,15 @@ typedef struct {
   char output[LAB_PATH_BYTES];
   uint16_t port;
   uint16_t gateway;
+  char invite[2048];
+  char place[65];
   lab_process *daemon;
   lab_process *job;
 } started;
+
+const lab_attack *attack_at(uint32_t index) {
+  return index < ATTACK_COUNT ? &ATTACK_LIST[index] : index - ATTACK_COUNT < SENDING_ATTACK_COUNT ? &SENDING_ATTACKS[index - ATTACK_COUNT] : NULL;
+}
 
 static adapter_values values_of(const campaign *c, const started *s) {
   adapter_values v = {
@@ -88,9 +94,23 @@ static int wait_ready(const campaign *c, started *s, lab_process *process, comma
     (void)lab_format(why, 256u, "the %s command of %s was not ready in time", COMMAND_NAMES[kind], c->adapter->name);
   }
 
+  int found = line != NULL;
+
+  if (found && (kind == COMMAND_BOX || kind == COMMAND_CIRCLE)) {
+    drop_invite invite;
+
+    found = lab_format(s->invite, sizeof(s->invite), "%s", strstr(line, adapter_ready(c->adapter, kind))) && drop_read(s->invite, &invite) == 0;
+
+    if (found) {
+      drop_place(invite.code, s->place);
+    } else {
+      (void)lab_format(why, 256u, "the %s command of %s showed no code that can be read", COMMAND_NAMES[kind], c->adapter->name);
+    }
+  }
+
   lab_free(line);
 
-  return line != NULL ? 0 : -1;
+  return found ? 0 : -1;
 }
 
 /* Starts what an attack needs. 1 when the adapter has no such part. */
@@ -99,11 +119,13 @@ static int begin(const campaign *c, victim_kind kind, started *s, char why[256])
   char leaf[32];
   command_kind service = kind == VICTIM_RELAY ? COMMAND_RELAY : kind == VICTIM_DIRECTORY ? COMMAND_DIRECTORY : COMMAND_DAEMON;
   int meets = service != COMMAND_DAEMON;
+  int waits = kind == VICTIM_BOX || kind == VICTIM_CIRCLE;
+  command_kind job = kind == VICTIM_BOX ? COMMAND_BOX : kind == VICTIM_CIRCLE ? COMMAND_CIRCLE : COMMAND_SHARE;
 
   memset(s, 0, sizeof(*s));
 
   if ((meets && !adapter_can(c->adapter, service)) || (kind == VICTIM_GATEWAY && json_get(json_get(c->adapter->document, "daemon"), "gateway") == NULL) ||
-      (kind == VICTIM_FETCHER && !adapter_can(c->adapter, COMMAND_FETCH))) {
+      (kind == VICTIM_FETCHER && !adapter_can(c->adapter, COMMAND_FETCH)) || (waits && !adapter_can(c->adapter, job))) {
     return 1;
   }
 
@@ -128,10 +150,10 @@ static int begin(const campaign *c, victim_kind kind, started *s, char why[256])
     }
   }
 
-  if (kind == VICTIM_PEER || kind == VICTIM_GATEWAY) {
-    s->job = adapter_start(c->adapter, COMMAND_SHARE, &v, &c->limits, 0, NULL, why);
+  if (kind == VICTIM_PEER || kind == VICTIM_GATEWAY || waits) {
+    s->job = adapter_start(c->adapter, job, &v, &c->limits, 0, NULL, why);
 
-    return s->job != NULL ? wait_ready(c, s, s->job, COMMAND_SHARE, why) : -1;
+    return s->job != NULL ? wait_ready(c, s, s->job, job, why) : -1;
   }
 
   return 0;
@@ -179,6 +201,10 @@ static int still_serves(const campaign *c, const started *s, victim_kind kind) {
     net_close(fd);
 
     return ok;
+  }
+
+  if (kind == VICTIM_BOX || kind == VICTIM_CIRCLE) {
+    return sending_serves(s->port, s->place, kind, &c->object, deadline);
   }
 
   lab_text got = { NULL, 0u, 0u };
@@ -306,6 +332,8 @@ static void run_one(campaign *c, const lab_attack *attack) {
   v.link = &c->link;
   v.object = &c->object;
   v.process = main_process(&s);
+  memcpy(v.invite, s.invite, sizeof(v.invite));
+  memcpy(v.place, s.place, sizeof(v.place));
   v.random = lab_random_from(c->seed, attack->name);
 
   if (attack->run != NULL) {
@@ -377,9 +405,11 @@ void attacks_run(const real_options *options, const char *adapter, const char *o
     result_check(result, "prepared", CHECK_ENVIRONMENT, HOW, "the object cannot be written");
   }
 
-  for (uint32_t i = 0u; i < ATTACK_COUNT && !platform_cancelled(); ++i) {
-    if (only == NULL || strcmp(only, ATTACK_LIST[i].name) == 0) {
-      run_one(&c, &ATTACK_LIST[i]);
+  for (uint32_t i = 0u; attack_at(i) != NULL && !platform_cancelled(); ++i) {
+    const lab_attack *attack = attack_at(i);
+
+    if (only == NULL || strcmp(only, attack->name) == 0) {
+      run_one(&c, attack);
       ++ran;
     }
   }

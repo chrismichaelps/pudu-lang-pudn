@@ -21,5 +21,7 @@
     "options": { "upload": ["--rate", "{upload}"] }
   },
   "directory": { "args": ["relay", "--port", "{port}", "--local-only"], "ready": "PUDN relay on port" },
+  "box": { "args": ["receive", "--box", "--yes", "--detach", "--to", "{output}"], "ready": "pudn://drop" },
+  "circle": { "args": ["circle", "--yes", "--detach", "--to", "{output}"], "ready": "pudn://drop" },
   "stop": { "args": ["stop"] }
 }

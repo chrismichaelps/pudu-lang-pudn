@@ -37,7 +37,7 @@ static int is_hex(const json *object, const char *key, const uint8_t *data, size
 }
 
 static int list_is(const json *want, const char list[][WIRE_ENDPOINT], uint32_t count) {
-  int same = want != NULL && want->count == count;
+  int same = (want != NULL ? want->count : 0u) == count;
   uint32_t i = 0u;
 
   for (const json *m = want != NULL ? want->first : NULL; same && m != NULL; m = m->next, ++i) {
@@ -269,6 +269,61 @@ static void meetings(const teller *t, const json *all) {
   lab_text_free(&lan);
 }
 
+static void sendings(const teller *t, const json *all) {
+  const json *group = json_get(all, "sending");
+  const json *codes = json_get(group, "codes");
+  const json *bad = json_get(group, "badCodes");
+  const json *devices = json_get(group, "devices");
+  const json *talk = json_get(group, "talk");
+  drop_invite invite;
+
+  for (const json *c = codes != NULL ? codes->first : NULL; c != NULL; c = c->next) {
+    char place[65] = "";
+    const json *circle = json_get(c, "circle");
+    int ok = drop_read(json_str(c, "text", ""), &invite) == 0 && strcmp(invite.code, json_str(c, "code", "")) == 0;
+
+    if (ok) {
+      drop_place(invite.code, place);
+    }
+
+    ok = ok && strcmp(place, json_str(c, "place", "")) == 0 && invite.circle == (circle != NULL && circle->yes) && strcmp(invite.name, json_str(c, "name", "")) == 0 &&
+         list_is(json_get(c, "peers"), (const char(*)[WIRE_ENDPOINT])invite.peers, invite.peer_count) &&
+         list_is(json_get(c, "relays"), (const char(*)[WIRE_ENDPOINT])invite.relays, invite.relay_count);
+    judge(t, "code", c->key, ok, "read, and its place derived");
+  }
+
+  for (const json *c = bad != NULL ? bad->first : NULL; c != NULL; c = c->next) {
+    judge(t, "refused code", c->key, drop_read(c->text, &invite) != 0, "must not be taken");
+  }
+
+  for (const json *d = devices != NULL ? devices->first : NULL; d != NULL; d = d->next) {
+    char id[DROP_ID];
+
+    drop_device(json_str(d, "code", ""), id);
+    judge(t, "device", json_str(d, "id", ""), strcmp(id, json_str(d, "id", "")) == 0, "compared byte for byte");
+  }
+
+  if (talk != NULL) {
+    uint8_t caller[32];
+    uint8_t host[32];
+    char commit[65];
+    char seal[65];
+    char check[7] = "";
+
+    drop_commit(json_str(talk, "callerNumber", ""), commit);
+    drop_seal(json_str(talk, "root", ""), json_str(talk, "meta", ""), seal);
+
+    if (strlen(json_str(talk, "clientToServerKey", "")) == 64u && strlen(json_str(talk, "serverToClientKey", "")) == 64u &&
+        lab_unhex(json_str(talk, "clientToServerKey", ""), 32u, caller) == 0 && lab_unhex(json_str(talk, "serverToClientKey", ""), 32u, host) == 0) {
+      drop_check(caller, host, json_str(talk, "callerNumber", ""), json_str(talk, "hostNumber", ""), check);
+    }
+
+    judge(t, "conversation", "commitment", strcmp(commit, json_str(talk, "commit", "")) == 0, "compared byte for byte");
+    judge(t, "conversation", "seal", strcmp(seal, json_str(talk, "seal", "")) == 0, "compared byte for byte");
+    judge(t, "conversation", "check digits", strcmp(check, json_str(talk, "check", "")) == 0, "compared byte for byte");
+  }
+}
+
 int vectors_check(const char *path, vector_finding tell, void *context, char why[160]) {
   teller t = { tell, context };
   json *all = json_load(path, why);
@@ -281,6 +336,7 @@ int vectors_check(const char *path, vector_finding tell, void *context, char why
   descriptors(&t, all);
   sessions(&t, all);
   meetings(&t, all);
+  sendings(&t, all);
   json_free(all);
 
   return 0;
