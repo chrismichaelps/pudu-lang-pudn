@@ -24,7 +24,7 @@ Sending from one member to another uses the conversation described in [[src/Pudn
 
 ## Marks and reachability
 
-When several devices share a name, each carries a mark made of the first four characters of its identifier in capitals. The mark is shown the same way on every screen and helps to choose a device. It proves nothing about identity; only the check digits do. A circle also counts the devices that are present but to which nothing leads from here. That count is reported as unreachable. A session counts a device this way only when it holds no allowed address of that device, no relay of its own, and no discovery on the local network. A web page needs a shared relay to reach any device.
+When several devices share a name, each carries a mark made of the first four characters of its identifier in capitals. The mark is shown the same way on every screen and helps to choose a device. It proves nothing about identity; only the check digits do. A circle also counts the devices that are present but to which nothing leads from here. That count is reported as unreachable. A session counts a device this way only when it holds no allowed address of that device, no relay of its own, and no discovery on the local network. A web page needs a shared relay to reach any device. A keeper that shares no relay with a member sends that member only the number of such devices, so that the member knows how many it cannot reach. The JavaScript keeper sends that number; the native engine reads it and does not send it.
 
 ## Trust
 
