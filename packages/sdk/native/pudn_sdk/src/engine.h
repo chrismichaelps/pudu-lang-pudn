@@ -16,6 +16,7 @@
 #include "activity.h"
 #include "directory.h"
 #include "gate.h"
+#include "location.h"
 #include "pudn_format.h"
 #include "pudn_http.h"
 #include "pudn_net.h"
@@ -91,6 +92,10 @@ typedef struct sdk_object {
   char *download_dir;
   int owned;                        /* Content was downloaded by this session */
   int sign;
+  int32_t location;                 /* A pudn_location */
+  uint32_t cleaned;                 /* Files whose place the edits leave out */
+  uint32_t unchecked;
+  sdk_edits *edits;                 /* Set with the descriptor, what others get instead of some bytes */
   uint32_t block_size;
   uint8_t *have;
   uint8_t *in_flight;               /* How many workers asked for each block */
@@ -188,7 +193,7 @@ char *sdk_join(const char *a, const char *b);
 char *sdk_strdup(const char *text);
 int sdk_is_single_file(const pudn_descriptor *desc);
 int32_t sdk_make_folder(const char *path);
-int32_t sdk_storage_read(const pudn_descriptor *desc, const char *root, uint32_t block, uint8_t *out);
+int32_t sdk_storage_read(const pudn_descriptor *desc, const char *root, const sdk_edits *edits, uint32_t block, uint8_t *out);
 int32_t sdk_storage_write(const pudn_descriptor *desc, const char *root, uint32_t block, const uint8_t *data);
 int32_t sdk_storage_prepare(const pudn_descriptor *desc, const char *root);
 int32_t sdk_storage_check(const pudn_descriptor *desc, const char *root);
@@ -284,6 +289,7 @@ int32_t sdk_persist_save(pudn_session *s);
 int32_t sdk_persist_load(pudn_session *s);
 int32_t sdk_persist_secret(pudn_session *s, const char *name, char out[PUDN_SDK_TOKEN_BYTES]);
 int32_t sdk_persist_descriptor(sdk_object *o);
+int32_t sdk_persist_edits(const sdk_object *o);
 void sdk_persist_forget(sdk_object *o);
 
 /* gateway.c */

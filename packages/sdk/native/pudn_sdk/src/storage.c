@@ -170,10 +170,14 @@ static int32_t block_io(const pudn_descriptor *desc, const char *root, uint32_t 
   return at == end ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
 }
 
-int32_t sdk_storage_read(const pudn_descriptor *desc, const char *root, uint32_t block, uint8_t *out) {
+/* What the file holds with the edits over it, which must be what was published */
+int32_t sdk_storage_read(const pudn_descriptor *desc, const char *root, const sdk_edits *edits, uint32_t block, uint8_t *out) {
   char actual[65];
   size_t len = (size_t)(desc->offsets[block + 1u] - desc->offsets[block]);
   int32_t rc = block_io(desc, root, block, out, NULL);
+  if (rc == PUDN_SDK_OK) {
+    sdk_edits_apply(edits, desc->offsets[block], out, len);
+  }
   if (rc == PUDN_SDK_OK && (pudn_secure_sha256_hex(out, len, actual) != PUDN_PLAYER_OK ||
                             memcmp(actual, desc->digests[block], 64u) != 0)) {
     rc = PUDN_SDK_ERR_INTEGRITY;

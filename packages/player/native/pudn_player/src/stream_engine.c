@@ -314,7 +314,7 @@ pudn_stream_ctx *pudn_stream_open_file(
   if (pudn_path != NULL) {
     rc = pudn_descriptor_load(pudn_path, &json.data, &json.len, &desc);
   } else {
-    pudn_publish_options options = { block_size, NULL, NULL, NULL, NULL };
+    pudn_publish_options options = { block_size, NULL, NULL, NULL, NULL, NULL };
     rc = pudn_publish_build(media_path, &options, &desc);
     if (rc == PUDN_PLAYER_OK) {
       rc = pudn_descriptor_encode(desc, &json);

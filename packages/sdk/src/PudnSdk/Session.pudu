@@ -377,8 +377,9 @@ fn add(session: &Session, source: Source, value: Str, options: &ShareOptions, to
   let folder = Option.unwrapOr(to, NOT_GIVEN)
   acceptable(&[value, name, folder])?
   let Some(blockSize) = convertInteger[Int64](options.blockSize) else { return Err(Problem.problem(Problem.InvalidInput, "the block size is not valid")) }
+  let Some(location) = convertInteger[Int32](Model.locationCode(options.location)) else { return Err(Problem.problem(Problem.InvalidInput, "the location is not valid")) }
   let answer = unsafe(foreign) {
-    Engine.addObject(session.handle, sourceCode(source), value, name, blockSize, Engine.flag(options.sign), folder, Engine.flag(false))
+    Engine.addObject(session.handle, sourceCode(source), value, name, blockSize, Engine.flag(options.sign), folder, Engine.flag(false), location)
   }
 
   get(session, Engine.takeText(answer)?)

@@ -411,8 +411,77 @@ static int keep_open(const cli_args *a, const char *id) {
   return rc;
 }
 
+#define MOST_NAMED 5u
+
+/* What a look through the files said about where they were taken */
+typedef struct {
+  uint32_t cleaned;
+  uint32_t unchecked;
+} places_seen;
+
+static int32_t see_place(void *user, const char *path, location_finding finding) {
+  places_seen *seen = (places_seen *)user;
+  const char *slash = strrchr(path, '/');
+  seen->cleaned += finding == LOCATION_FOUND;
+  if (finding == LOCATION_UNKNOWN && seen->unchecked++ < MOST_NAMED) {
+    fputs("  ", stderr);
+    print_clean(stderr, slash != NULL ? slash + 1 : path);
+    fputs(" may tell where it was taken\n", stderr);
+  }
+  return PUDN_SDK_OK;
+}
+
+/* A daemon from before this was known would send the place without a word */
+static int daemon_knows_places(void) {
+  char *text = NULL;
+  int status = call_daemon("GET", "/status", NULL, &text);
+  pudn_json_doc *doc = status == 200 && text != NULL ? pudn_json_parse(text, strlen(text)) : NULL;
+  int knows = doc != NULL && number(doc, pudn_json_root(doc), "engine") >= 8u;
+  pudn_json_free(doc);
+  free(text);
+  return knows;
+}
+
+/*
+ * Photos and films go without the place they were taken at. What cannot be
+ * checked goes only with a yes that was typed, as --yes is about people.
+ */
+static int choose_location(const cli_args *a, int32_t *location) {
+  *location = PUDN_LOCATION_KEEP;
+  if (a->keep_place || a->operand_count == 0) {
+    return 0;
+  }
+  if (!daemon_knows_places()) {
+    return fail("The daemon that runs is older than this command. Run pudn stop, then try again.");
+  }
+  places_seen seen = { 0u, 0u };
+  for (int i = 0; i < a->operand_count; ++i) {
+    if (sdk_location_survey(a->operands[i], see_place, &seen) != PUDN_SDK_OK) {
+      return fail("One of the files cannot be read.");
+    }
+  }
+  if (seen.cleaned > 0u) {
+    fprintf(stderr, "The place %u %s taken at is left out. Your own %s it.\n", seen.cleaned, seen.cleaned == 1u ? "file was" : "files were",
+            seen.cleaned == 1u ? "file keeps" : "files keep");
+  }
+  *location = seen.unchecked > 0u ? PUDN_LOCATION_TRY : PUDN_LOCATION_REMOVE;
+  if (seen.unchecked == 0u) {
+    return 0;
+  }
+  if (seen.unchecked > MOST_NAMED) {
+    fprintf(stderr, "  and %u more\n", seen.unchecked - MOST_NAMED);
+  }
+  fprintf(stderr, "This could not be checked. Send anyway? [y/N] ");
+  fflush(stderr);
+  if (typed_yes()) {
+    return 0;
+  }
+  fputc('\n', stderr);
+  return fail("Nothing was sent. With --keep-place files go as they are.");
+}
+
 /* The files and words of a command as members of a request */
-static int put_gifts(const cli_args *a, pudn_buf *body) {
+static int put_gifts(const cli_args *a, int32_t location, pudn_buf *body) {
   int ok = 1;
   pudn_buf_text(body, ",\"paths\":[");
   for (int i = 0; i < a->operand_count; ++i) {
@@ -422,7 +491,7 @@ static int put_gifts(const cli_args *a, pudn_buf *body) {
     ok = ok && path != NULL && access(path, R_OK) == 0;
     free(path);
   }
-  pudn_buf_text(body, "]");
+  pudn_buf_printf(body, "],\"location\":\"%s\"", sdk_location_name(location));
   if (a->note != NULL) {
     pudn_buf_text(body, ",\"note\":");
     pudn_buf_json(body, a->note);
@@ -558,6 +627,11 @@ int cmd_send(const cli_args *a) {
   if (rc != 0) {
     return rc;
   }
+  int32_t location = PUDN_LOCATION_KEEP;
+  rc = choose_location(a, &location);
+  if (rc != 0) {
+    return rc;
+  }
   receiver to = { NULL, 0, 0u };
   if (a->to != NULL) {
     to = find_receiver(a->to);
@@ -573,7 +647,7 @@ int cmd_send(const cli_args *a) {
     pudn_buf_json(&body, contact != NULL ? contact : device != NULL ? device : a->to);
     pudn_buf_text(&body, contact != NULL ? "]" : "");
   }
-  rc = put_gifts(a, &body) ? 0 : fail("One of the files cannot be read.");
+  rc = put_gifts(a, location, &body) ? 0 : fail("One of the files cannot be read.");
   pudn_buf_text(&body, "}");
   rc = rc == 0 && body.failed ? fail("Out of memory.") : rc;
   rc = rc == 0 ? request("POST", contact != NULL ? "/drops/send" : a->to != NULL ? "/drops/call" : "/drops/open", body.data, &text) : rc;

@@ -578,9 +578,10 @@ static int32_t read_gifts(const asked *a, sdk_drop *d) {
   for (const pudn_json_node *n = list_in(a, "objects"); rc == PUDN_SDK_OK && n != NULL; n = pudn_json_next(a->doc, n)) {
     rc = n->kind == PUDN_JSON_STRING ? keep_object(d, n->text) : PUDN_SDK_ERR_ARG;
   }
+  const pudn_add_options options = { NULL, 0u, 0, NULL, 0, sdk_location_asked(a->doc, a->root) };
   for (const pudn_json_node *n = list_in(a, "paths"); rc == PUDN_SDK_OK && n != NULL; n = pudn_json_next(a->doc, n)) {
     char id[PUDN_SDK_ID_BYTES];
-    rc = n->kind == PUDN_JSON_STRING ? pudn_session_add_path(a->session, n->text, NULL, id) : PUDN_SDK_ERR_ARG;
+    rc = n->kind == PUDN_JSON_STRING ? pudn_session_add_path(a->session, n->text, &options, id) : PUDN_SDK_ERR_ARG;
     rc = rc == PUDN_SDK_OK ? keep_object(d, id) : rc;
   }
   return rc;

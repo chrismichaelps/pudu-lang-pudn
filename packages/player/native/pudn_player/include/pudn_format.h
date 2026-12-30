@@ -115,12 +115,24 @@ void pudn_endpoint_escape(pudn_buf *buf, const char *address);
 /* Publisher: called after every block; a non-zero return cancels */
 typedef int32_t (*pudn_publish_progress_fn)(void *user, uint64_t done_bytes, uint64_t total_bytes);
 
+/*
+ * Publishes files as they would be after a change, without changing them. look
+ * sees each file before it is read, and fails to stop; change is then given
+ * its bytes as they are read, counted over the whole object.
+ */
+typedef struct {
+  int32_t (*look)(void *user, int fd, const pudn_bundle_file *file);
+  void (*change)(void *user, uint64_t offset, uint8_t *data, size_t len);
+  void *user;
+} pudn_publish_filter;
+
 typedef struct {
   uint32_t block_size;        /* 0 chooses pudn_auto_block_size() */
   const char *name;           /* NULL uses the last component of the input path */
   const uint8_t *signing_seed; /* 32-byte Ed25519 seed, or NULL for unsigned */
   pudn_publish_progress_fn progress;
   void *progress_user;
+  const pudn_publish_filter *filter; /* NULL publishes files as they are */
 } pudn_publish_options;
 
 int32_t pudn_publish_build(const char *input_path, const pudn_publish_options *options, pudn_descriptor **out);

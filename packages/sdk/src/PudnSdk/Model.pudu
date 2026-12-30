@@ -41,7 +41,12 @@ const STATE_BY_NAME: Array[(Str, ObjectState)] = [
   ("partial", Partial)
 ]
 
-/** @PudnSdk.Model.ObjectInfo — one shared or downloading object; rates are bytes per second */
+/**
+ * @PudnSdk.Model.ObjectInfo — one shared or downloading object; rates are bytes per second
+ *
+ * `cleanedFiles` named the place they were taken at, which is left out. `uncheckedFiles` may name one.
+ */
+
 @since("0.1.0")
 export type ObjectInfo = {
   id: Str,
@@ -64,7 +69,9 @@ export type ObjectInfo = {
   peersActive: Int,
   downloadRate: Int,
   uploadRate: Int,
-  uploadedBytes: Int
+  uploadedBytes: Int,
+  cleanedFiles: Int,
+  uncheckedFiles: Int
 } derives Show, Ord, Encode, Decode
 
 /** @PudnSdk.Model.FileInfo — one file inside an object; `streamUrl` works directly in a media player */
@@ -142,13 +149,44 @@ export fn isDone(info: &ObjectInfo) -> Bool { stateOf(info) == Seeding || stateO
 @since("0.1.0")
 export fn isReady(info: &ObjectInfo) -> Bool { info.blockCount > 0 }
 
+/**
+ * @PudnSdk.Model.Location — what others learn about where photos and films were taken
+ *
+ * The files themselves never change. `LeaveOut` stops at a file that cannot be checked, and
+ * `LeaveOutIfKnown` lets it go as it is and counts it in `ObjectInfo.uncheckedFiles`.
+ */
+
+@since("0.2.0")
+export type Location =
+  | KeepLocation
+  | LeaveOut
+  | LeaveOutIfKnown
+derives Show, Ord
+
+/** Factory table from `Location` to what the session calls it. */
+const LOCATIONS: Array[(Location, Str, Int)] = [(KeepLocation, "keep", 0), (LeaveOut, "remove", 1), (LeaveOutIfKnown, "try", 2)]
+
+fn locationEntry(location: Location) -> (Location, Str, Int) {
+  let matching = LOCATIONS.filter(|entry: (Location, Str, Int)| entry[0] == location)
+
+  matching[0]
+}
+
+/** Name of `location` in a request. */
+@since("0.2.0")
+export fn locationName(location: Location) -> Str { locationEntry(location)[1] }
+
+/** Number of `location` in a call to the engine. */
+@since("0.2.0")
+export fn locationCode(location: Location) -> Int { locationEntry(location)[2] }
+
 /** @PudnSdk.Model.ShareOptions — how to share a path; `blockSize` 0 picks one from the size */
 @since("0.1.0")
-export type ShareOptions = { name: Option[Str], sign: Bool, blockSize: Int }
+export type ShareOptions = { name: Option[Str], sign: Bool, blockSize: Int, location: Location }
 
-/** Shares under the file's own name, unsigned. */
+/** Shares under the file's own name, unsigned, with every byte as it is. */
 @since("0.1.0")
-export fn defaultShare() -> ShareOptions { ShareOptions{name: None, sign: false, blockSize: 0} }
+export fn defaultShare() -> ShareOptions { ShareOptions{name: None, sign: false, blockSize: 0, location: KeepLocation} }
 
 /** @PudnSdk.Model.Stage — a point that a caller can wait for */
 @since("0.1.0")

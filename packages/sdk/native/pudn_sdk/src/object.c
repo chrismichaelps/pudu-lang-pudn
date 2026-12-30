@@ -54,6 +54,7 @@ void sdk_object_free(sdk_object *o) {
     return;
   }
   pudn_descriptor_free(o->desc);
+  sdk_edits_free(o->edits);
   free(o->json);
   free(o->index);
   free(o->path);
@@ -397,7 +398,7 @@ int32_t sdk_object_read_block(sdk_object *o, uint32_t block, uint8_t *out) {
   int32_t rc = PUDN_SDK_ERR_IO;
   char *root = content_root(o);
   for (int attempt = 0; attempt < 2 && root != NULL; ++attempt) {
-    rc = sdk_storage_read(o->desc, root, block, out);
+    rc = sdk_storage_read(o->desc, root, o->edits, block, out);
     if (rc == PUDN_SDK_OK) {
       break;
     }
@@ -687,6 +688,9 @@ void sdk_object_info(sdk_object *o, pudn_object_info *out) {
   out->down_rate = o->down_rate;
   out->up_rate = o->up_rate;
   out->uploaded_bytes = o->uploaded;
+  out->location = o->location;
+  out->cleaned_files = o->cleaned;
+  out->unchecked_files = o->unchecked;
   pthread_mutex_unlock(&o->lock);
 }
 

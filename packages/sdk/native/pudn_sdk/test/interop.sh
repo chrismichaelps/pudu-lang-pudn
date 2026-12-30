@@ -162,3 +162,24 @@ if "${PUDN}" send "${WORK}/picked.txt" --to Ana --detach > "${WORK}/give.log" 2>
 grep -q "Ana ${OWN} (" "${WORK}/give.log"
 "${PUDN}" send "${WORK}/picked.txt" --to "Ana ${OWN}" > "${WORK}/give.log" 2>&1
 echo "  [OK] two devices of one name are told apart by their marks"
+
+# A photo goes without the place it was taken at, and one that cannot be checked waits for a yes
+printf '\377\330\377<a exif:GPSLatitude="18,27.5N" model="Camera">the picture\377\331' > "${WORK}/beach.jpg"
+cp "${WORK}/beach.jpg" "${WORK}/original.jpg"
+printf 'GIF89a...' > "${WORK}/moving.gif"
+CODE="$("${PUDN}" receive --box --detach --yes | head -1)"
+second send "${WORK}/beach.jpg" --to "${CODE}" > "${WORK}/give.log" 2>&1
+grep -q "place 1 file was taken at is left out" "${WORK}/give.log"
+grep -q 'model="Camera"' "${WORK}/downloads/beach.jpg"
+if grep -q "18,27" "${WORK}/downloads/beach.jpg"; then exit 1; fi
+cmp "${WORK}/beach.jpg" "${WORK}/original.jpg"
+if second send "${WORK}/moving.gif" --to "${CODE}" --yes < /dev/null > "${WORK}/give.log" 2>&1; then exit 1; fi
+grep -q "moving.gif may tell" "${WORK}/give.log"
+grep -q "Nothing was sent" "${WORK}/give.log"
+[[ ! -e "${WORK}/downloads/moving.gif" ]]
+echo y | second send "${WORK}/moving.gif" --to "${CODE}" > "${WORK}/give.log" 2>&1
+cmp "${WORK}/moving.gif" "${WORK}/downloads/moving.gif"
+second send "${WORK}/beach.jpg" --to "${CODE}" --keep-place > "${WORK}/give.log" 2>&1
+cmp "${WORK}/beach.jpg" "${WORK}/downloads/beach (2).jpg"
+"${PUDN}" drops "${CODE}" --close
+echo "  [OK] photos are sent without their place, and nothing unchecked without a yes"

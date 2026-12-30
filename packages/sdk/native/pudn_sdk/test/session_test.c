@@ -113,7 +113,7 @@ static pudn_object_info wait_state(pudn_session *s, const char *id, int32_t stat
 static char *share(pudn_session *s, const char *leaf, char id[PUDN_SDK_ID_BYTES]) {
   char *path = at(leaf);
   char *link = NULL;
-  pudn_add_options options = { NULL, 65536u, 0, NULL, 0 };
+  pudn_add_options options = { NULL, 65536u, 0, NULL, 0, PUDN_LOCATION_KEEP };
   CHECK(pudn_session_add_path(s, path, &options, id) == PUDN_SDK_OK);
   (void)wait_state(s, id, PUDN_STATE_SEEDING);
   CHECK(pudn_session_share_link(s, id, &link) == PUDN_SDK_OK);
@@ -1673,14 +1673,15 @@ static void test_flat_calls(void) {
   char *id = NULL;
   char *got = NULL;
   char *link = NULL;
-  CHECK(pudn_session_add_flat(a, 3, path, "", 0, 0, "", 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
-  CHECK(pudn_session_add_flat(a, -1, path, "", 0, 0, "", 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
-  CHECK(pudn_session_add_flat(a, PUDN_SOURCE_PATH, path, "", (int64_t)1 << 40, 0, "", 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
-  CHECK(pudn_session_add_flat(a, PUDN_SOURCE_PATH, path, "renamed.mp4", 0, 1, "", 0, &id) == PUDN_SDK_OK);
+  CHECK(pudn_session_add_flat(a, 3, path, "", 0, 0, "", 0, 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
+  CHECK(pudn_session_add_flat(a, -1, path, "", 0, 0, "", 0, 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
+  CHECK(pudn_session_add_flat(a, PUDN_SOURCE_PATH, path, "", (int64_t)1 << 40, 0, "", 0, 0, &id) == PUDN_SDK_ERR_ARG && id == NULL);
+  CHECK(pudn_session_add_flat(a, PUDN_SOURCE_PATH, path, "", 0, 0, "", 0, 3, &id) == PUDN_SDK_ERR_ARG && id == NULL);
+  CHECK(pudn_session_add_flat(a, PUDN_SOURCE_PATH, path, "renamed.mp4", 0, 1, "", 0, 0, &id) == PUDN_SDK_OK);
   CHECK(strlen(pudn_sdk_text(id)) == PUDN_SDK_ID_BYTES - 1u);
   (void)wait_state(a, id, PUDN_STATE_SEEDING);
   CHECK(pudn_session_share_link(a, id, &link) == PUDN_SDK_OK);
-  CHECK(pudn_session_add_flat(b, PUDN_SOURCE_LINK, link, "", 0, 0, "", 0, &got) == PUDN_SDK_OK);
+  CHECK(pudn_session_add_flat(b, PUDN_SOURCE_LINK, link, "", 0, 0, "", 0, 0, &got) == PUDN_SDK_OK);
   pudn_object_info info = wait_state(b, got, PUDN_STATE_SEEDING);
   CHECK(strcmp(info.name, "renamed.mp4") == 0 && info.is_signed);
   pudn_sdk_free(got);

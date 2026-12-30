@@ -41,10 +41,24 @@ int32_t sdk_persist_secret(pudn_session *s, const char *name, char out[PUDN_SDK_
   return rc;
 }
 
-static char *descriptor_path(const sdk_object *o) {
+static char *kept_path(const sdk_object *o, const char *ending) {
   char leaf[64];
-  snprintf(leaf, sizeof(leaf), "descriptors/%s.pudn", o->id);
+  snprintf(leaf, sizeof(leaf), "descriptors/%s.%s", o->id, ending);
   return sdk_join(o->session->state_dir, leaf);
+}
+
+static char *descriptor_path(const sdk_object *o) { return kept_path(o, "pudn"); }
+static char *edits_path(const sdk_object *o) { return kept_path(o, "edits"); }
+
+/* Without them the files no longer match the descriptor, so a loss never gives away a place */
+int32_t sdk_persist_edits(const sdk_object *o) {
+  if (o->edits == NULL) {
+    return PUDN_SDK_OK;
+  }
+  char *path = edits_path(o);
+  int32_t rc = path != NULL ? sdk_edits_save(o->edits, path) : PUDN_SDK_ERR_OOM;
+  free(path);
+  return rc;
 }
 
 int32_t sdk_persist_descriptor(sdk_object *o) {
@@ -55,11 +69,13 @@ int32_t sdk_persist_descriptor(sdk_object *o) {
 }
 
 void sdk_persist_forget(sdk_object *o) {
-  char *path = descriptor_path(o);
-  if (path != NULL) {
-    (void)unlink(path);
+  char *paths[] = { descriptor_path(o), edits_path(o) };
+  for (size_t i = 0u; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+    if (paths[i] != NULL) {
+      (void)unlink(paths[i]);
+    }
+    free(paths[i]);
   }
-  free(path);
 }
 
 static void put_member(pudn_buf *buf, const char *key, const char *value) {
@@ -120,6 +136,9 @@ static void put_object(pudn_buf *buf, sdk_object *o) {
   pudn_buf_printf(buf, "{\"id\":\"%s\",\"owned\":%s,\"paused\":%s,\"sign\":%s,\"blockSize\":%u,\"uploaded\":%llu", o->id,
                   o->owned ? "true" : "false", o->paused ? "true" : "false", o->sign ? "true" : "false", o->block_size,
                   (unsigned long long)o->uploaded);
+  if (o->location != PUDN_LOCATION_KEEP) {
+    pudn_buf_printf(buf, ",\"location\":\"%s\",\"cleaned\":%u,\"unchecked\":%u", sdk_location_name(o->location), o->cleaned, o->unchecked);
+  }
   put_member(buf, "link", link.data);
   put_member(buf, "name", o->name);
   put_member(buf, "path", o->path);
@@ -210,6 +229,10 @@ static void restore_descriptor(sdk_object *o, const char *have, const char *want
     free(flags);
     return;
   }
+  if (o->location != PUDN_LOCATION_KEEP && (path = edits_path(o)) != NULL) {
+    (void)sdk_edits_load(path, o->desc->total_bytes, &o->edits);
+    free(path);
+  }
   memset(flags, o->part == NULL ? 1 : 0, count);
   if (o->part != NULL && have != NULL) {
     get_bits(have, flags, count);
@@ -239,6 +262,14 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
   o->paused = pudn_json_bool(doc, node, "paused", 0);
   o->sign = pudn_json_bool(doc, node, "sign", 0);
   (void)pudn_json_u64(doc, node, "blockSize", &block_size);
+  uint64_t cleaned = 0u;
+  uint64_t unchecked = 0u;
+  int32_t location = sdk_location_asked(doc, node);
+  (void)pudn_json_u64(doc, node, "cleaned", &cleaned);
+  (void)pudn_json_u64(doc, node, "unchecked", &unchecked);
+  o->location = location >= 0 ? location : PUDN_LOCATION_REMOVE;
+  o->cleaned = (uint32_t)cleaned;
+  o->unchecked = (uint32_t)unchecked;
   (void)pudn_json_u64(doc, node, "uploaded", &o->uploaded);
   o->last_up = o->uploaded; /* Sent in an earlier session, so it is no speed now */
   o->block_size = block_size <= PUDN_PLAYER_MAX_BLOCK_BYTES ? (uint32_t)block_size : 0u;

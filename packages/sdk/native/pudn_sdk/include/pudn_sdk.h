@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 7
+#define PUDN_SDK_ABI_VERSION 8
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 512u
@@ -50,6 +50,17 @@ typedef enum {
 
 typedef struct pudn_session pudn_session;
 
+/*
+ * Whether photos and films keep the place they were taken at. The files on
+ * disk never change, only what others get. TRY lets a file that could not be
+ * checked go as it is and counts it; with REMOVE the object stops instead.
+ */
+typedef enum {
+  PUDN_LOCATION_KEEP = 0,
+  PUDN_LOCATION_REMOVE = 1,
+  PUDN_LOCATION_TRY = 2
+} pudn_location;
+
 typedef struct {
   const char *state_dir;     /* Required; created with mode 0700 */
   const char *download_dir;  /* Required; default folder for new downloads */
@@ -70,6 +81,7 @@ typedef struct {
   int32_t sign;              /* 1 signs with this session's publisher key */
   const char *download_dir;  /* NULL uses the session default */
   int32_t paused;
+  int32_t location;          /* A pudn_location, for a path */
 } pudn_add_options;
 
 typedef struct {
@@ -90,6 +102,9 @@ typedef struct {
   uint64_t down_rate;        /* Bytes per second */
   uint64_t up_rate;
   uint64_t uploaded_bytes;
+  int32_t location;          /* A pudn_location */
+  uint32_t cleaned_files;    /* Files that named a place, which was left out */
+  uint32_t unchecked_files;  /* Files that may name one */
 } pudn_object_info;
 
 typedef struct {
@@ -255,6 +270,7 @@ int32_t pudn_session_add_flat(
   int32_t sign,
   const char *download_dir,
   int32_t paused,
+  int32_t location,
   char **out_id
 );
 int32_t pudn_relay_open_flat(int32_t port, int32_t reach, const char *directory, pudn_relay **out);

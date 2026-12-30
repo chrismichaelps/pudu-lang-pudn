@@ -53,6 +53,7 @@ typedef struct {
   int ask;
   int forget;
   int close;
+  int keep_place;
 } cli_args;
 
 extern volatile sig_atomic_t g_stop;

@@ -48,14 +48,14 @@ static const source_fn SOURCES[] = {
 };
 
 int32_t pudn_session_add_flat(pudn_session *session, int32_t source, const char *value, const char *name, int64_t block_size,
-                              int32_t sign, const char *download_dir, int32_t paused, char **out_id) {
+                              int32_t sign, const char *download_dir, int32_t paused, int32_t location, char **out_id) {
   char id[PUDN_SDK_ID_BYTES];
   *out_id = NULL;
   if (source < 0 || (size_t)source >= sizeof(SOURCES) / sizeof(SOURCES[0]) || value == NULL || block_size < 0 ||
       block_size > PUDN_PLAYER_MAX_BLOCK_BYTES) {
     return PUDN_SDK_ERR_ARG;
   }
-  pudn_add_options options = { given(name), (uint32_t)block_size, sign, given(download_dir), paused };
+  pudn_add_options options = { given(name), (uint32_t)block_size, sign, given(download_dir), paused, location };
   int32_t rc = SOURCES[source](session, value, &options, id);
   if (rc != PUDN_SDK_OK) {
     return rc;

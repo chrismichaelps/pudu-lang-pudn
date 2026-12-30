@@ -331,7 +331,7 @@ static int same_target(sdk_object *a, const sdk_object *b) {
   int same = b->link.root_hex[0] != '\0'
     ? strcmp(a->link.root_hex, b->link.root_hex) == 0 &&
         (b->link.meta_hex[0] == '\0' || a->link.meta_hex[0] == '\0' || strcmp(a->link.meta_hex, b->link.meta_hex) == 0)
-    : !a->owned && a->path != NULL && strcmp(a->path, b->path) == 0 && a->state != PUDN_STATE_ERROR && a->sign == b->sign &&
+    : !a->owned && a->path != NULL && strcmp(a->path, b->path) == 0 && a->state != PUDN_STATE_ERROR && a->sign == b->sign && a->location == b->location &&
         (b->name[0] == '\0' || strcmp(a->name, b->name) == 0);
   pthread_mutex_unlock(&a->lock);
   return same;
@@ -415,10 +415,11 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
 }
 
 static sdk_object *new_object(pudn_session *s, const pudn_add_options *options, int owned) {
-  static const pudn_add_options DEFAULTS = { NULL, 0u, 0, NULL, 0 };
+  static const pudn_add_options DEFAULTS = { NULL, 0u, 0, NULL, 0, PUDN_LOCATION_KEEP };
   options = options != NULL ? options : &DEFAULTS;
   if ((options->name != NULL && (!pudn_path_is_portable(options->name) || strchr(options->name, '/') != NULL)) ||
-      options->block_size > PUDN_PLAYER_MAX_BLOCK_BYTES || (options->download_dir != NULL && options->download_dir[0] != '/')) {
+      options->block_size > PUDN_PLAYER_MAX_BLOCK_BYTES || (options->download_dir != NULL && options->download_dir[0] != '/') ||
+      options->location < PUDN_LOCATION_KEEP || options->location > PUDN_LOCATION_TRY) {
     return NULL;
   }
   sdk_object *o = sdk_object_new(s);
@@ -429,6 +430,7 @@ static sdk_object *new_object(pudn_session *s, const pudn_add_options *options, 
   o->paused = options->paused;
   o->state = options->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
   o->sign = options->sign;
+  o->location = owned ? PUDN_LOCATION_KEEP : options->location;
   o->block_size = options->block_size;
   snprintf(o->name, sizeof(o->name), "%s", options->name != NULL ? options->name : "");
   o->download_dir = sdk_strdup(options->download_dir != NULL ? options->download_dir : s->download_dir);
@@ -485,7 +487,7 @@ static int is_as_agreed(pudn_session *s, const char *id, const char terms[65]) {
 }
 
 int32_t sdk_session_take(pudn_session *s, const pudn_parsed_uri *link, const char *folder, const char terms[65], char out_id[PUDN_SDK_ID_BYTES]) {
-  pudn_add_options options = { NULL, 0u, 0, folder, 0 };
+  pudn_add_options options = { NULL, 0u, 0, folder, 0, PUDN_LOCATION_KEEP };
   sdk_object *o = new_object(s, &options, 1);
   if (o == NULL) {
     return PUDN_SDK_ERR_ARG;
@@ -716,8 +718,8 @@ int32_t pudn_session_status_json(pudn_session *s, char **out) {
   pthread_mutex_lock(&s->lock);
   uint32_t objects = s->object_count;
   pthread_mutex_unlock(&s->lock);
-  pudn_buf_printf(&text, "{\"name\":\"pudn\",\"version\":\"%s\",\"pid\":%ld,\"peerPort\":%u,\"gatewayPort\":%u,\"objects\":%u,",
-                  PUDN_SDK_VERSION, (long)getpid(), (unsigned)s->peer_port, (unsigned)s->gateway_port, objects);
+  pudn_buf_printf(&text, "{\"name\":\"pudn\",\"version\":\"%s\",\"engine\":%d,\"pid\":%ld,\"peerPort\":%u,\"gatewayPort\":%u,\"objects\":%u,",
+                  PUDN_SDK_VERSION, PUDN_SDK_ABI_VERSION, (long)getpid(), (unsigned)s->peer_port, (unsigned)s->gateway_port, objects);
   pudn_buf_printf(&text, "\"network\":{\"directory\":%s,\"nodes\":%u,\"routerOpen\":%s,\"address\":", net.directory_on ? "true" : "false",
                   net.directory_nodes, net.router_open ? "true" : "false");
   pudn_buf_json(&text, net.address);

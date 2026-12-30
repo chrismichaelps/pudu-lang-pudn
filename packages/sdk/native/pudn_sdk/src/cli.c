@@ -38,6 +38,7 @@ typedef struct {
 
 static const cli_flag FLAGS[] = {
   { "--note", offsetof(cli_args, note), 1 }, { "--yes", offsetof(cli_args, yes), 0 },
+  { "--keep-place", offsetof(cli_args, keep_place), 0 },
   { "--remember", offsetof(cli_args, remember), 0 }, { "--confirm", offsetof(cli_args, confirm), 0 },
   { "--box", offsetof(cli_args, box), 0 }, { "--trust", offsetof(cli_args, trust), 0 },
   { "--ask", offsetof(cli_args, ask), 0 }, { "--forget", offsetof(cli_args, forget), 0 },
@@ -589,7 +590,7 @@ static int cmd_create(const cli_args *a) {
   pudn_buf link = { NULL, 0u, 0u, 0 };
   pudn_parsed_uri uri;
   char output[300];
-  pudn_publish_options options = { a->block_size != NULL ? (uint32_t)strtoul(a->block_size, NULL, 10) : 0u, a->name, NULL, NULL, NULL };
+  pudn_publish_options options = { a->block_size != NULL ? (uint32_t)strtoul(a->block_size, NULL, 10) : 0u, a->name, NULL, NULL, NULL, NULL };
   if (a->sign) {
     if (load_seed(seed) != PUDN_SDK_OK) {
       return fail("Could not read the publisher key.");
@@ -626,7 +627,7 @@ static int cmd_verify(const cli_args *a) {
   }
   uint8_t *data = (uint8_t *)malloc((size_t)desc->max_block_bytes + 1u);
   for (uint32_t i = 0u; data != NULL && i < desc->block_count; ++i) {
-    bad += sdk_storage_read(desc, a->operands[1], i, data) != PUDN_SDK_OK;
+    bad += sdk_storage_read(desc, a->operands[1], NULL, i, data) != PUDN_SDK_OK;
   }
   int sized = sdk_storage_check(desc, a->operands[1]) == PUDN_SDK_OK;
   if (data != NULL && bad == 0u && sized) {
@@ -796,7 +797,7 @@ static const cli_command COMMANDS[] = {
   { "resume", 1, cmd_resume, "resume <id>", "Continue, or retry after an error" },
   { "remove", 1, cmd_remove, "remove <id> [--delete]", "Forget it; --delete also deletes a finished download" },
   { "limit", 0, cmd_limit, "limit [--down BYTES] [--up BYTES]", "Cap the speed per second; no value means none" },
-  { "send", 0, cmd_send, "send <file-or-folder>... [--to CODE|LINK|DEVICE|CONTACT] [--note TEXT]\n        [--remember] [--confirm] [--detach]", "Give it to somebody, wherever they are" },
+  { "send", 0, cmd_send, "send <file-or-folder>... [--to CODE|LINK|DEVICE|CONTACT] [--note TEXT]\n        [--remember] [--confirm] [--detach] [--keep-place]", "Give it to somebody; the place a photo was taken at is left out" },
   { "receive", 0, cmd_receive, "receive [CODE|LINK] [--to DIR] [--remember] [--yes] [--box]", "Take what somebody gives; --box stays open for many" },
   { "circle", 0, cmd_circle, "circle [CODE|LINK] [--to DIR] [--yes] [--detach]", "See your devices and be seen by them, wherever they are" },
   { "drops", 0, cmd_drops, "drops [ID|CODE] [--close] [--json]", "Show what is open to others, or close it" },

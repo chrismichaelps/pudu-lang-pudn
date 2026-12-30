@@ -91,10 +91,12 @@ static void put_object(pudn_buf *buf, sdk_object *o) {
   put_text(buf, "error", i.error);
   put_text(buf, "publisherKey", i.publisher_key);
   pudn_buf_printf(buf, ",\"signed\":%s,\"downloaded\":%s,\"totalBytes\":%llu,\"doneBytes\":%llu,\"blockCount\":%u,\"doneBlocks\":%u,"
-                       "\"fileCount\":%u,\"peersKnown\":%u,\"peersActive\":%u,\"downloadRate\":%llu,\"uploadRate\":%llu,\"uploadedBytes\":%llu}",
+                       "\"fileCount\":%u,\"peersKnown\":%u,\"peersActive\":%u,\"downloadRate\":%llu,\"uploadRate\":%llu,\"uploadedBytes\":%llu,"
+                       "\"location\":\"%s\",\"cleanedFiles\":%u,\"uncheckedFiles\":%u}",
                   i.is_signed ? "true" : "false", o->owned ? "true" : "false", (unsigned long long)i.total_bytes,
                   (unsigned long long)i.done_bytes, i.block_count, i.done_blocks, i.file_count, i.peers_known, i.peers_active,
-                  (unsigned long long)i.down_rate, (unsigned long long)i.up_rate, (unsigned long long)i.uploaded_bytes);
+                  (unsigned long long)i.down_rate, (unsigned long long)i.up_rate, (unsigned long long)i.uploaded_bytes,
+                  sdk_location_name(i.location), i.cleaned_files, i.unchecked_files);
   pudn_buf_free(&link);
   free(path);
   free(url);
@@ -229,7 +231,8 @@ static int32_t post_objects(http_call *c) {
     (void)pudn_json_u64(doc, root, "blockSize", &block_size);
     pudn_add_options options = {
       pudn_json_str(doc, root, "name"), block_size <= PUDN_PLAYER_MAX_BLOCK_BYTES ? (uint32_t)block_size : UINT32_MAX,
-      pudn_json_bool(doc, root, "sign", 0), pudn_json_str(doc, root, "downloadDir"), pudn_json_bool(doc, root, "paused", 0)
+      pudn_json_bool(doc, root, "sign", 0), pudn_json_str(doc, root, "downloadDir"), pudn_json_bool(doc, root, "paused", 0),
+      sdk_location_asked(doc, root)
     };
     for (size_t i = 0u; i < sizeof(SOURCE_KINDS) / sizeof(SOURCE_KINDS[0]); ++i) {
       const pudn_json_node *value = pudn_json_get(doc, root, SOURCE_KINDS[i].member);

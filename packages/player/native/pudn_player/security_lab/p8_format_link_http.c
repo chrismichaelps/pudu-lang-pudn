@@ -83,7 +83,7 @@ static void expect_edit_rejected(const pudn_buf *json, const char *from, const c
 static void test_descriptor(void) {
   uint8_t seed[32];
   memset(seed, 7, sizeof(seed));
-  pudn_publish_options options = { BLOCK, NULL, seed, NULL, NULL };
+  pudn_publish_options options = { BLOCK, NULL, seed, NULL, NULL, NULL };
   pudn_descriptor *desc = NULL;
   pudn_descriptor *again = NULL;
   pudn_buf json = { NULL, 0u, 0u, 0 };

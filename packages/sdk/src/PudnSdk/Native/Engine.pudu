@@ -15,7 +15,7 @@ import PudnSdk.Problem {SdkError}
 
 /** Version of the engine interface these declarations were written for. */
 @since("0.1.0")
-export const ENGINE_ABI: Int = 7
+export const ENGINE_ABI: Int = 8
 
 /** Most bytes one read may ask for. */
 @since("0.1.0")
@@ -56,7 +56,7 @@ export foreign "pudn_sdk" {
   fn closeSession symbol "pudn_session_close" (session: SessionHandle) -> ()
   fn peerPort symbol "pudn_session_peer_port" (session: SessionHandle) -> UInt16
   fn gatewayPort symbol "pudn_session_gateway_port" (session: SessionHandle) -> UInt16
-  fn addObject symbol "pudn_session_add_flat" (session: SessionHandle, source: Int32, value: Str, name: Str, blockSize: Int64, sign: Int32, downloadDir: Str, paused: Int32, out id: owned TextHandle by freeText) -> Int32
+  fn addObject symbol "pudn_session_add_flat" (session: SessionHandle, source: Int32, value: Str, name: Str, blockSize: Int64, sign: Int32, downloadDir: Str, paused: Int32, location: Int32, out id: owned TextHandle by freeText) -> Int32
   fn pauseObject symbol "pudn_session_pause" (session: SessionHandle, id: Str) -> Int32
   fn resumeObject symbol "pudn_session_resume" (session: SessionHandle, id: Str) -> Int32
   fn removeObject symbol "pudn_session_remove" (session: SessionHandle, id: Str, deleteData: Int32) -> Int32

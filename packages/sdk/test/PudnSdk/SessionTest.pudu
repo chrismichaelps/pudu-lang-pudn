@@ -177,6 +177,31 @@ fn both(seeder: &Session.Session, viewer: &Session.Session, source: Str, folder:
   Ok(moved.concat(controlling(seeder, viewer, source, folder)?))
 }
 
+/** A photo is shared without its place, and what cannot be checked is not shared at all. */
+fn leavingPlaces(giver: &Session.Session, taker: &Session.Session, root: Str) -> Result[Facts, SdkError] {
+  let photo = root + "/beach.tif"
+  let animated = root + "/moving.gif"
+  let _ = Io.write(photo, "MM\0*....<a exif:GPSLatitude='18,27.5N' model='Camera'>")
+  let _ = Io.write(animated, "GIF89a...")
+  let careful = Model.ShareOptions{..Model.defaultShare(), location: Model.LeaveOut}
+  let shared = Session.awaitDone(giver, Session.share(giver, photo, &careful)?.id, WAIT_MILLIS)?
+  let got = PudnSdk.fetch(taker, shared.link, WAIT_MILLIS)?
+  let inside = Session.read(taker, got.id, 0, got.totalBytes)?
+  let refused = Session.awaitDone(giver, Session.share(giver, animated, &careful)?.id, WAIT_MILLIS)
+  let relaxed = Model.ShareOptions{..careful, location: Model.LeaveOutIfKnown}
+  let allowed = Session.awaitDone(giver, Session.share(giver, animated, &relaxed)?.id, WAIT_MILLIS)?
+
+  for info in Session.list(giver)? {
+    if info.path.endsWith("beach.tif") || info.path.endsWith("moving.gif") { Session.remove(giver, info.id, false)? }
+  }
+
+  Ok([
+      ("a photo arrives without its place", shared.cleanedFiles == 1 && inside == "MM\0*....<a exif:GPSLatitude='        ' model='Camera'>".toBytes()),
+      ("a file that cannot be checked is not shared", Result.isErr(&refused)),
+      ("it is shared and counted when that was asked for", allowed.uncheckedFiles == 1)
+    ])
+}
+
 /** The first guest at any drop in `state`, waited for. */
 fn guestIn(session: &Session.Session, state: Sending.GuestState) -> Result[Guest, SdkError] {
   let expires = Env.elapsedMilliseconds() + WAIT_MILLIS
@@ -305,7 +330,7 @@ fn observe(root: Str) -> Facts {
 
   match opened {
     case (Ok(seeder), Ok(viewer)) => {
-      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(told(gathering(&seeder, &viewer))).concat(refusing(&seeder, first))
+      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(told(leavingPlaces(&seeder, &viewer, root))).concat(told(gathering(&seeder, &viewer))).concat(refusing(&seeder, first))
       Session.close(&seeder)
       Session.close(&viewer)
       facts.concat([("a reopened session keeps its objects", countAfterReopening(first) == Ok(2))])

@@ -716,14 +716,71 @@ static int load_seed(pudn_session *s, uint8_t seed[32]) {
   return 1;
 }
 
+/* What was found while the files of one object are read for the first time */
+typedef struct {
+  sdk_object *object;
+  sdk_edits *edits;
+  uint32_t cleaned;
+  uint32_t unchecked;
+  char refused[160];
+} place_search;
+
+static int32_t look_for_place(void *user, int fd, const pudn_bundle_file *file) {
+  place_search *p = (place_search *)user;
+  location_source source = { fd, NULL, file->length };
+  location_finding finding = LOCATION_UNKNOWN;
+  if (sdk_object_stopped(p->object)) {
+    return PUDN_PLAYER_ERR_CANCELLED;
+  }
+  int32_t rc = sdk_location_look(&source, file->rel_path, file->offset, p->edits, &finding);
+  if (rc != PUDN_SDK_OK) {
+    return rc == PUDN_SDK_ERR_OOM ? PUDN_PLAYER_ERR_OOM : PUDN_PLAYER_ERR_IO;
+  }
+  p->cleaned += finding == LOCATION_FOUND;
+  p->unchecked += finding == LOCATION_UNKNOWN;
+  if (finding == LOCATION_UNKNOWN && p->object->location == PUDN_LOCATION_REMOVE) {
+    snprintf(p->refused, sizeof(p->refused), "Whether %s tells where it was taken could not be checked.",
+             strlen(file->rel_path) < 90u ? file->rel_path : "one of the files");
+    return PUDN_PLAYER_ERR_INTEGRITY;
+  }
+  return PUDN_PLAYER_OK;
+}
+
+static void leave_place_out(void *user, uint64_t offset, uint8_t *data, size_t len) {
+  sdk_edits_apply(((const place_search *)user)->edits, offset, data, len);
+}
+
+/* From now on every read of the object goes through the edits, also after a restart */
+static int32_t keep_search(sdk_object *o, place_search *p) {
+  pthread_mutex_lock(&o->lock);
+  o->cleaned = p->cleaned;
+  o->unchecked = p->unchecked;
+  sdk_edits_free(o->edits);
+  o->edits = p->edits;
+  p->edits = NULL;
+  pthread_mutex_unlock(&o->lock);
+  return sdk_persist_edits(o);
+}
+
 static void hash_object(sdk_object *o) {
   uint8_t seed[32];
   pudn_descriptor *desc = NULL;
   pudn_buf json = { NULL, 0u, 0u, 0 };
   sdk_object_set_state(o, PUDN_STATE_HASHING, NULL);
-  pudn_publish_options options = { o->block_size, o->name[0] != '\0' ? o->name : NULL, NULL, on_hash_progress, o };
+  pudn_publish_options options = { o->block_size, o->name[0] != '\0' ? o->name : NULL, NULL, on_hash_progress, o, NULL };
+  place_search places = { o, NULL, 0u, 0u, "" };
+  pudn_publish_filter filter = { look_for_place, leave_place_out, &places };
+  if (o->location != PUDN_LOCATION_KEEP) {
+    places.edits = (sdk_edits *)calloc(1u, sizeof(*places.edits));
+    options.filter = &filter;
+    if (places.edits == NULL) {
+      sdk_object_set_state(o, PUDN_STATE_ERROR, "Out of memory.");
+      return;
+    }
+  }
   if (o->sign) {
     if (!load_seed(o->session, seed)) {
+      sdk_edits_free(places.edits);
       sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not read the publisher key.");
       return;
     }
@@ -737,15 +794,20 @@ static void hash_object(sdk_object *o) {
   if (rc != PUDN_PLAYER_OK) {
     pudn_descriptor_free(desc);
     pudn_buf_free(&json);
+    sdk_edits_free(places.edits);
     if (!sdk_object_stopped(o)) {
+      pthread_mutex_lock(&o->lock);
+      o->unchecked = places.unchecked;
+      pthread_mutex_unlock(&o->lock);
       sdk_object_set_state(o, PUDN_STATE_ERROR,
-                           rc == PUDN_PLAYER_ERR_IO ? "Could not read the files, or they changed while being read."
+                           places.refused[0] != '\0' ? places.refused : rc == PUDN_PLAYER_ERR_IO ? "Could not read the files, or they changed while being read."
                                                     : "These files cannot be shared: too many, too large, or a name that other systems reject.");
     }
     return;
   }
   uint32_t blocks = desc->block_count;
-  if (sdk_object_set_descriptor(o, desc, json.data, json.len) != PUDN_SDK_OK || sdk_persist_descriptor(o) != PUDN_SDK_OK) {
+  int32_t kept = keep_search(o, &places);
+  if (sdk_object_set_descriptor(o, desc, json.data, json.len) != PUDN_SDK_OK || kept != PUDN_SDK_OK || sdk_persist_descriptor(o) != PUDN_SDK_OK) {
     sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not save the descriptor.");
     return;
   }
@@ -842,7 +904,7 @@ static uint32_t reread_all(sdk_object *o) {
   uint32_t bad = 0u;
   uint8_t *data = (uint8_t *)malloc((size_t)o->desc->max_block_bytes + 1u);
   for (uint32_t i = 0u; data != NULL && i < o->desc->block_count && !sdk_object_stopped(o); ++i) {
-    if (sdk_storage_read(o->desc, o->part, i, data) != PUDN_SDK_OK) {
+    if (sdk_storage_read(o->desc, o->part, NULL, i, data) != PUDN_SDK_OK) {
       sdk_object_mark(o, i, 0);
       ++bad;
     }

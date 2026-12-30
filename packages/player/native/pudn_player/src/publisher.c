@@ -22,6 +22,12 @@
 #define PUB_MAX_DEPTH 64u
 #define PUB_TMP_SUFFIX_BYTES 32u
 
+#if defined(__APPLE__)
+#define PUB_CHANGED_AT(st) ((st).st_mtimespec)
+#else
+#define PUB_CHANGED_AT(st) ((st).st_mtim)
+#endif
+
 typedef struct {
   const char *root;       /* Path of the published file or folder */
   int is_folder;
@@ -123,10 +129,23 @@ static int32_t flush_block(hash_run *run) {
   return PUDN_PLAYER_OK;
 }
 
+/* Whether nobody wrote to the file since */
+static int is_untouched(FILE *fp, const struct stat *before) {
+  struct stat now;
+  return fstat(fileno(fp), &now) == 0 && now.st_size == before->st_size &&
+         PUB_CHANGED_AT(now).tv_sec == PUB_CHANGED_AT(*before).tv_sec && PUB_CHANGED_AT(now).tv_nsec == PUB_CHANGED_AT(*before).tv_nsec;
+}
+
 static int32_t hash_file(hash_run *run, const char *path, pudn_bundle_file *file) {
   FILE *fp = fopen(path, "rb");
   if (fp == NULL) {
     return PUDN_PLAYER_ERR_IO;
+  }
+  const pudn_publish_filter *filter = run->options->filter;
+  struct stat before;
+  int32_t rc = fstat(fileno(fp), &before) == 0 ? PUDN_PLAYER_OK : PUDN_PLAYER_ERR_IO;
+  if (rc == PUDN_PLAYER_OK && filter != NULL) {
+    rc = filter->look(filter->user, fileno(fp), file);
   }
   uint8_t probe[PUB_PROBE_BYTES];
   pudn_media_info info;
@@ -139,7 +158,6 @@ static int32_t hash_file(hash_run *run, const char *path, pudn_bundle_file *file
   rewind(fp);
 
   uint64_t left = file->length;
-  int32_t rc = PUDN_PLAYER_OK;
   while (rc == PUDN_PLAYER_OK && left > 0u) {
     size_t want = run->desc->block_size - run->fill;
     if ((uint64_t)want > left) {
@@ -149,14 +167,17 @@ static int32_t hash_file(hash_run *run, const char *path, pudn_bundle_file *file
       rc = PUDN_PLAYER_ERR_IO; /* Truncated while it was being hashed */
       break;
     }
+    if (filter != NULL) {
+      filter->change(filter->user, file->offset + (file->length - left), run->block + run->fill, want);
+    }
     run->fill += want;
     left -= want;
     if (run->fill == run->desc->block_size) {
       rc = flush_block(run);
     }
   }
-  if (rc == PUDN_PLAYER_OK && fgetc(fp) != EOF) {
-    rc = PUDN_PLAYER_ERR_IO; /* Grew while it was being hashed */
+  if (rc == PUDN_PLAYER_OK && (fgetc(fp) != EOF || !is_untouched(fp, &before))) {
+    rc = PUDN_PLAYER_ERR_IO; /* Changed while it was being hashed */
   }
   fclose(fp);
   return rc;
@@ -248,7 +269,7 @@ static int32_t scan_input(const char *input_path, scan_list *list, char name[256
  *      callback asked to stop, or an error code.
  */
 int32_t pudn_publish_build(const char *input_path, const pudn_publish_options *options, pudn_descriptor **out) {
-  static const pudn_publish_options DEFAULTS = { 0u, NULL, NULL, NULL, NULL };
+  static const pudn_publish_options DEFAULTS = { 0u, NULL, NULL, NULL, NULL, NULL };
   if (input_path == NULL || out == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
@@ -389,7 +410,7 @@ int32_t pudn_publish_path(
     return PUDN_PLAYER_ERR_ARG;
   }
   memset(out, 0, sizeof(*out));
-  pudn_publish_options options = { block_size, NULL, NULL, NULL, NULL };
+  pudn_publish_options options = { block_size, NULL, NULL, NULL, NULL, NULL };
   pudn_descriptor *desc = NULL;
   int32_t rc = pudn_publish_build(input_path, &options, &desc);
   if (rc != PUDN_PLAYER_OK) {

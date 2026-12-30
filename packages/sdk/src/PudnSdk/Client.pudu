@@ -89,7 +89,7 @@ export fn share(client: &Client, path: Str, options: &ShareOptions) -> Result[Ob
     case Some(name) => [("name", Json.Text(name))]
     case None => []
   }
-  let base = [("path", Json.Text(path)), ("sign", Json.Boolean(options.sign)), ("blockSize", Json.Number(options.blockSize))]
+  let base = [("path", Json.Text(path)), ("sign", Json.Boolean(options.sign)), ("blockSize", Json.Number(options.blockSize)), ("location", Json.Text(Model.locationName(options.location)))]
 
   addObject(client, &base.concat(named))
 }

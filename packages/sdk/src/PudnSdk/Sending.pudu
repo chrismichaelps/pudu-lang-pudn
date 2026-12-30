@@ -11,6 +11,8 @@ import Std.List as List
 import Std.Option as Option
 import Std.Order {Ord}
 import Std.Show {Show}
+import PudnSdk.Model as Model
+import PudnSdk.Model {Location}
 
 /** @PudnSdk.Sending.Item — one thing on offer; `object` is its id here once there is one */
 @since("0.2.0")
@@ -178,13 +180,18 @@ fn kindName(kind: DeviceKind) -> Str {
   Option.unwrapOr(List.first(&matching.map(|entry: (Str, DeviceKind)| entry[0])), "device")
 }
 
-/** @PudnSdk.Sending.Gift — what is given: absolute paths, ids of objects that are here, and words */
+/**
+ * @PudnSdk.Sending.Gift — what is given: absolute paths, ids of objects that are here, and words
+ *
+ * `location` says whether the files at `paths` keep the place they were taken at.
+ */
+
 @since("0.2.0")
-export type Gift = { paths: Array[Str], objects: Array[Str], note: Option[Str] }
+export type Gift = { paths: Array[Str], objects: Array[Str], note: Option[Str], location: Location }
 
 /** Nothing yet; fill in what to give, as in `Gift{..nothing(), paths: [path]}`. */
 @since("0.2.0")
-export fn nothing() -> Gift { Gift{paths: [], objects: [], note: None} }
+export fn nothing() -> Gift { Gift{paths: [], objects: [], note: None, location: Model.KeepLocation} }
 
 /**
  * @PudnSdk.Sending.Terms — how a drop behaves
@@ -273,7 +280,7 @@ fn optional(name: Str, value: &Option[Str]) -> Members {
 }
 
 fn giftOf(gift: &Gift) -> Members {
-  let base: Members = [("paths", texts(&gift.paths)), ("objects", texts(&gift.objects))]
+  let base: Members = [("paths", texts(&gift.paths)), ("objects", texts(&gift.objects)), ("location", Json.Text(Model.locationName(gift.location)))]
 
   base.concat(optional("note", &gift.note))
 }
