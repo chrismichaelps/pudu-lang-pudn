@@ -10,6 +10,8 @@ import Std.Concurrent as Concurrent
 import Std.Env as Env
 import Std.Json as Json
 import Std.Option as Option
+import PudnSdk.Sending {Action, Board, Drop, Gift, Sent, Terms}
+import PudnSdk.Sending as Sending
 import PudnSdk.Model {FileInfo, FileList, NetworkInfo, ObjectInfo, ObjectList, ShareOptions, StatusInfo}
 import PudnSdk.Model as Model
 import PudnSdk.Native.Engine as Engine
@@ -273,6 +275,58 @@ export fn setLimits(session: &Session, download: Int, upload: Int) -> Result[(),
 
   unsafe(foreign) { Engine.setLimits(session.handle, down, up) }
   Ok(())
+}
+
+/** Everything about sending: drops, the people at them, and contacts. */
+@since("0.2.0")
+export fn drops(session: &Session) -> Result[Board, SdkError] {
+  let decoded: Result[Board, Json.DecodeError] = Board.decode(&parsed(Engine.takeText(unsafe(foreign) { Engine.dropsJson(session.handle) })?)?)
+  let Ok(board) = decoded else { return Err(unreadable()) }
+
+  Ok(board)
+}
+
+/** Waits at a new place with something to give; hand its `link` or `code` to the other person. */
+@since("0.2.0")
+export fn give(session: &Session, gift: &Gift, terms: &Terms) -> Result[Drop, SdkError] { oneDrop(session, &Sending.Give(*gift, *terms)) }
+
+/** Waits at a new place to be given something. */
+@since("0.2.0")
+export fn take(session: &Session, terms: &Terms) -> Result[Drop, SdkError] { oneDrop(session, &Sending.Take(*terms)) }
+
+/** Goes to the place behind a code or a link, to take what is there or to give `gift`. */
+@since("0.2.0")
+export fn visit(session: &Session, to: Str, gift: &Gift, terms: &Terms) -> Result[Drop, SdkError] {
+  oneDrop(session, &Sending.Visit(to, *gift, *terms))
+}
+
+/** Sends to people met before; each gets it once there, also when that is after a restart. `seconds` ends the trying. */
+@since("0.2.0")
+export fn sendTo(session: &Session, contacts: &Array[Str], gift: &Gift, seconds: Int) -> Result[Array[Drop], SdkError] {
+  let decoded: Result[Sent, Json.DecodeError] = Sent.decode(&asked(session, &Sending.SendTo(*contacts, *gift, seconds))?)
+  let Ok(sent) = decoded else { return Err(unreadable()) }
+
+  Ok(sent.drops)
+}
+
+/** Carries out an action that answers with nothing, such as `Reply`, `Close`, `Trust` or `Introduce`. */
+@since("0.2.0")
+export fn perform(session: &Session, action: &Action) -> Result[(), SdkError] {
+  asked(session, action)?
+  Ok(())
+}
+
+fn oneDrop(session: &Session, action: &Action) -> Result[Drop, SdkError] {
+  let decoded: Result[Drop, Json.DecodeError] = Drop.decode(&asked(session, action)?)
+  let Ok(drop) = decoded else { return Err(unreadable()) }
+
+  Ok(drop)
+}
+
+fn asked(session: &Session, action: &Action) -> Result[Json.Json, SdkError] {
+  let made = Sending.requestFor(action)
+  acceptable(&[made[1]])?
+  parsed(Engine.takeText(unsafe(foreign) { Engine.dropAction(session.handle, made[0], made[1]) })?)
 }
 
 /** Waits until names, sizes, and files are known. */

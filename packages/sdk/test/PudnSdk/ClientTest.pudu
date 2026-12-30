@@ -14,6 +14,7 @@ import PudnSdk.Model as Model
 import PudnSdk.Model {ObjectInfo}
 import PudnSdk.Problem as Problem
 import PudnSdk.Problem {SdkError}
+import PudnSdk.Sending as Sending
 
 const PROGRAM: Str = "native/pudn_sdk/pudn"
 const NOTE: Str = "hello from a session"
@@ -25,6 +26,7 @@ type SessionFacts = {
   filesListed: Bool,
   descriptorsMatch: Bool,
   refusalExplained: Bool,
+  placesOpen: Bool,
   pauseHolds: Bool,
   removalHolds: Bool
 }
@@ -34,6 +36,7 @@ const NOTHING_HELD: SessionFacts = SessionFacts {
   filesListed: false,
   descriptorsMatch: false,
   refusalExplained: false,
+  placesOpen: false,
   pauseHolds: false,
   removalHolds: false
 }
@@ -78,6 +81,10 @@ fn exercise(seeder: &Client.Client, viewer: &Client.Client, source: Str) -> Resu
   Client.awaitDone(viewer, added.id, WAIT_MILLIS)?
   Client.setLimits(viewer, 0, 0)?
   let explained = refused(viewer)
+  let place = Client.take(viewer, &Sending.once())?
+  let shown = Client.drops(viewer)?.drops.map(|drop: Sending.Drop| drop.id) == [place.id]
+  Client.perform(viewer, &Sending.Close(place.id))?
+  let closed = Client.drops(viewer)?.drops.isEmpty()
   Client.remove(viewer, added.id, true)?
   Client.remove(seeder, shared.id, true)?
 
@@ -86,6 +93,7 @@ fn exercise(seeder: &Client.Client, viewer: &Client.Client, source: Str) -> Resu
       filesListed: listed.map(|file: Model.FileInfo| file.path) == ["note.txt"],
       descriptorsMatch: same,
       refusalExplained: explained,
+      placesOpen: place.link != None && shown && closed,
       pauseHolds: paused,
       removalHolds: !Io.exists(finished.path) && Io.exists(source) && Result.isErr(&Client.get(viewer, added.id))
     })
@@ -121,6 +129,7 @@ fn main() -> Int {
       Test.that("files are listed by path", facts.filesListed),
       Test.that("both sides hold the same descriptor", facts.descriptorsMatch),
       Test.that("a refused call explains itself", facts.refusalExplained),
+      Test.that("a place to receive opens and closes", facts.placesOpen),
       Test.that("pause is reported", facts.pauseHolds),
       Test.that("removal deletes the download and spares the original", facts.removalHolds),
       Test.that("no session is a clear error", Result.isErr(&Client.attach(root + "/none")))

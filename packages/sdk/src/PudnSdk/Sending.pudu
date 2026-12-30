@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Sending — sending from one person to another, wherever both are */
+@since("0.2.0")
+module PudnSdk.Sending
+
+import Std.Json {Decode, Encode}
+import Std.Json as Json
+import Std.List as List
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+
+/** @PudnSdk.Sending.Item — one thing on offer; `object` is its id here once there is one */
+@since("0.2.0")
+export type Item = { name: Str, bytes: Int, files: Int, object: Option[Str] } derives Show, Ord, Encode, Decode
+
+/**
+ * @PudnSdk.Sending.Guest — one person on the other end
+ *
+ * `check` holds digits that both screens show alike when nobody sits in between.
+ */
+
+@since("0.2.0")
+export type Guest = {
+  id: Str,
+  state: Str,
+  check: Option[Str],
+  name: Option[Str],
+  contact: Option[Str],
+  note: Option[Str],
+  movedBytes: Int,
+  error: Option[Str],
+  items: Array[Item]
+} derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Sending.Drop — a place to meet at, or a call to one; `code` and `link` are secrets to hand to the other person */
+@since("0.2.0")
+export type Drop = {
+  id: Str,
+  hosts: Bool,
+  way: Str,
+  state: Str,
+  code: Option[Str],
+  link: Option[Str],
+  contact: Option[Str],
+  note: Option[Str],
+  uses: Int,
+  expires: Int,
+  objects: Array[Str],
+  error: Option[Str],
+  guests: Array[Guest]
+} derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Sending.Contact — somebody met before; what a trusted one sends is taken without asking */
+@since("0.2.0")
+export type Contact = { id: Str, name: Option[Str], trusted: Bool } derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Sending.Board — everything about sending in one session; `name` is what others see */
+@since("0.2.0")
+export type Board = { name: Str, drops: Array[Drop], contacts: Array[Contact] } derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Sending.Sent — one drop for each contact something was sent to */
+@since("0.2.0")
+export type Sent = { drops: Array[Drop] } derives Show, Ord, Encode, Decode
+
+/** @PudnSdk.Sending.GuestState — how far things are with one person */
+@since("0.2.0")
+export type GuestState =
+  | Greeting
+  | Asking
+  | Waiting
+  | Moving
+  | Passed
+  | Delivered
+  | Declined
+  | Failed
+  | UnknownState
+derives Show, Ord
+
+/** Factory table from the session's names to `GuestState`. */
+const STATE_BY_NAME: Array[(Str, GuestState)] = [
+  ("greeting", Greeting),
+  ("asking", Asking),
+  ("waiting", Waiting),
+  ("moving", Moving),
+  ("passed", Passed),
+  ("delivered", Delivered),
+  ("declined", Declined),
+  ("failed", Failed)
+]
+
+/** Typed state of `guest`. */
+@since("0.2.0")
+export fn stateOf(guest: &Guest) -> GuestState {
+  let matching = STATE_BY_NAME.filter(|entry: (Str, GuestState)| entry[0] == guest.state)
+
+  Option.unwrapOr(List.first(&matching.map(|entry: (Str, GuestState)| entry[1])), UnknownState)
+}
+
+/** Everyone who waits for a yes or a no of the person here. */
+@since("0.2.0")
+export fn asking(board: &Board) -> Array[Guest] {
+  var waiting: Array[Guest] = []
+
+  for drop in board.drops { waiting = waiting.concat(drop.guests.filter(|guest: Guest| stateOf(&guest) == Asking)) }
+
+  waiting
+}
+
+/** @PudnSdk.Sending.Gift — what is given: absolute paths, ids of objects that are here, and words */
+@since("0.2.0")
+export type Gift = { paths: Array[Str], objects: Array[Str], note: Option[Str] }
+
+/** Nothing yet; fill in what to give, as in `Gift{..nothing(), paths: [path]}`. */
+@since("0.2.0")
+export fn nothing() -> Gift { Gift{paths: [], objects: [], note: None} }
+
+/**
+ * @PudnSdk.Sending.Terms — how a drop behaves
+ *
+ * `uses` 0 is any number of people and `seconds` 0 is for ever. `takeUpTo` takes what holds at most
+ * that many bytes without asking. `confirm` asks the giver before anything is shown. `remember`
+ * keeps the other person as a contact when both want it.
+ */
+
+@since("0.2.0")
+export type Terms = { uses: Int, seconds: Int, takeUpTo: Option[Int], confirm: Bool, remember: Bool, folder: Option[Str] }
+
+const ONE_HOUR: Int = 3600
+
+/** For one person within an hour, asking before anything is taken. */
+@since("0.2.0")
+export fn once() -> Terms { Terms{uses: 1, seconds: ONE_HOUR, takeUpTo: None, confirm: false, remember: false, folder: None} }
+
+/** @PudnSdk.Sending.Answer — what the person here decided about one guest; `Accept` holds a folder of its own, if any, and whether to remember them */
+@since("0.2.0")
+export type Answer =
+  | Accept(Option[Str], Bool)
+  | Decline
+
+/**
+ * @PudnSdk.Sending.Action — the kinds of thing a session can be asked about sending
+ *
+ * `Visit` names a code or a link, `SendTo` contacts and for how many seconds to keep trying,
+ * `Reply` a guest, `Close` a drop, and `Rename`, `Trust` and `Forget` a contact.
+ */
+
+@since("0.2.0")
+export type Action =
+  | Give(Gift, Terms)
+  | Take(Terms)
+  | Visit(Str, Gift, Terms)
+  | SendTo(Array[Str], Gift, Int)
+  | Reply(Str, Answer)
+  | Close(Str)
+  | Rename(Str, Str)
+  | Trust(Str, Bool)
+  | Forget(Str)
+  | Introduce(Str)
+
+type Members = Array[(Str, Json.Json)]
+
+/** Factory from an `Action` to the name and the body that a session takes. */
+@since("0.2.0")
+export fn requestFor(action: &Action) -> (Str, Str) {
+  let made: (Str, Members) = match *action {
+    case Give(gift, terms) => ("open", [("way", Json.Text("give"))].concat(giftOf(&gift)).concat(termsOf(&terms)))
+    case Take(terms) => ("open", [("way", Json.Text("take"))].concat(termsOf(&terms)))
+    case Visit(to, gift, terms) => ("call", [("to", Json.Text(to))].concat(giftOf(&gift)).concat(termsOf(&terms)))
+    case SendTo(contacts, gift, seconds) => ("send", [("contacts", texts(&contacts)), ("lifetime", Json.Number(seconds))].concat(giftOf(&gift)))
+    case Reply(guest, answer) => ("answer", [("guest", Json.Text(guest))].concat(answerOf(&answer)))
+    case Close(drop) => ("close", [("drop", Json.Text(drop))])
+    case Rename(contact, name) => ("contact", [("contact", Json.Text(contact)), ("name", Json.Text(name))])
+    case Trust(contact, trusted) => ("contact", [("contact", Json.Text(contact)), ("trusted", Json.Boolean(trusted))])
+    case Forget(contact) => ("forget", [("contact", Json.Text(contact))])
+    case Introduce(name) => ("name", [("name", Json.Text(name))])
+  }
+
+  (made[0], Json.encode(&Json.object(&made[1])))
+}
+
+fn texts(values: &Array[Str]) -> Json.Json { Json.list(&values.map(|value: Str| Json.Text(value))) }
+
+fn optional(name: Str, value: &Option[Str]) -> Members {
+  match *value {
+    case Some(text) => [(name, Json.Text(text))]
+    case None => []
+  }
+}
+
+fn giftOf(gift: &Gift) -> Members {
+  let base: Members = [("paths", texts(&gift.paths)), ("objects", texts(&gift.objects))]
+
+  base.concat(optional("note", &gift.note))
+}
+
+fn termsOf(terms: &Terms) -> Members {
+  let base: Members = [
+    ("uses", Json.Number(terms.uses)),
+    ("lifetime", Json.Number(terms.seconds)),
+    ("confirm", Json.Boolean(terms.confirm)),
+    ("remember", Json.Boolean(terms.remember))
+  ]
+  let limit: Members = match terms.takeUpTo {
+    case Some(bytes) => [("takeAll", Json.Boolean(true)), ("mostBytes", Json.Number(bytes))]
+    case None => []
+  }
+
+  base.concat(limit).concat(optional("downloadDir", &terms.folder))
+}
+
+fn answerOf(answer: &Answer) -> Members {
+  match *answer {
+    case Accept(folder, remember) => {
+      let base: Members = [("accept", Json.Boolean(true)), ("remember", Json.Boolean(remember))]
+      base.concat(optional("downloadDir", &folder))
+    }
+    case Decline => [("accept", Json.Boolean(false))]
+  }
+}

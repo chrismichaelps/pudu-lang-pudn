@@ -4,6 +4,7 @@
 /** @PudnSdk.SessionTest — runs sessions inside this program; needs the engine library on the loader's path */
 module PudnSdk.SessionTest
 
+import Std.Concurrent as Concurrent
 import Std.Env as Env
 import Std.Io as Io
 import Std.Result as Result
@@ -15,11 +16,14 @@ import PudnSdk.Problem as Problem
 import PudnSdk.Problem {SdkError}
 import PudnSdk.Reach as Reach
 import PudnSdk.Relay as Relay
+import PudnSdk.Sending {Board, Drop, Guest}
+import PudnSdk.Sending as Sending
 import PudnSdk.Session as Session
 
 const NOTE: Str = "hello from inside a program"
 const SECOND: Str = "a second file"
 const WAIT_MILLIS: Int = 30000
+const POLL_MILLIS: Int = 50
 const SHORT_MILLIS: Int = 300
 const PORT_TOO_HIGH: Int = 70000
 
@@ -173,6 +177,56 @@ fn both(seeder: &Session.Session, viewer: &Session.Session, source: Str, folder:
   Ok(moved.concat(controlling(seeder, viewer, source, folder)?))
 }
 
+/** The first guest at any drop in `state`, waited for. */
+fn guestIn(session: &Session.Session, state: Sending.GuestState) -> Result[Guest, SdkError] {
+  let expires = Env.elapsedMilliseconds() + WAIT_MILLIS
+
+  while Env.elapsedMilliseconds() < expires {
+    for drop in Session.drops(session)?.drops {
+      for guest in drop.guests {
+        if Sending.stateOf(&guest) == state { return Ok(guest) }
+      }
+    }
+
+    let _ = Concurrent.sleep(POLL_MILLIS)
+  }
+
+  Err(Problem.problem(Problem.TimedOut, "nobody is " + show(state)))
+}
+
+/** One session gives, the other looks, agrees and remembers, and later sends back without a code. */
+fn sending(giver: &Session.Session, taker: &Session.Session, source: Str, folder: Str) -> Result[Facts, SdkError] {
+  Session.perform(giver, &Sending.Introduce("Ana"))?
+  let terms = Sending.Terms{..Sending.once(), remember: true}
+  let gift = Sending.Gift{..Sending.nothing(), paths: [source + "/a.txt"], note: Some("For you")}
+  let place = Session.give(giver, &gift, &terms)?
+  let Some(link) = place.link else { return Err(Problem.problem(Problem.Unknown, "a place has no link")) }
+  Session.visit(taker, link, &Sending.nothing(), &terms)?
+  let asked = guestIn(taker, Sending.Asking)?
+  let seen = Sending.asking(&Session.drops(taker)?)
+  Session.perform(taker, &Sending.Reply(asked.id, Sending.Accept(Some(folder), true)))?
+  let done = guestIn(giver, Sending.Delivered)?
+  let known = Session.drops(taker)?.contacts
+  let friend = known[0].id
+  Session.perform(giver, &Sending.Trust(Session.drops(giver)?.contacts[0].id, true))?
+  let back = Session.sendTo(taker, &[friend], &Sending.Gift{..Sending.nothing(), note: Some("Thanks")}, 60)?
+  let answered = guestIn(taker, Sending.Delivered)?
+  let wrong = Session.visit(taker, "not a code", &Sending.nothing(), &terms)
+  let empty = Session.give(giver, &Sending.nothing(), &terms)
+  Session.perform(giver, &Sending.Forget(Session.drops(giver)?.contacts[0].id))?
+
+  Ok([
+      ("an offer tells who, what and a note", asked.name == Some("Ana") && asked.note == Some("For you") && asked.items.map(|item: Sending.Item| item.name) == ["a.txt"]),
+      ("whoever waits for a yes is listed", seen.map(|guest: Guest| guest.id) == [asked.id]),
+      ("both ends show the same digits", asked.check == done.check && asked.check != None),
+      ("what was agreed to arrives where it was wanted", Io.read(folder + "/a.txt") == Ok(NOTE)),
+      ("people who met send again without a code", back.length() == 1 && Sending.stateOf(&answered) == Sending.Delivered),
+      ("a wrong code is refused at once", failedAs(&wrong, Problem.InvalidInput)),
+      ("giving nothing is refused", failedAs(&empty, Problem.InvalidInput)),
+      ("a forgotten contact is gone", Session.drops(giver)?.contacts.isEmpty())
+    ])
+}
+
 fn told(outcome: Result[Facts, SdkError]) -> Facts {
   match outcome {
     case Ok(facts) => facts
@@ -198,10 +252,10 @@ fn observe(root: Str) -> Facts {
 
   match opened {
     case (Ok(seeder), Ok(viewer)) => {
-      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(refusing(&seeder, first))
+      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(refusing(&seeder, first))
       Session.close(&seeder)
       Session.close(&viewer)
-      facts.concat([("a reopened session keeps its objects", countAfterReopening(first) == Ok(1))])
+      facts.concat([("a reopened session keeps its objects", countAfterReopening(first) == Ok(2))])
     }
     case _ => [("both sessions open", false)]
   }

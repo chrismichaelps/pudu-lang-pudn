@@ -15,6 +15,8 @@ import Std.Json as Json
 import Std.Option as Option
 import Std.Process as Process
 import Std.Result as Result
+import PudnSdk.Sending {Action, Board, Drop, Gift, Sent, Terms}
+import PudnSdk.Sending as Sending
 import PudnSdk.Model {FileInfo, FileList, ObjectInfo, ObjectList, ShareOptions}
 import PudnSdk.Model as Model
 import PudnSdk.Problem as Problem
@@ -176,6 +178,57 @@ export fn setLimits(client: &Client, download: Int, upload: Int) -> Result[(), S
   let limits = Json.object(&[("download", Json.Number(download)), ("upload", Json.Number(upload))])
 
   act(client, Http.Post, "/limits", Json.encode(&limits))
+}
+
+/** Everything about sending: drops, the people at them, and contacts. */
+@since("0.2.0")
+export fn drops(client: &Client) -> Result[Board, SdkError] {
+  let decoded: Result[Board, Json.DecodeError] = Board.decode(&callJson(client, Http.Get, "/drops", "")?)
+  let Ok(board) = decoded else { return Err(unreadable()) }
+
+  Ok(board)
+}
+
+/** Waits at a new place with something to give; hand its `link` or `code` to the other person. */
+@since("0.2.0")
+export fn give(client: &Client, gift: &Gift, terms: &Terms) -> Result[Drop, SdkError] { oneDrop(client, &Sending.Give(*gift, *terms)) }
+
+/** Waits at a new place to be given something. */
+@since("0.2.0")
+export fn take(client: &Client, terms: &Terms) -> Result[Drop, SdkError] { oneDrop(client, &Sending.Take(*terms)) }
+
+/** Goes to the place behind a code or a link, to take what is there or to give `gift`. */
+@since("0.2.0")
+export fn visit(client: &Client, to: Str, gift: &Gift, terms: &Terms) -> Result[Drop, SdkError] {
+  oneDrop(client, &Sending.Visit(to, *gift, *terms))
+}
+
+/** Sends to people met before; each gets it once there, also when that is after a restart. `seconds` ends the trying. */
+@since("0.2.0")
+export fn sendTo(client: &Client, contacts: &Array[Str], gift: &Gift, seconds: Int) -> Result[Array[Drop], SdkError] {
+  let decoded: Result[Sent, Json.DecodeError] = Sent.decode(&asked(client, &Sending.SendTo(*contacts, *gift, seconds))?)
+  let Ok(sent) = decoded else { return Err(unreadable()) }
+
+  Ok(sent.drops)
+}
+
+/** Carries out an action that answers with nothing, such as `Reply`, `Close`, `Trust` or `Introduce`. */
+@since("0.2.0")
+export fn perform(client: &Client, action: &Action) -> Result[(), SdkError] {
+  asked(client, action)?
+  Ok(())
+}
+
+fn oneDrop(client: &Client, action: &Action) -> Result[Drop, SdkError] {
+  let decoded: Result[Drop, Json.DecodeError] = Drop.decode(&asked(client, action)?)
+  let Ok(drop) = decoded else { return Err(unreadable()) }
+
+  Ok(drop)
+}
+
+fn asked(client: &Client, action: &Action) -> Result[Json.Json, SdkError] {
+  let made = Sending.requestFor(action)
+  callJson(client, Http.Post, "/drops/" + made[0], made[1])
 }
 
 /** Stops the session itself. */
