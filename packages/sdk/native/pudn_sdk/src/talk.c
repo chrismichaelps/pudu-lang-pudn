@@ -693,7 +693,10 @@ static int hear_self(talk *t, const message *m, char id[PUDN_SDK_ID_BYTES]) {
 static int hear_circle(talk *t, const message *m) {
   const pudn_json_node *list = pudn_json_get(m->doc, m->root, "devices");
   uint32_t count = 0u;
-  if (list == NULL || list->kind != PUDN_JSON_ARRAY || list->count > CIRCLE_MOST_DEVICES) {
+  uint64_t missing = 0u; /* Those that the keeper cannot reach either */
+  if (list == NULL || list->kind != PUDN_JSON_ARRAY || list->count > CIRCLE_MOST_DEVICES ||
+      (pudn_json_get(m->doc, m->root, "unreachable") != NULL &&
+       (pudn_json_u64(m->doc, m->root, "unreachable", &missing) != PUDN_PLAYER_OK || missing > CIRCLE_MOST_DEVICES))) {
     return 0;
   }
   sdk_device *devices = (sdk_device *)calloc((size_t)list->count + 1u, sizeof(*devices));
@@ -702,7 +705,7 @@ static int hear_circle(talk *t, const message *m) {
   }
   if (devices != NULL) {
     pthread_mutex_lock(&t->session->drops->lock);
-    circle_replace(t->drop->circle, devices, count, list->count - count);
+    circle_replace(t->drop->circle, devices, count, list->count - count + (uint32_t)missing);
     t->drop->circle->here = 1;
     pthread_mutex_unlock(&t->session->drops->lock);
   }

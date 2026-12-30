@@ -8,7 +8,7 @@ import { PudnError } from '../../content/problem.js';
 import { createCode, readCode, showCode } from '../../format/invite/code.js';
 import { formatInvite, parseInvite } from '../../format/invite/link.js';
 import { placeOf } from '../../format/invite/root.js';
-import { deviceId, guessKind, kindOf, markOf, MAX_DEVICES, readDevice, tellDevice } from './device.js';
+import { deviceId, ELSEWHERE, guessKind, kindOf, markOf, MAX_DEVICES, readDevice, tellDevice } from './device.js';
 import { greetCaller, greetHost } from './greeting.js';
 import { openPlace, visitPlace } from './meeting.js';
 import { Place } from './place.js';
@@ -16,7 +16,6 @@ import { Place } from './place.js';
 const WAY = 'meet';
 const PULSE_MS = 5000;
 const ROSTER_MS = 200;
-const ELSEWHERE = { id: null }; /* A member that shares no relay with this device */
 const MISPLACED = 'This is a circle of devices. Join it to send.';
 
 /**
@@ -114,12 +113,12 @@ export class Circle extends Emitter {
   async #admit(line, told) {
     const device = await readDevice(told, this.#terms.relays);
     const before = this.#members.get(line);
-    if (!before && !device) {
+    if (!device || (before && before.id !== device.id)) throw new PudnError('the other end broke the rules');
+    if (device === ELSEWHERE) {
+      if (before) return;
       this.#members.set(line, ELSEWHERE);
       return this.#changed();
     }
-    if (before === ELSEWHERE && !device) return;
-    if (!device || (before && before.id !== device.id)) throw new PudnError('the other end broke the rules');
     /* Members know the addresses of each other, so one that is here belongs to the line that told it first */
     if (!before && (device.id === this.#self.id || [...this.#members.values()].some((one) => one?.id === device.id))) throw new PudnError('this device is here already');
     if (before && before.name === device.name && before.device === device.device) return;
@@ -127,7 +126,7 @@ export class Circle extends Emitter {
     this.#changed();
   }
 
-  /** Tell everybody at once, however many came or left in the meantime. */
+  /** Tell everybody at once, however many came or left in the meantime. Who cannot be reached learns only how many are here. */
   #changed() {
     this.#telling ??= setTimeout(() => {
       this.#telling = null;
@@ -135,8 +134,8 @@ export class Circle extends Emitter {
       const present = new Map(members.filter(({ id }) => id).map((device) => [device.id, device]));
       for (const [line, member] of this.#members) {
         if (!member) continue;
-        const others = [this.#self, ...present.values()].filter(({ id }) => id !== member.id);
-        void line.say('circle', { devices: others.map(tellDevice) }).catch(() => {});
+        const others = member === ELSEWHERE ? [] : [this.#self, ...present.values()].filter(({ id }) => id !== member.id);
+        void line.say('circle', { devices: others.map(tellDevice), unreachable: members.length - others.length }).catch(() => {});
       }
       if (this.#over.signal.aborted) return;
       this.#show([...present.values()], members.filter((member) => member === ELSEWHERE).length);
@@ -168,7 +167,7 @@ export class Circle extends Emitter {
       pulse = setInterval(() => void present().catch(() => {}), PULSE_MS);
       for (;;) {
         const said = await line.hear();
-        if (said.say === 'circle') await this.#meet(said.devices);
+        if (said.say === 'circle') await this.#meet(said.devices, said.unreachable);
         else if (said.say !== 'here') break;
       }
     } catch (error) {
@@ -179,11 +178,11 @@ export class Circle extends Emitter {
     }
   }
 
-  async #meet(told) {
-    if (!Array.isArray(told) || told.length > MAX_DEVICES) throw new PudnError('the other end broke the rules');
+  async #meet(told, missing = 0) {
+    if (!Array.isArray(told) || told.length > MAX_DEVICES || !Number.isInteger(missing) || missing < 0 || missing > MAX_DEVICES) throw new PudnError('the other end broke the rules');
     const devices = await Promise.all(told.map((one) => readDevice(one, this.#terms.relays)));
     if (this.#over.signal.aborted) return;
-    this.#show(devices.filter((device) => device && device.id !== this.#self.id), devices.filter((device) => !device).length);
+    this.#show(devices.filter((device) => device?.id && device.id !== this.#self.id), devices.filter((device) => device === ELSEWHERE).length + missing);
     this.state = 'here';
     this.emit('change', this);
   }

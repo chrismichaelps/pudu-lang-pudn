@@ -27,12 +27,16 @@ export const kindOf = (text) => (KINDS.has(text) ? text : 'device');
 /** Made from the address. The one who keeps the circle lets nobody else have it while the device is there. */
 export const deviceId = async (code) => (await sha256Hex(`PUDN-DEVICE-V1|${code}`)).slice(0, 16);
 
-/** A device as another one told it, or null. Only relays in use here are kept, so nobody can send this device elsewhere. */
+/** What `readDevice` makes of a sound address at relays that are not in use here. */
+export const ELSEWHERE = Object.freeze({ id: null });
+
+/** A device as another one told it, `ELSEWHERE`, or null when it is malformed. Only relays in use here are kept, so nobody can send this device elsewhere. */
 export async function readDevice(told, relays) {
   try {
     const { code, relays: named } = parseInvite(told.address);
     const shared = named.filter((relay) => relays.includes(relay));
-    if (code.length !== LONG_CODE || shared.length === 0) return null;
+    if (code.length !== LONG_CODE) return null;
+    if (shared.length === 0) return ELSEWHERE;
     return {
       id: await deviceId(code), name: cleanText(told.name, NAME_BYTES), device: kindOf(told.device),
       address: formatInvite({ code, relays: shared })

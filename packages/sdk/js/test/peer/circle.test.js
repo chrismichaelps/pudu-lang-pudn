@@ -17,7 +17,7 @@ import * as page from '../../src/peer/index.js';
 import { computerRuntime } from '../../src/peer/runtime/computer.js';
 import { greetHost } from '../../src/peer/sending/greeting.js';
 import { Place } from '../../src/peer/sending/place.js';
-import { guessKind, markOf, readDevice } from '../../src/peer/sending/device.js';
+import { ELSEWHERE, guessKind, markOf, readDevice } from '../../src/peer/sending/device.js';
 
 const command = join(dirname(fileURLToPath(import.meta.url)), '../../../native/pudn_sdk/pudn');
 const work = mkdtempSync(join(tmpdir(), 'pudn-circle-'));
@@ -132,14 +132,14 @@ test('a session in the circle of a page', async (t) => {
 });
 
 /** Say as a member whatever `self` is, and tell how many lists came before the line ended. */
-async function pretend(link, self) {
+async function pretend(link, self, way = relay) {
   const root = await placeOf(parseInvite(link).code);
   let lists = 0;
   const abort = new AbortController();
   const place = new Place(computerRuntime);
-  const over = new Promise((resolve) => void place.visit(place.waysTo({ peers: [], relays: [relay] }), root, abort.signal, async (line) => {
+  const over = new Promise((resolve) => void place.visit(place.waysTo({ peers: [], relays: [way] }), root, abort.signal, async (line) => {
     try {
-      await greetHost(line, 'meet', { name: 'Thief', relays: [relay] });
+      await greetHost(line, 'meet', { name: 'Thief', relays: [way] });
       await line.say('here', { self });
       for (;;) lists += (await line.hear()).say === 'circle' ? 1 : 0;
     } finally {
@@ -173,7 +173,7 @@ test('nobody can lead a device elsewhere', async () => {
   const device = await readDevice(told, [relay]);
   assert.deepEqual([device.name, device.device], ['xy', 'device']);
   assert.deepEqual([parseInvite(device.address).relays, parseInvite(device.address).peers], [[relay], []]);
-  assert.equal(await readDevice(told, ['127.0.0.1:1']), null);
+  assert.equal(await readDevice(told, ['127.0.0.1:1']), ELSEWHERE);
   for (const address of [undefined, 5, 'x', formatInvite({ code: createCode(), relays: [relay] })]) {
     assert.equal(await readDevice({ ...told, address }, [relay]), null);
   }
@@ -219,6 +219,13 @@ test('devices that share no relay are counted on both sides', async (t) => {
   t.after(() => lost.close());
   await eventually('counted', () => far.unreachable === 1 && lost.unreachable === 1);
   assert.deepEqual([lost.state, lost.devices.length, far.devices.length], ['here', 0, 0]);
+  /* A device that nobody can reach is told of nobody, but everybody is told of it */
+  const near = await page.joinCircle(far.link, { name: 'Near' });
+  t.after(() => near.close());
+  await eventually('told', () => near.unreachable === 1 && lost.unreachable === 2);
+  assert.deepEqual([names(near), names(lost)], ['Far', '']);
+  assert.equal(await pretend(far.link, { name: 'x', device: 'phone', address: 'nonsense' }, elsewhere), 0);
+  near.close();
   lost.close();
   await eventually('gone', () => far.unreachable === 0);
 });
@@ -242,6 +249,9 @@ test('a session counts the devices that nothing leads to', async (t) => {
   void pretend(link, { name: 'Far', device: 'phone', address: formatInvite({ code: createCode({ staysOpen: true }), relays: [nowhere] }) });
   await eventually('counted', async () => (await look()).unreachable === 1);
   assert.deepEqual((await look()).devices.map(({ name }) => name), ['Home']);
+  /* One that the keeper cannot reach either is only counted */
+  void pretend(link, { name: 'Farther', device: 'phone', address: formatInvite({ code: createCode({ staysOpen: true }), relays: ['127.0.0.3:1'] }) });
+  await eventually('told', async () => (await look()).unreachable === 2);
 });
 
 test('the kind of a device is guessed', () => {
