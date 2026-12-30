@@ -13,6 +13,8 @@ export { autoBlockSize } from './descriptor/blocks.js';
 export { readSpan } from './descriptor/span.js';
 export { createDescriptor } from './descriptor/create.js';
 export { parseDescriptor } from './descriptor/parse.js';
+export { parseChannelLink, placeOfChannel } from './channel/link.js';
+export { noticeBeats, readNotice, verifyNotice } from './channel/notice.js';
 export { cleanText } from './encoding/clean.js';
 export { createCode, readCode, showCode } from './invite/code.js';
 export { formatInvite, parseInvite } from './invite/link.js';

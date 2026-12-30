@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 // A PUDN peer inside this program or page, with no session on the computer.
 
+import { readChannel as read } from './channel/read.js';
 import { hostCreated, openRemote } from './object.js';
 import { pageRuntime } from './runtime/page.js';
 import { joinCircle as join, openCircle as keep } from './sending/circle.js';
@@ -31,3 +32,6 @@ export const openCircle = (options) => keep(pageRuntime, options);
 
 /** Join a circle by its code or link. */
 export const joinCircle = (invitation, options) => join(pageRuntime, invitation, options);
+
+/** What is current on a channel now. Open the `link` of the answer to get it. */
+export const readChannel = (link, options) => read(pageRuntime, link, options);

@@ -5,5 +5,6 @@
 export { PudnClient } from './client.js';
 export { PudnFile } from './file.js';
 export { PudnObject } from './object.js';
+export { Channels } from './channels.js';
 export { Sending } from './sending.js';
 export { PudnError } from '../content/problem.js';

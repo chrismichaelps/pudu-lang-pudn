@@ -90,6 +90,30 @@ export function formatInvite(invite: { code: string; name?: string | null; relay
 /** The place a code leads to, as 64 hexadecimal digits. */
 export function placeOf(code: string): Promise<string>;
 
+export interface ChannelLink { key: string; at: number; name: string | null; relays: string[]; peers: string[] }
+export interface Notice {
+  kind: 'current' | 'withdrawn' | 'ended';
+  key: string;
+  number: number;
+  issued: number;
+  expires: number;
+  root: string | null;
+  meta: string | null;
+  bytes: number;
+  files: number;
+  title: string;
+  name: string;
+}
+export function parseChannelLink(text: string): ChannelLink;
+/** Where those who know the key of a channel meet, as 64 hexadecimal digits. */
+export function placeOfChannel(key: string): Promise<string>;
+/** Read the words of a notice without judging who wrote them. */
+export function readNotice(bytes: Uint8Array): Notice;
+/** Read a notice that `key` signed; any other is refused. */
+export function verifyNotice(bytes: Uint8Array, key: string): Promise<Notice>;
+/** Whether the first takes the place of the second. */
+export function noticeBeats(a: Uint8Array, b: Uint8Array): boolean;
+
 /** The squares of a QR code, as rows, true for dark. It needs four light squares around it. */
 export function qrSquares(text: string): boolean[][];
 /** The same as the path of an SVG picture whose view box is `size` wide and high, with the light edge. */

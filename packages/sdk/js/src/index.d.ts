@@ -201,10 +201,70 @@ export class Sending extends Emitter<{ change: [Board] }> {
   introduce(name: string, options?: { device?: DeviceKind }): Promise<{ ok: true }>;
 }
 
+/** A key, and what its owner says is current. Times are seconds since 1970. */
+export interface Channel {
+  key: string;
+  own: boolean;
+  /** A `stale` one says what was current when it was last heard of, but too long ago to rely on. */
+  state: 'empty' | 'preparing' | 'seeking' | 'current' | 'stale' | 'withdrawn' | 'ended';
+  /** What the owner calls it. Only the key is unique. */
+  name?: string;
+  link: string;
+  get: boolean;
+  mostBytes: number;
+  downloadDir?: string;
+  /** The id of the current object here, once there is one. */
+  object?: string;
+  /** When somebody last confirmed what is known here, 0 for never. */
+  checked: number;
+  /** The owner signed two different things with one number. */
+  conflict: boolean;
+  number?: number;
+  issued?: number;
+  expires?: number;
+  objectId?: string;
+  title?: string;
+  bytes?: number;
+  files?: number;
+  pending?: string;
+  error?: string;
+}
+
+export interface EditionOptions {
+  /** How long the owner's word is good for; it is said again long before that. */
+  seconds?: number;
+  /** For an edition that is a path. */
+  location?: LocationChoice;
+}
+export interface WantsOptions {
+  /** A limit in bytes, true for any size, or false to only show what is new. */
+  take?: number | boolean;
+  /** Absolute folder for what is taken. */
+  to?: string;
+}
+
+export class Channels extends Emitter<{ change: [Channel[]] }> {
+  readonly list: Channel[];
+  refresh(): Promise<Channel[]>;
+  /** An edition is an absolute path or an object of the session. */
+  open(name?: string, edition?: PudnObject | string, options?: EditionOptions & { secret?: string }): Promise<Channel>;
+  publish(channel: Channel | string, edition: PudnObject | string, options?: EditionOptions & { name?: string }): Promise<Channel>;
+  withdraw(channel: Channel | string): Promise<Channel>;
+  end(channel: Channel | string): Promise<Channel>;
+  secret(channel: Channel | string): Promise<string>;
+  follow(link: string, options?: WantsOptions): Promise<Channel>;
+  change(channel: Channel | string, options: WantsOptions): Promise<Channel>;
+  fetch(channel: Channel | string): Promise<Channel>;
+  check(channel: Channel | string): Promise<Channel>;
+  forget(channel: Channel | string, options?: { loseKey?: boolean }): Promise<{ ok: true }>;
+}
+
 export class PudnClient extends Emitter<ClientEvents> {
   constructor(options: { url: string; token: string });
   /** Sending to people, and receiving from them. */
   readonly sending: Sending;
+  /** Links that stay while what they lead to changes. */
+  readonly channels: Channels;
   status(): Promise<SessionStatus>;
   share(path: string, options?: ShareOptions): Promise<PudnObject>;
   add(source: string, options?: AddOptions): Promise<PudnObject>;

@@ -130,6 +130,29 @@ export interface PlaceOptions extends MeetingOptions {
 export function openPlace(options: PlaceOptions): Promise<Meeting>;
 export function visitPlace(invitation: string, options?: MeetingOptions): Promise<Meeting>;
 
+/** What is current on a channel, as its owner signed it. */
+export interface ChannelNews {
+  key: string;
+  state: 'current' | 'stale' | 'withdrawn' | 'ended';
+  name: string | null;
+  number: number;
+  /** Seconds since 1970. */
+  issued: number;
+  expires: number;
+  /** Whether somebody said so just now. Without it this is only what `seen` held. */
+  confirmed: boolean;
+  /** Keep this and give it back next time, so that nobody can show less than that. */
+  seen: Uint8Array;
+  /** Of a current one: the object, and a link to open. */
+  objectId?: string;
+  title?: string;
+  bytes?: number;
+  files?: number;
+  link?: string;
+}
+/** Ask everybody the link leads to, for at most `seconds`, 15 by default. */
+export function readChannel(link: string, options?: { seen?: Uint8Array; seconds?: number; signal?: AbortSignal }): Promise<ChannelNews>;
+
 export type DeviceKind = 'phone' | 'tablet' | 'laptop' | 'computer' | 'server' | 'device';
 
 /**

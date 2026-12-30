@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 // The same peer for a program on a computer, which can also open direct connections.
 
+import { readChannel as read } from './channel/read.js';
 import { hostCreated, openRemote } from './object.js';
 import { computerRuntime } from './runtime/computer.js';
 import { joinCircle as join, openCircle as keep } from './sending/circle.js';
@@ -20,3 +21,4 @@ export const openPlace = (options) => open(computerRuntime, options);
 export const visitPlace = (invitation, options) => visit(computerRuntime, invitation, options);
 export const openCircle = (options) => keep(computerRuntime, options);
 export const joinCircle = (invitation, options) => join(computerRuntime, invitation, options);
+export const readChannel = (link, options) => read(computerRuntime, link, options);
