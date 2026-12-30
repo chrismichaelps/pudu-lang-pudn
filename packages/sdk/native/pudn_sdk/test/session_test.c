@@ -1289,11 +1289,10 @@ static void test_web_source(void) {
   CHECK(pudn_session_add_link(late, link, NULL, id) == PUDN_SDK_OK && pudn_session_add_source(late, id, address) == PUDN_SDK_OK);
   (void)wait_state(late, id, PUDN_STATE_DOWNLOADING);
   CHECK(pudn_session_read(late, id, 0u, sizeof(tail), tail) == PUDN_SDK_OK);
-  uint64_t skipped = sdk_now_ms();
   CHECK(pudn_session_read(late, id, BIG_BYTES - sizeof(tail), sizeof(tail), tail) == PUDN_SDK_OK);
-  skipped = sdk_now_ms() - skipped;
-  CHECK(skipped < 2500u && info_of(late, id).state == PUDN_STATE_DOWNLOADING);
-  fprintf(stderr, "skipped in %llu ms\n", (unsigned long long)skipped);
+  pudn_object_info skipped = info_of(late, id);
+  fprintf(stderr, "skipped to the end with %u of %u blocks\n", (unsigned)skipped.done_blocks, (unsigned)skipped.block_count);
+  CHECK(skipped.state == PUDN_STATE_DOWNLOADING && skipped.done_blocks * 2u < skipped.block_count);
   pudn_session_close(late);
   /* A stranger's link must not reach servers on this machine */
   sdk_web *web = NULL;
