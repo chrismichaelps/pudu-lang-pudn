@@ -348,7 +348,11 @@ int32_t pudn_write_file_atomic(const char *path, const void *data, size_t len, u
     p += n;
     left -= (size_t)n;
   }
-  int ok = left == 0u && fchmod(fd, (mode_t)mode) == 0 && fsync(fd) == 0;
+  /* It is private so far. Where the system refuses to open it to others it stays so, and nothing is lost. */
+  if (mode != 0600u) {
+    (void)fchmod(fd, (mode_t)mode);
+  }
+  int ok = left == 0u && fsync(fd) == 0;
   ok = close(fd) == 0 && ok;
   ok = ok && rename(tmp, path) == 0;
   if (!ok) {

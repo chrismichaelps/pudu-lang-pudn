@@ -1,0 +1,1029 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * Copyright (C) 2026 Chris M. Perez Santiago
+ *
+ * The lists of drops and contacts: made on request, kept on disk, told as JSON.
+ */
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include "drop.h"
+
+#define DROP_FILE "drop.json"
+#define DROP_FILE_BYTES (8u * 1024u * 1024u)
+#define DROP_MOST_ENDED 64u /* Kept to look at */
+#define HOUR_MS (60u * 60u * 1000u)
+#define LONGEST_S (366u * 24u * 60u * 60u)
+#define SEND_LIFETIME_S (7u * 24u * 60u * 60u) /* How long a contact may be away */
+
+typedef struct {
+  int32_t value;
+  const char *name;
+} label;
+
+static const label WAYS[] = { { WAY_GIVE, "give" }, { WAY_TAKE, "take" } };
+static const label DROP_STATES[] = {
+  { DROP_WAITING, "waiting" }, { DROP_CALLING, "calling" }, { DROP_DONE, "done" }, { DROP_DECLINED, "declined" },
+  { DROP_FAILED, "failed" }, { DROP_EXPIRED, "expired" }, { DROP_CLOSED, "closed" }
+};
+static const label GUEST_STATES[] = {
+  { GUEST_GREETING, "greeting" }, { GUEST_ASKING, "asking" }, { GUEST_WAITING, "waiting" }, { GUEST_MOVING, "moving" },
+  { GUEST_PASSED, "passed" }, { GUEST_DELIVERED, "delivered" }, { GUEST_DECLINED, "declined" }, { GUEST_FAILED, "failed" }
+};
+
+#define NAME_OF(labels, value) name_of((labels), sizeof(labels) / sizeof((labels)[0]), (int32_t)(value))
+
+static const char *name_of(const label *labels, size_t count, int32_t value) {
+  for (size_t i = 0u; i < count; ++i) {
+    if (labels[i].value == value) {
+      return labels[i].name;
+    }
+  }
+  return "";
+}
+
+uint64_t drop_wall_ms(void) {
+  struct timespec ts;
+  (void)clock_gettime(CLOCK_REALTIME, &ts);
+  return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+/* Marks that turn the direction of text can make a name look like another */
+static size_t hidden_mark(const unsigned char *p) {
+  if (p[0] == 0xE2u && p[1] == 0x80u && (p[2] == 0x8Eu || p[2] == 0x8Fu || (p[2] >= 0xA8u && p[2] <= 0xAEu))) {
+    return 3u;
+  }
+  if (p[0] == 0xE2u && p[1] == 0x81u && p[2] >= 0xA6u && p[2] <= 0xA9u) {
+    return 3u;
+  }
+  return p[0] == 0xC2u && p[1] >= 0x80u && p[1] < 0xA0u ? 2u : 0u;
+}
+
+/* Text of others, fit to be shown: valid, short, and without anything that commands a screen */
+void drop_clean(char *out, size_t cap, const char *text, int lines) {
+  size_t n = 0u;
+  out[0] = '\0';
+  if (text == NULL || !pudn_text_is_utf8(text)) {
+    return;
+  }
+  for (const unsigned char *p = (const unsigned char *)text; *p != '\0';) {
+    size_t skip = hidden_mark(p);
+    size_t len = *p < 0x80u ? 1u : *p < 0xE0u ? 2u : *p < 0xF0u ? 3u : 4u;
+    if (skip > 0u || ((*p < 0x20u || *p == 0x7Fu) && !(lines && *p == '\n'))) {
+      p += skip > 0u ? skip : 1u;
+      continue;
+    }
+    if (n + len >= cap) {
+      break;
+    }
+    memcpy(out + n, p, len);
+    n += len;
+    p += len;
+  }
+  out[n] = '\0';
+}
+
+static void free_guest(sdk_guest *g) {
+  free(g->folder);
+  free(g->note);
+  free(g->items);
+  free(g);
+}
+
+void drop_release(sdk_drop *d) {
+  sdk_drops *all = d->session->drops;
+  pthread_mutex_lock(&all->lock);
+  int last = --d->refs == 0u;
+  pthread_mutex_unlock(&all->lock);
+  if (!last) {
+    return;
+  }
+  while (d->guests != NULL) {
+    sdk_guest *g = d->guests;
+    d->guests = g->next;
+    free_guest(g);
+  }
+  if (d->place != NULL) {
+    sdk_place_close(d->place);
+    sdk_object_release(d->place);
+  }
+  free(d->objects);
+  free(d->note);
+  free(d->folder);
+  free(d);
+}
+
+int drop_is_live(const sdk_drop *d) {
+  return d->state == DROP_WAITING || d->state == DROP_CALLING;
+}
+
+static int guest_is_live(const sdk_guest *g) {
+  return g->state <= GUEST_MOVING;
+}
+
+sdk_drop *drop_at_place(sdk_drops *all, const char *root_hex) {
+  for (sdk_drop *d = all->list; d != NULL; d = d->next) {
+    if (d->hosts && drop_is_live(d) && strcmp(d->place->link.root_hex, root_hex) == 0) {
+      return d;
+    }
+  }
+  return NULL;
+}
+
+sdk_contact *drop_contact(sdk_drops *all, const char *id) {
+  sdk_contact *c = all->contacts;
+  while (c != NULL && strcmp(c->id, id) != 0) {
+    c = c->next;
+  }
+  return c;
+}
+
+/* A new guest first in the list; the oldest of too many goes when its talk is over */
+sdk_guest *drop_guest(sdk_drop *d) {
+  sdk_guest *g = (sdk_guest *)calloc(1u, sizeof(*g));
+  if (g == NULL || sdk_random_hex(g->id, PUDN_SDK_ID_BYTES - 1u) != PUDN_SDK_OK) {
+    free(g);
+    return NULL;
+  }
+  uint32_t count = 0u;
+  sdk_guest **oldest = NULL;
+  for (sdk_guest **p = &d->guests; *p != NULL; p = &(*p)->next) {
+    ++count;
+    oldest = guest_is_live(*p) ? oldest : p;
+  }
+  if (count >= DROP_MOST_GUESTS && oldest != NULL) {
+    sdk_guest *gone = *oldest;
+    *oldest = gone->next;
+    free_guest(gone);
+  }
+  g->next = d->guests;
+  d->guests = g;
+  return g;
+}
+
+void drop_end(sdk_drop *d, drop_state state, const char *error) {
+  if (!drop_is_live(d)) {
+    return;
+  }
+  d->state = state;
+  snprintf(d->error, sizeof(d->error), "%s", error != NULL ? error : "");
+  sdk_place_close(d->place);
+  d->session->drops->dirty = 1;
+}
+
+/* Each of two contacts waits at one place and calls at the other */
+static void standing_root(const sdk_contact *c, int ours, char root_hex[65]) {
+  char text[128];
+  int len = snprintf(text, sizeof(text), "PUDN-DROP-STAND-V1|%s|%s", c->hosted == ours ? "host" : "guest", c->pair);
+  (void)pudn_secure_sha256_hex((const uint8_t *)text, (size_t)len, root_hex);
+}
+
+static sdk_drop *new_drop(pudn_session *s, int hosts, drop_way way) {
+  sdk_drop *d = (sdk_drop *)calloc(1u, sizeof(*d));
+  if (d == NULL || sdk_random_hex(d->id, PUDN_SDK_ID_BYTES - 1u) != PUDN_SDK_OK) {
+    free(d);
+    return NULL;
+  }
+  d->session = s;
+  d->refs = 1u;
+  d->hosts = hosts;
+  d->way = way;
+  d->state = hosts ? DROP_WAITING : DROP_CALLING;
+  d->uses = 1u;
+  return d;
+}
+
+/* Takes the drop over. The list keeps it alive from here on. */
+static int32_t enlist(sdk_drop *d, const char *root_hex) {
+  sdk_drops *all = d->session->drops;
+  uint32_t live = 0u;
+  d->place = sdk_place_open(d->session, root_hex, d->hosts ? PLACE_OURS : PLACE_THEIRS);
+  if (d->place == NULL) {
+    drop_release(d);
+    return PUDN_SDK_ERR_OOM;
+  }
+  pthread_mutex_lock(&all->lock);
+  for (const sdk_drop *o = all->list; o != NULL; o = o->next) {
+    live += drop_is_live(o) && (d->contact[0] == '\0' || !d->hosts);
+  }
+  int room = live < DROP_MOST_LIVE;
+  if (room) {
+    d->next = all->list;
+    all->list = d;
+    all->dirty = 1;
+  }
+  pthread_mutex_unlock(&all->lock);
+  if (!room) {
+    drop_release(d);
+  }
+  return room ? PUDN_SDK_OK : PUDN_SDK_ERR_LIMIT;
+}
+
+/* Our standing place for a contact, open as long as we know each other */
+static int32_t open_standing(pudn_session *s, const sdk_contact *c) {
+  char root[65];
+  sdk_drop *d = new_drop(s, 1, WAY_TAKE);
+  if (d == NULL) {
+    return PUDN_SDK_ERR_OOM;
+  }
+  memcpy(d->contact, c->id, sizeof(d->contact));
+  d->uses = DROP_FOREVER;
+  standing_root(c, 1, root);
+  d->place = sdk_place_open(s, root, PLACE_OURS);
+  if (d->place == NULL) {
+    free(d);
+    return PUDN_SDK_ERR_OOM;
+  }
+  for (uint32_t i = 0u; i < c->lent_count; ++i) {
+    sdk_object_lend(d->place, c->lent[i]);
+  }
+  d->next = s->drops->list;
+  s->drops->list = d;
+  return PUDN_SDK_OK;
+}
+
+static uint32_t copy_relays(char out[PUDN_URI_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTES], const pudn_parsed_uri *from) {
+  memcpy(out, from->relays, sizeof(from->relays));
+  return from->relay_count;
+}
+
+int drop_remember(sdk_drop *d, sdk_guest *g, const char pair[65], const pudn_parsed_uri *theirs, const pudn_parsed_uri *lent) {
+  sdk_drops *all = d->session->drops;
+  uint32_t count = 0u;
+  for (const sdk_contact *c = all->contacts; c != NULL; c = c->next) {
+    ++count;
+  }
+  sdk_contact *c = count < DROP_MOST_CONTACTS ? (sdk_contact *)calloc(1u, sizeof(*c)) : NULL;
+  if (c == NULL || sdk_random_hex(c->id, PUDN_SDK_ID_BYTES - 1u) != PUDN_SDK_OK) {
+    free(c);
+    return 0;
+  }
+  memcpy(c->name, g->name, sizeof(c->name));
+  memcpy(c->pair, pair, sizeof(c->pair));
+  c->hosted = d->hosts;
+  c->relay_count = copy_relays(c->relays, theirs);
+  c->lent_count = copy_relays(c->lent, lent);
+  if (open_standing(d->session, c) != PUDN_SDK_OK) {
+    free(c);
+    return 0;
+  }
+  c->next = all->contacts;
+  all->contacts = c;
+  memcpy(g->contact, c->id, sizeof(g->contact));
+  all->dirty = 1;
+  return 1;
+}
+
+/* JSON told to the person here */
+
+static void put_text(pudn_buf *b, const char *key, const char *value) {
+  if (value != NULL && value[0] != '\0') {
+    pudn_buf_printf(b, ",\"%s\":", key);
+    pudn_buf_json(b, value);
+  }
+}
+
+static void put_u64(pudn_buf *b, const char *key, uint64_t value) {
+  pudn_buf_printf(b, ",\"%s\":%llu", key, (unsigned long long)value);
+}
+
+static void put_flag(pudn_buf *b, const char *key, int value) {
+  pudn_buf_printf(b, ",\"%s\":%s", key, value ? "true" : "false");
+}
+
+static void put_guest(pudn_buf *b, const sdk_guest *g) {
+  pudn_buf_printf(b, "{\"id\":\"%s\",\"state\":\"%s\"", g->id, NAME_OF(GUEST_STATES, g->state));
+  put_text(b, "check", g->check);
+  put_text(b, "name", g->name);
+  put_text(b, "contact", g->contact);
+  put_text(b, "note", g->note);
+  put_u64(b, "movedBytes", g->moved);
+  put_text(b, "error", g->error);
+  pudn_buf_text(b, ",\"items\":[");
+  for (uint32_t i = 0u; i < g->item_count; ++i) {
+    pudn_buf_text(b, i > 0u ? ",{\"name\":" : "{\"name\":");
+    pudn_buf_json(b, g->items[i].name);
+    put_u64(b, "bytes", g->items[i].bytes);
+    put_u64(b, "files", g->items[i].files);
+    put_text(b, "object", g->items[i].object);
+    pudn_buf_text(b, "}");
+  }
+  pudn_buf_text(b, "]}");
+}
+
+/* What the person asked for, the same on disk and on a screen */
+static void put_request(pudn_buf *b, const sdk_drop *d) {
+  put_text(b, "contact", d->contact);
+  put_text(b, "note", d->note);
+  put_text(b, "downloadDir", d->folder);
+  put_u64(b, "uses", d->uses == DROP_FOREVER ? 0u : d->uses);
+  put_u64(b, "expires", d->expires);
+  put_flag(b, "takeAll", d->take_all);
+  put_u64(b, "mostBytes", d->most_bytes);
+  put_flag(b, "confirm", d->confirm);
+  put_flag(b, "remember", d->remember);
+  pudn_buf_text(b, ",\"objects\":[");
+  for (uint32_t i = 0u; i < d->object_count; ++i) {
+    pudn_buf_printf(b, "%s\"%s\"", i > 0u ? "," : "", d->objects[i]);
+  }
+  pudn_buf_text(b, "]");
+}
+
+static void put_drop(pudn_buf *b, const sdk_drop *d) {
+  pudn_buf_printf(b, "{\"id\":\"%s\",\"hosts\":%s,\"way\":\"%s\",\"state\":\"%s\"", d->id, d->hosts ? "true" : "false",
+                  NAME_OF(WAYS, d->way), NAME_OF(DROP_STATES, d->state));
+  if (d->code[0] != '\0') {
+    char shown[SDK_CODE_BYTES + 8u];
+    pudn_parsed_uri hints;
+    pudn_buf link = { NULL, 0u, 0u, 0 };
+    sdk_invite_show(d->code, shown);
+    put_text(b, "code", shown);
+    if (d->hosts) {
+      memset(&hints, 0, sizeof(hints));
+      sdk_object_ways(d->place, &hints);
+      memcpy(hints.name, d->session->drops->name, DROP_NAME_BYTES);
+      (void)sdk_invite_link(d->code, &hints, &link);
+      put_text(b, "link", link.data);
+      pudn_buf_free(&link);
+    }
+  }
+  put_request(b, d);
+  put_text(b, "error", d->error);
+  pudn_buf_text(b, ",\"guests\":[");
+  for (const sdk_guest *g = d->guests; g != NULL; g = g->next) {
+    put_guest(b, g);
+    pudn_buf_text(b, g->next != NULL ? "," : "");
+  }
+  pudn_buf_text(b, "]}");
+}
+
+static int32_t take_text(pudn_buf *b, char **out) {
+  if (b->failed) {
+    pudn_buf_free(b);
+    return PUDN_SDK_ERR_OOM;
+  }
+  *out = b->data;
+  return PUDN_SDK_OK;
+}
+
+/* A standing place shows only once somebody came */
+static int is_shown(const sdk_drop *d) {
+  return !d->hosts || d->contact[0] == '\0' || d->guests != NULL;
+}
+
+int32_t pudn_session_drops_json(pudn_session *s, char **out) {
+  sdk_drops *all = s->drops;
+  pudn_buf b = { NULL, 0u, 0u, 0 };
+  const char *sep = "";
+  pthread_mutex_lock(&all->lock);
+  pudn_buf_text(&b, "{\"name\":");
+  pudn_buf_json(&b, all->name);
+  pudn_buf_text(&b, ",\"drops\":[");
+  for (const sdk_drop *d = all->list; d != NULL; d = d->next) {
+    if (is_shown(d)) {
+      pudn_buf_text(&b, sep);
+      put_drop(&b, d);
+      sep = ",";
+    }
+  }
+  pudn_buf_text(&b, "],\"contacts\":[");
+  for (const sdk_contact *c = all->contacts; c != NULL; c = c->next) {
+    pudn_buf_printf(&b, "{\"id\":\"%s\"", c->id);
+    put_text(&b, "name", c->name);
+    put_flag(&b, "trusted", c->trusted);
+    pudn_buf_text(&b, c->next != NULL ? "}," : "}");
+  }
+  pudn_buf_text(&b, "]}");
+  pthread_mutex_unlock(&all->lock);
+  return take_text(&b, out);
+}
+
+/* On disk */
+
+static void put_list(pudn_buf *b, const char *key, const char list[][PUDN_NET_ENDPOINT_BYTES], uint32_t count) {
+  pudn_buf_printf(b, ",\"%s\":[", key);
+  for (uint32_t i = 0u; i < count; ++i) {
+    pudn_buf_printf(b, "%s\"%s\"", i > 0u ? "," : "", list[i]);
+  }
+  pudn_buf_text(b, "]");
+}
+
+static void put_ways(pudn_buf *b, const sdk_drop *d) {
+  char ways[SDK_MAX_PEERS][PUDN_NET_ENDPOINT_BYTES];
+  static const struct { const char *key; peer_kind kind; } KINDS[] = { { "peers", PEER_DIRECT }, { "relays", PEER_RELAY } };
+  for (size_t k = 0u; k < sizeof(KINDS) / sizeof(KINDS[0]); ++k) {
+    uint32_t count = 0u;
+    pthread_mutex_lock(&d->place->lock);
+    for (uint32_t i = 0u; i < d->place->peer_count && count < PUDN_URI_MAX_RELAYS; ++i) {
+      if (d->place->peers[i].kind == KINDS[k].kind) {
+        snprintf(ways[count++], sizeof(ways[0]), "%s", d->place->peers[i].address);
+      }
+    }
+    pthread_mutex_unlock(&d->place->lock);
+    put_list(b, KINDS[k].key, ways, count);
+  }
+}
+
+static void save(pudn_session *s) {
+  sdk_drops *all = s->drops;
+  pudn_buf b = { NULL, 0u, 0u, 0 };
+  const char *sep = "";
+  pthread_mutex_lock(&all->lock);
+  int due = all->dirty;
+  all->dirty = 0;
+  pudn_buf_text(&b, due ? "{\"version\":1,\"name\":" : "");
+  if (due) {
+    pudn_buf_json(&b, all->name);
+    pudn_buf_text(&b, ",\"contacts\":[");
+  }
+  for (const sdk_contact *c = all->contacts; due && c != NULL; c = c->next) {
+    pudn_buf_printf(&b, "{\"id\":\"%s\",\"pair\":\"%s\"", c->id, c->pair);
+    put_text(&b, "name", c->name);
+    put_flag(&b, "hosted", c->hosted);
+    put_flag(&b, "trusted", c->trusted);
+    put_list(&b, "relays", c->relays, c->relay_count);
+    put_list(&b, "lent", c->lent, c->lent_count);
+    pudn_buf_text(&b, c->next != NULL ? "}," : "}");
+  }
+  pudn_buf_text(&b, due ? "],\"drops\":[" : "");
+  for (const sdk_drop *d = all->list; due && d != NULL; d = d->next) {
+    if (drop_is_live(d) && (!d->hosts || d->contact[0] == '\0')) {
+      pudn_buf_printf(&b, "%s{\"hosts\":%s,\"way\":\"%s\"", sep, d->hosts ? "true" : "false", NAME_OF(WAYS, d->way));
+      put_text(&b, "code", d->code);
+      put_text(&b, "root", d->place->link.root_hex); /* Finding it again takes as long as the first time */
+      put_request(&b, d);
+      put_ways(&b, d);
+      pudn_buf_text(&b, "}");
+      sep = ",";
+    }
+  }
+  pudn_buf_text(&b, due ? "]}" : "");
+  pthread_mutex_unlock(&all->lock);
+  if (due) {
+    char *path = sdk_join(s->state_dir, DROP_FILE);
+    if (path == NULL || b.failed || pudn_write_file_atomic(path, b.data, b.len, 0600u) != PUDN_PLAYER_OK) {
+      pthread_mutex_lock(&all->lock);
+      all->dirty = 1;
+      pthread_mutex_unlock(&all->lock);
+    }
+    free(path);
+  }
+  pudn_buf_free(&b);
+}
+
+/* Requests */
+
+typedef struct {
+  pudn_session *session;
+  const pudn_json_doc *doc;
+  const pudn_json_node *root;
+} asked;
+
+static const char *text_in(const asked *a, const char *key) { return pudn_json_str(a->doc, a->root, key); }
+static int flag_in(const asked *a, const char *key) { return pudn_json_bool(a->doc, a->root, key, 0); }
+
+static uint64_t number_in(const asked *a, const char *key, uint64_t fallback) {
+  uint64_t value = 0u;
+  return pudn_json_u64(a->doc, a->root, key, &value) == PUDN_PLAYER_OK ? value : fallback;
+}
+
+static const pudn_json_node *list_in(const asked *a, const char *key) {
+  const pudn_json_node *list = pudn_json_get(a->doc, a->root, key);
+  return list != NULL && list->kind == PUDN_JSON_ARRAY ? pudn_json_first(a->doc, list) : NULL;
+}
+
+static uint32_t relays_in(const asked *a, const char *key, char out[PUDN_URI_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTES]) {
+  uint32_t count = 0u;
+  for (const pudn_json_node *n = list_in(a, key); n != NULL && count < PUDN_URI_MAX_RELAYS; n = pudn_json_next(a->doc, n)) {
+    pudn_endpoint ep;
+    if (n->kind == PUDN_JSON_STRING && pudn_endpoint_parse(n->text, &ep) == PUDN_PLAYER_OK) {
+      pudn_endpoint_format(&ep, out[count++]);
+    }
+  }
+  return count;
+}
+
+static int32_t copy_optional(char **out, const char *text) {
+  *out = text != NULL && text[0] != '\0' ? sdk_strdup(text) : NULL;
+  return text == NULL || text[0] == '\0' || *out != NULL ? PUDN_SDK_OK : PUDN_SDK_ERR_OOM;
+}
+
+static int32_t keep_object(sdk_drop *d, const char *id) {
+  sdk_object *o = d->object_count < DROP_MOST_ITEMS ? sdk_object_find(d->session, id) : NULL;
+  if (o == NULL) {
+    return d->object_count < DROP_MOST_ITEMS ? PUDN_SDK_ERR_NOT_FOUND : PUDN_SDK_ERR_LIMIT;
+  }
+  for (uint32_t i = 0u; i < d->object_count; ++i) {
+    if (strcmp(d->objects[i], o->id) == 0) {
+      sdk_object_release(o);
+      return PUDN_SDK_OK;
+    }
+  }
+  void *grown = realloc(d->objects, (d->object_count + 1u) * sizeof(d->objects[0]));
+  if (grown != NULL) {
+    d->objects = (char (*)[PUDN_SDK_ID_BYTES])grown;
+    memcpy(d->objects[d->object_count++], o->id, PUDN_SDK_ID_BYTES);
+  }
+  sdk_object_release(o);
+  return grown != NULL ? PUDN_SDK_OK : PUDN_SDK_ERR_OOM;
+}
+
+/* What is given: objects of this session, files that become objects now, or only a note */
+static int32_t read_gifts(const asked *a, sdk_drop *d) {
+  const char *note = text_in(a, "note");
+  int32_t rc = note == NULL || strlen(note) < DROP_NOTE_BYTES ? copy_optional(&d->note, note) : PUDN_SDK_ERR_LIMIT;
+  for (const pudn_json_node *n = list_in(a, "objects"); rc == PUDN_SDK_OK && n != NULL; n = pudn_json_next(a->doc, n)) {
+    rc = n->kind == PUDN_JSON_STRING ? keep_object(d, n->text) : PUDN_SDK_ERR_ARG;
+  }
+  for (const pudn_json_node *n = list_in(a, "paths"); rc == PUDN_SDK_OK && n != NULL; n = pudn_json_next(a->doc, n)) {
+    char id[PUDN_SDK_ID_BYTES];
+    rc = n->kind == PUDN_JSON_STRING ? pudn_session_add_path(a->session, n->text, NULL, id) : PUDN_SDK_ERR_ARG;
+    rc = rc == PUDN_SDK_OK ? keep_object(d, id) : rc;
+  }
+  return rc;
+}
+
+static int32_t read_drop(const asked *a, int hosts, drop_way way, uint64_t lifetime_s, sdk_drop **out) {
+  sdk_drop *d = new_drop(a->session, hosts, way);
+  if (d == NULL) {
+    return PUDN_SDK_ERR_OOM;
+  }
+  const char *folder = text_in(a, "downloadDir");
+  uint64_t uses = number_in(a, "uses", 1u);
+  uint64_t lifetime = number_in(a, "lifetime", lifetime_s);
+  int32_t rc = folder == NULL || folder[0] == '\0' || folder[0] == '/' ? copy_optional(&d->folder, folder) : PUDN_SDK_ERR_ARG;
+  rc = rc == PUDN_SDK_OK ? read_gifts(a, d) : rc;
+  if (rc == PUDN_SDK_OK && (lifetime > LONGEST_S || (way == WAY_GIVE) != (d->object_count > 0u || d->note != NULL))) {
+    rc = PUDN_SDK_ERR_ARG;
+  }
+  if (rc != PUDN_SDK_OK) {
+    drop_release(d);
+    return rc;
+  }
+  d->uses = uses == 0u || uses >= DROP_FOREVER ? DROP_FOREVER : (uint32_t)uses;
+  d->expires = lifetime == 0u ? 0u : drop_wall_ms() + lifetime * 1000u;
+  d->take_all = flag_in(a, "takeAll");
+  d->most_bytes = number_in(a, "mostBytes", 0u);
+  d->confirm = flag_in(a, "confirm");
+  d->remember = flag_in(a, "remember");
+  *out = d;
+  return PUDN_SDK_OK;
+}
+
+static int32_t tell_drop(sdk_drop *d, char **out) {
+  pudn_buf b = { NULL, 0u, 0u, 0 };
+  pthread_mutex_lock(&d->session->drops->lock);
+  put_drop(&b, d);
+  pthread_mutex_unlock(&d->session->drops->lock);
+  return take_text(&b, out);
+}
+
+/* Enlist while holding on to it, so that it can still be told */
+static int32_t enlist_and_tell(sdk_drop *d, const char *root, const pudn_parsed_uri *hints, char **out) {
+  d->refs++;
+  int32_t rc = enlist(d, root);
+  if (rc == PUDN_SDK_OK && hints != NULL) {
+    sdk_finder_meet(d->session, hints);
+    sdk_object_add_hints(d->place, hints);
+  }
+  rc = rc == PUDN_SDK_OK ? tell_drop(d, out) : rc;
+  drop_release(d);
+  return rc;
+}
+
+static int32_t ask_open(const asked *a, char **out) {
+  const char *way = text_in(a, "way");
+  char root[65];
+  sdk_drop *d = NULL;
+  int gives = way != NULL ? strcmp(way, "give") == 0 : list_in(a, "objects") != NULL || list_in(a, "paths") != NULL || text_in(a, "note") != NULL;
+  if (way != NULL && !gives && strcmp(way, "take") != 0) {
+    return PUDN_SDK_ERR_ARG;
+  }
+  int32_t rc = read_drop(a, 1, gives ? WAY_GIVE : WAY_TAKE, HOUR_MS / 1000u, &d);
+  if (rc != PUDN_SDK_OK) {
+    return rc;
+  }
+  /* A place that stays open gives a searcher more time, so its code is longer */
+  int stays = d->uses != 1u || d->expires == 0u || d->expires > drop_wall_ms() + HOUR_MS;
+  rc = sdk_invite_make(stays, d->code);
+  rc = rc == PUDN_SDK_OK ? sdk_invite_root(d->code, root) : rc;
+  if (rc != PUDN_SDK_OK) {
+    drop_release(d);
+    return rc;
+  }
+  return enlist_and_tell(d, root, NULL, out);
+}
+
+static int32_t ask_call(const asked *a, char **out) {
+  const char *to = text_in(a, "to");
+  char root[65];
+  sdk_invite invite;
+  sdk_drop *d = NULL;
+  if (to == NULL || sdk_invite_read(to, &invite) != PUDN_SDK_OK) {
+    return PUDN_SDK_ERR_ARG;
+  }
+  int gives = list_in(a, "objects") != NULL || list_in(a, "paths") != NULL || text_in(a, "note") != NULL;
+  int32_t rc = read_drop(a, 0, gives ? WAY_GIVE : WAY_TAKE, HOUR_MS / 1000u, &d);
+  rc = rc == PUDN_SDK_OK ? sdk_invite_root(invite.code, root) : rc;
+  if (rc != PUDN_SDK_OK) {
+    if (d != NULL) {
+      drop_release(d);
+    }
+    return rc;
+  }
+  memcpy(d->code, invite.code, sizeof(d->code));
+  d->uses = 1u;
+  return enlist_and_tell(d, root, &invite.hints, out);
+}
+
+/* One call for every contact, so that each may be answered when that person is there */
+static int32_t ask_send(const asked *a, char **out) {
+  pudn_buf b = { NULL, 0u, 0u, 0 };
+  uint32_t sent = 0u;
+  int32_t rc = PUDN_SDK_OK;
+  pudn_buf_text(&b, "{\"drops\":[");
+  for (const pudn_json_node *n = list_in(a, "contacts"); rc == PUDN_SDK_OK && n != NULL; n = pudn_json_next(a->doc, n)) {
+    pudn_parsed_uri hints;
+    sdk_drop *d = NULL;
+    char root[65] = "";
+    char *told = NULL;
+    memset(&hints, 0, sizeof(hints));
+    pthread_mutex_lock(&a->session->drops->lock);
+    const sdk_contact *c = n->kind == PUDN_JSON_STRING ? drop_contact(a->session->drops, n->text) : NULL;
+    if (c != NULL) {
+      standing_root(c, 0, root);
+      memcpy(hints.relays, c->relays, sizeof(hints.relays));
+      hints.relay_count = c->relay_count;
+    }
+    pthread_mutex_unlock(&a->session->drops->lock);
+    rc = c == NULL ? PUDN_SDK_ERR_NOT_FOUND : read_drop(a, 0, WAY_GIVE, SEND_LIFETIME_S, &d);
+    if (rc == PUDN_SDK_OK) {
+      snprintf(d->contact, sizeof(d->contact), "%s", n->text);
+      d->uses = 1u;
+      rc = enlist_and_tell(d, root, &hints, &told);
+    }
+    if (rc == PUDN_SDK_OK) {
+      pudn_buf_text(&b, sent++ > 0u ? "," : "");
+      pudn_buf_text(&b, told);
+    }
+    free(told);
+  }
+  pudn_buf_text(&b, "]}");
+  if (rc != PUDN_SDK_OK || sent == 0u) {
+    pudn_buf_free(&b);
+    return rc != PUDN_SDK_OK ? rc : PUDN_SDK_ERR_ARG;
+  }
+  return take_text(&b, out);
+}
+
+static int32_t tell_ok(int32_t rc, char **out) {
+  if (rc == PUDN_SDK_OK) {
+    *out = sdk_strdup("{\"ok\":true}");
+  }
+  return rc != PUDN_SDK_OK || *out != NULL ? rc : PUDN_SDK_ERR_OOM;
+}
+
+static int32_t ask_answer(const asked *a, char **out) {
+  const char *id = text_in(a, "guest");
+  const char *folder = text_in(a, "downloadDir");
+  const pudn_json_node *accept = pudn_json_get(a->doc, a->root, "accept");
+  int32_t rc = PUDN_SDK_ERR_NOT_FOUND;
+  if (id == NULL || accept == NULL || accept->kind != PUDN_JSON_BOOL || (folder != NULL && folder[0] != '/' && folder[0] != '\0')) {
+    return PUDN_SDK_ERR_ARG;
+  }
+  pthread_mutex_lock(&a->session->drops->lock);
+  for (sdk_drop *d = a->session->drops->list; d != NULL; d = d->next) {
+    for (sdk_guest *g = d->guests; g != NULL; g = g->next) {
+      if (strcmp(g->id, id) == 0 && g->state == GUEST_ASKING && g->answer == ANSWER_NONE) {
+        free(g->folder);
+        rc = copy_optional(&g->folder, folder);
+        g->remember = flag_in(a, "remember");
+        g->answer = rc == PUDN_SDK_OK && accept->boolean ? ANSWER_YES : ANSWER_NO;
+      }
+    }
+  }
+  pthread_mutex_unlock(&a->session->drops->lock);
+  return tell_ok(rc, out);
+}
+
+/* Take one off the list; its talks notice that it is closed */
+static int32_t close_drop(pudn_session *s, int (*picks)(const sdk_drop *d, const char *id), const char *id) {
+  sdk_drops *all = s->drops;
+  int32_t rc = PUDN_SDK_ERR_NOT_FOUND;
+  for (sdk_drop *gone = NULL;;) {
+    pthread_mutex_lock(&all->lock);
+    sdk_drop **p = &all->list;
+    while (*p != NULL && !picks(*p, id)) {
+      p = &(*p)->next;
+    }
+    gone = *p;
+    if (gone != NULL) {
+      *p = gone->next;
+      drop_end(gone, DROP_CLOSED, NULL);
+      gone->state = DROP_CLOSED;
+      all->dirty = 1;
+      rc = PUDN_SDK_OK;
+    }
+    pthread_mutex_unlock(&all->lock);
+    if (gone == NULL) {
+      return rc;
+    }
+    drop_release(gone);
+  }
+}
+
+static int has_id(const sdk_drop *d, const char *id) { return strcmp(d->id, id) == 0 && (!d->hosts || d->contact[0] == '\0'); }
+static int is_for(const sdk_drop *d, const char *id) { return strcmp(d->contact, id) == 0; }
+
+static int32_t ask_close(const asked *a, char **out) {
+  const char *id = text_in(a, "drop");
+  return id != NULL ? tell_ok(close_drop(a->session, has_id, id), out) : PUDN_SDK_ERR_ARG;
+}
+
+static int32_t ask_contact(const asked *a, char **out) {
+  const char *id = text_in(a, "contact");
+  const char *name = text_in(a, "name");
+  pthread_mutex_lock(&a->session->drops->lock);
+  sdk_contact *c = id != NULL ? drop_contact(a->session->drops, id) : NULL;
+  if (c != NULL) {
+    if (name != NULL) {
+      drop_clean(c->name, sizeof(c->name), name, 0);
+    }
+    c->trusted = pudn_json_bool(a->doc, a->root, "trusted", c->trusted);
+    a->session->drops->dirty = 1;
+  }
+  pthread_mutex_unlock(&a->session->drops->lock);
+  return tell_ok(c != NULL ? PUDN_SDK_OK : PUDN_SDK_ERR_NOT_FOUND, out);
+}
+
+static int32_t ask_forget(const asked *a, char **out) {
+  sdk_drops *all = a->session->drops;
+  const char *id = text_in(a, "contact");
+  if (id == NULL || id[0] == '\0') {
+    return PUDN_SDK_ERR_ARG;
+  }
+  pthread_mutex_lock(&all->lock);
+  sdk_contact **p = &all->contacts;
+  while (*p != NULL && strcmp((*p)->id, id) != 0) {
+    p = &(*p)->next;
+  }
+  sdk_contact *gone = *p;
+  if (gone != NULL) {
+    *p = gone->next;
+    all->dirty = 1;
+  }
+  pthread_mutex_unlock(&all->lock);
+  if (gone == NULL) {
+    return PUDN_SDK_ERR_NOT_FOUND;
+  }
+  (void)close_drop(a->session, is_for, id);
+  free(gone);
+  return tell_ok(PUDN_SDK_OK, out);
+}
+
+static int32_t ask_name(const asked *a, char **out) {
+  const char *name = text_in(a, "name");
+  if (name == NULL) {
+    return PUDN_SDK_ERR_ARG;
+  }
+  pthread_mutex_lock(&a->session->drops->lock);
+  drop_clean(a->session->drops->name, DROP_NAME_BYTES, name, 0);
+  a->session->drops->dirty = 1;
+  pthread_mutex_unlock(&a->session->drops->lock);
+  return tell_ok(PUDN_SDK_OK, out);
+}
+
+typedef struct {
+  const char *name;
+  int32_t (*run)(const asked *a, char **out);
+} drop_action;
+
+static const drop_action ACTIONS[] = {
+  { "open", ask_open }, { "call", ask_call }, { "send", ask_send }, { "answer", ask_answer }, { "close", ask_close },
+  { "contact", ask_contact }, { "forget", ask_forget }, { "name", ask_name }
+};
+
+/*
+ * NAME
+ *      pudn_session_drop - send to somebody, or receive from them
+ *
+ * SYNOPSIS
+ *      int32_t pudn_session_drop(pudn_session *session, const char *action,
+ *                                const char *request, char **out);
+ *
+ * DESCRIPTION
+ *      The request is a JSON object, and so is the answer. open waits at a new
+ *      place, call goes to the place of a code or link, send goes to contacts,
+ *      answer decides about a guest, close ends a drop, contact changes and
+ *      forget removes somebody, and name sets what others are told.
+ */
+int32_t pudn_session_drop(pudn_session *s, const char *action, const char *request, char **out) {
+  int32_t rc = PUDN_SDK_ERR_ARG;
+  if (s == NULL || action == NULL || request == NULL || out == NULL) {
+    return rc;
+  }
+  *out = NULL;
+  pudn_json_doc *doc = pudn_json_parse(request, strlen(request));
+  asked a = { s, doc, doc != NULL ? pudn_json_root(doc) : NULL };
+  for (size_t i = 0u; a.root != NULL && a.root->kind == PUDN_JSON_OBJECT && i < sizeof(ACTIONS) / sizeof(ACTIONS[0]); ++i) {
+    if (strcmp(ACTIONS[i].name, action) == 0) {
+      rc = ACTIONS[i].run(&a, out);
+      save(s);
+      break;
+    }
+  }
+  pudn_json_free(doc);
+  return rc;
+}
+
+/* From the start of a session to its end */
+
+static void restore_contact(pudn_session *s, const asked *a) {
+  const char *id = text_in(a, "id");
+  const char *pair = text_in(a, "pair");
+  sdk_contact *c = (sdk_contact *)calloc(1u, sizeof(*c));
+  if (c == NULL || id == NULL || strlen(id) != sizeof(c->id) - 1u || strspn(id, "0123456789abcdef") != sizeof(c->id) - 1u ||
+      pair == NULL || !pudn_is_digest_hex(pair, strlen(pair))) {
+    free(c);
+    return;
+  }
+  memcpy(c->id, id, sizeof(c->id));
+  memcpy(c->pair, pair, sizeof(c->pair));
+  drop_clean(c->name, sizeof(c->name), text_in(a, "name"), 0);
+  c->hosted = flag_in(a, "hosted");
+  c->trusted = flag_in(a, "trusted");
+  c->relay_count = relays_in(a, "relays", c->relays);
+  c->lent_count = relays_in(a, "lent", c->lent);
+  if (open_standing(s, c) != PUDN_SDK_OK) {
+    free(c);
+    return;
+  }
+  c->next = s->drops->contacts;
+  s->drops->contacts = c;
+}
+
+/* Objects that were removed in the meantime are left out, and with the last of them the drop */
+static void restore_drop(pudn_session *s, const asked *a) {
+  const char *way = text_in(a, "way");
+  const char *code = text_in(a, "code");
+  const char *contact = text_in(a, "contact");
+  const char *kept = text_in(a, "root");
+  char root[65];
+  pudn_parsed_uri hints;
+  sdk_invite invite;
+  uint64_t expires = number_in(a, "expires", 0u);
+  sdk_drop *d = new_drop(s, flag_in(a, "hosts"), way != NULL && strcmp(way, "give") == 0 ? WAY_GIVE : WAY_TAKE);
+  if (d == NULL) {
+    return;
+  }
+  const sdk_contact *c = contact != NULL ? drop_contact(s->drops, contact) : NULL;
+  int ok = expires == 0u || expires > drop_wall_ms();
+  if (ok && c != NULL && !d->hosts) {
+    memcpy(d->contact, c->id, sizeof(d->contact));
+    standing_root(c, 0, root);
+  } else {
+    ok = ok && code != NULL && sdk_invite_read(code, &invite) == PUDN_SDK_OK && kept != NULL && pudn_is_digest_hex(kept, strlen(kept));
+    memcpy(root, ok ? kept : "", ok ? sizeof(root) : 1u);
+    memcpy(d->code, ok ? invite.code : "", ok ? sizeof(d->code) : 1u);
+  }
+  ok = ok && copy_optional(&d->note, text_in(a, "note")) == PUDN_SDK_OK && copy_optional(&d->folder, text_in(a, "downloadDir")) == PUDN_SDK_OK;
+  for (const pudn_json_node *n = list_in(a, "objects"); ok && n != NULL; n = pudn_json_next(a->doc, n)) {
+    ok = n->kind == PUDN_JSON_STRING && keep_object(d, n->text) != PUDN_SDK_ERR_OOM;
+  }
+  if (!ok || (d->way == WAY_GIVE && d->object_count == 0u && d->note == NULL)) {
+    drop_release(d);
+    return;
+  }
+  uint64_t uses = number_in(a, "uses", 1u);
+  d->uses = uses == 0u || uses >= DROP_FOREVER ? DROP_FOREVER : (uint32_t)uses;
+  d->expires = expires;
+  d->take_all = flag_in(a, "takeAll");
+  d->most_bytes = number_in(a, "mostBytes", 0u);
+  d->confirm = flag_in(a, "confirm");
+  d->remember = flag_in(a, "remember");
+  memset(&hints, 0, sizeof(hints));
+  hints.relay_count = relays_in(a, "relays", hints.relays);
+  hints.peer_count = relays_in(a, "peers", hints.peers);
+  d->refs++;
+  if (enlist(d, root) == PUDN_SDK_OK && !d->hosts) {
+    sdk_object_add_hints(d->place, &hints);
+  }
+  drop_release(d);
+}
+
+static char *read_file(const char *path, size_t *len) {
+  struct stat st;
+  int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  char *text = NULL;
+  if (fd >= 0 && fstat(fd, &st) == 0 && st.st_size > 0 && (uint64_t)st.st_size <= DROP_FILE_BYTES) {
+    text = (char *)malloc((size_t)st.st_size + 1u);
+    if (text != NULL && pread(fd, text, (size_t)st.st_size, 0) == st.st_size) {
+      *len = (size_t)st.st_size;
+      text[*len] = '\0';
+    } else {
+      free(text);
+      text = NULL;
+    }
+  }
+  if (fd >= 0) {
+    close(fd);
+  }
+  return text;
+}
+
+/* Runs before any session thread starts and after the objects are back */
+int32_t sdk_drops_open(pudn_session *s) {
+  size_t len = 0u;
+  s->drops = (sdk_drops *)calloc(1u, sizeof(*s->drops));
+  char *path = sdk_join(s->state_dir, DROP_FILE);
+  if (s->drops == NULL || path == NULL) {
+    free(path);
+    free(s->drops);
+    s->drops = NULL;
+    return PUDN_SDK_ERR_OOM;
+  }
+  pthread_mutex_init(&s->drops->lock, NULL);
+  char *text = read_file(path, &len);
+  pudn_json_doc *doc = text != NULL ? pudn_json_parse(text, len) : NULL;
+  if (doc == NULL && access(path, F_OK) == 0) {
+    char *aside = sdk_join(s->state_dir, DROP_FILE ".damaged"); /* Kept for its owner, not overwritten */
+    (void)(aside != NULL && rename(path, aside) == 0);
+    free(aside);
+  }
+  if (doc != NULL) {
+    typedef struct { const char *list; void (*restore)(pudn_session *s, const asked *a); } section;
+    static const section SECTIONS[] = { { "contacts", restore_contact }, { "drops", restore_drop } };
+    asked file = { s, doc, pudn_json_root(doc) };
+    drop_clean(s->drops->name, DROP_NAME_BYTES, text_in(&file, "name"), 0);
+    for (size_t i = 0u; i < sizeof(SECTIONS) / sizeof(SECTIONS[0]); ++i) {
+      for (const pudn_json_node *n = list_in(&file, SECTIONS[i].list); n != NULL; n = pudn_json_next(doc, n)) {
+        asked one = { s, doc, n };
+        if (n->kind == PUDN_JSON_OBJECT) {
+          SECTIONS[i].restore(s, &one);
+        }
+      }
+    }
+  }
+  s->drops->dirty = 0;
+  pudn_json_free(doc);
+  free(text);
+  free(path);
+  return PUDN_SDK_OK;
+}
+
+/* After every thread of the session is gone */
+void sdk_drops_close(pudn_session *s) {
+  sdk_drops *all = s->drops;
+  if (all == NULL) {
+    return;
+  }
+  save(s);
+  while (all->list != NULL) {
+    sdk_drop *d = all->list;
+    all->list = d->next;
+    drop_release(d);
+  }
+  while (all->contacts != NULL) {
+    sdk_contact *c = all->contacts;
+    all->contacts = c->next;
+    free(c);
+  }
+  pthread_mutex_destroy(&all->lock);
+  free(all);
+  s->drops = NULL;
+}
+
+void sdk_drops_tick(pudn_session *s) {
+  uint64_t now = drop_wall_ms();
+  uint32_t ended = 0u;
+  sdk_drop **last = NULL;
+  sdk_drop *gone = NULL;
+  pthread_mutex_lock(&s->drops->lock);
+  for (sdk_drop **p = &s->drops->list; *p != NULL; p = &(*p)->next) {
+    sdk_drop *d = *p;
+    if (!drop_is_live(d) && d->refs == 1u) {
+      ++ended;
+      last = p;
+    }
+    int busy = d->talking;
+    for (const sdk_guest *g = d->guests; g != NULL; g = g->next) {
+      busy |= guest_is_live(g);
+    }
+    if (d->expires != 0u && now >= d->expires && !busy) {
+      drop_end(d, DROP_EXPIRED, NULL);
+    }
+  }
+  if (ended > DROP_MOST_ENDED) {
+    gone = *last;
+    *last = gone->next;
+  }
+  pthread_mutex_unlock(&s->drops->lock);
+  if (gone != NULL) {
+    drop_release(gone);
+  }
+  save(s);
+}

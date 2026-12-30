@@ -3,10 +3,10 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Private types of the session engine. Layers, lowest first: storage, router,
- * tls, web, directory, object, activity, websocket, tunnel, relay, peer (wire), finder, transfer,
- * persist, gateway, session. Each file calls only down, but every one may note an activity.
- * Lock order: activity lock, session lock, then object lock. Neither of the last two is held during I/O on a
- * socket.
+ * tls, web, directory, object, activity, websocket, tunnel, relay, invite, drop, talk, peer (wire),
+ * courier, finder, transfer, persist, gateway, session. Each file calls only down, but every one may note an activity.
+ * Lock order: drop lock, activity lock, session lock, then object lock. None but the activity lock is held
+ * during I/O on a socket.
  */
 #ifndef PUDN_SDK_ENGINE_H
 #define PUDN_SDK_ENGINE_H
@@ -27,6 +27,7 @@
 #define SDK_MAX_WORKERS 16u         /* Connections per download */
 #define SDK_MAX_RUNNING 24u         /* Objects hashing or downloading at once */
 #define SDK_MAX_HTTP 64u
+#define SDK_MAX_RELAYS 8u          /* Our own first, then those lent for single objects */
 #define SDK_TICK_MS 250
 #define SDK_ANNOUNCE_MS 5000u
 #define SDK_SAVE_MS 5000u
@@ -51,6 +52,11 @@ typedef struct {
   uint32_t block;
 } digest_slot;
 
+/* A place where people meet is found as an object is, and holds nothing itself */
+typedef enum { PLACE_NONE = 0, PLACE_OURS = 1, PLACE_THEIRS = 2 } place_kind;
+
+typedef struct sdk_drops sdk_drops;
+
 typedef struct sdk_object {
   struct sdk_object *next;          /* Guarded by the session lock */
   uint32_t refs;                    /* Guarded by the session lock */
@@ -63,6 +69,9 @@ typedef struct sdk_object {
   int32_t state;
   int paused;
   int removed;
+  place_kind place;                 /* Set once, before anybody else sees it */
+  uint32_t lent;                    /* One bit for every relay it may be met at besides our own */
+  uint64_t promised;                /* One more than the bytes the sender told, 0 when nobody did */
   int runner_live;
   int rerun;                        /* Work arrived while the runner was busy */
   char error[160];
@@ -124,6 +133,8 @@ struct pudn_session {
   pthread_cond_t idle;
   sdk_object *objects;
   uint32_t object_count;
+  sdk_object *places;               /* Not objects of the user, but found in the same way */
+  sdk_drops *drops;
   uint32_t threads;                 /* Detached threads still running */
   uint32_t running;                 /* Objects holding a run slot */
   _Atomic int stopping;
@@ -145,8 +156,10 @@ struct pudn_session {
   int no_discovery;
   int local_only;
   char advertise[PUDN_NET_ENDPOINT_BYTES];
-  char relays[PUDN_URI_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTES]; /* Where this session can be met */
-  uint32_t relay_count;
+  char relays[SDK_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTES]; /* Where this session can be met; an entry never changes */
+  uint32_t own_relays;
+  _Atomic uint32_t relay_count;
+  uint32_t attended;                /* How many of them have a thread */
   sdk_directory *directory;         /* NULL when finding peers is off */
   sdk_router *router;
   char token[PUDN_SDK_TOKEN_BYTES];
@@ -187,6 +200,13 @@ sdk_object *sdk_object_find(pudn_session *s, const char *id);
 void sdk_object_retain(sdk_object *o);
 void sdk_object_release(sdk_object *o);
 sdk_object **sdk_object_snapshot(pudn_session *s, uint32_t *count);
+/* The objects and the places, places first */
+sdk_object **sdk_object_meetings(pudn_session *s, uint32_t *count);
+sdk_object *sdk_place_open(pudn_session *s, const char *root_hex, place_kind kind);
+void sdk_place_close(sdk_object *place);
+int sdk_object_meets_at(sdk_object *o, uint32_t relay);
+void sdk_object_lend(sdk_object *o, const char *relay);
+void sdk_object_ways(sdk_object *o, pudn_parsed_uri *link);
 void sdk_object_snapshot_free(sdk_object **list, uint32_t count);
 int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *json, size_t len);
 void sdk_object_set_state(sdk_object *o, int32_t state, const char *error);
@@ -214,7 +234,7 @@ int32_t sdk_peer_hear(sdk_object *o, pudn_secure_conn *conn, peer_kind kind, uin
 void sdk_peer_serve(pudn_session *s, int fd, int relayed, sdk_pass pass);
 void *sdk_peer_listen_main(void *arg);
 void *sdk_peer_discover_main(void *arg);
-int sdk_peer_attend(pudn_session *s, uint32_t relay);
+int sdk_peer_attend(pudn_session *s);
 void sdk_peer_announce(pudn_session *s);
 void sdk_peer_pace(void *user, int32_t sending, size_t bytes);
 
@@ -222,6 +242,17 @@ void sdk_peer_pace(void *user, int32_t sending, size_t bytes);
 int32_t sdk_relay_meeting_id(const char *root_hex, uint8_t out[32]);
 int32_t sdk_relay_directory_key(const char *root_hex, uint8_t out[DIRECTORY_KEY_BYTES]);
 int32_t sdk_relay_join(const char *relay, char role, const uint8_t id[32]);
+
+/* drop.c */
+int32_t sdk_drops_open(pudn_session *s);
+void sdk_drops_close(pudn_session *s);
+void sdk_drops_tick(pudn_session *s);
+
+/* talk.c */
+void sdk_talk_host(pudn_session *s, pudn_secure_conn *conn, int relayed, sdk_pass pass, const char *hello, size_t len);
+
+/* courier.c */
+void sdk_courier_tick(pudn_session *s, uint64_t now);
 
 /* finder.c */
 int32_t sdk_finder_open(pudn_session *s, const char *entries);

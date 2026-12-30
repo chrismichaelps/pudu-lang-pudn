@@ -121,6 +121,97 @@ sdk_object **sdk_object_snapshot(pudn_session *s, uint32_t *count) {
   return list;
 }
 
+sdk_object **sdk_object_meetings(pudn_session *s, uint32_t *count) {
+  uint32_t places = 0u;
+  *count = 0u;
+  pthread_mutex_lock(&s->lock);
+  for (const sdk_object *o = s->places; o != NULL; o = o->next) {
+    ++places;
+  }
+  sdk_object **list = (sdk_object **)calloc((size_t)places + s->object_count + 1u, sizeof(*list));
+  sdk_object *const heads[] = { s->places, s->objects };
+  for (size_t i = 0u; list != NULL && i < sizeof(heads) / sizeof(heads[0]); ++i) {
+    for (sdk_object *o = heads[i]; o != NULL; o = o->next) {
+      o->refs++;
+      list[(*count)++] = o;
+    }
+  }
+  pthread_mutex_unlock(&s->lock);
+  return list;
+}
+
+/* The caller gets a reference of its own beside the one of the list */
+sdk_object *sdk_place_open(pudn_session *s, const char *root_hex, place_kind kind) {
+  sdk_object *o = sdk_object_new(s);
+  if (o == NULL) {
+    return NULL;
+  }
+  o->place = kind;
+  memcpy(o->link.root_hex, root_hex, sizeof(o->link.root_hex));
+  snprintf(o->link.object_id, sizeof(o->link.object_id), "%s%s", PUDN_OBJECT_ID_PREFIX, root_hex);
+  o->state = PUDN_STATE_RESOLVING;
+  o->refs = 2u;
+  for (uint32_t i = 0u; kind == PLACE_THEIRS && i < s->own_relays; ++i) {
+    sdk_object_add_peer(o, s->relays[i], PEER_RELAY);
+  }
+  pthread_mutex_lock(&s->lock);
+  o->next = s->places;
+  s->places = o;
+  pthread_mutex_unlock(&s->lock);
+  return o;
+}
+
+/* Nobody finds it from now on; the caller's reference stays */
+void sdk_place_close(sdk_object *place) {
+  pudn_session *s = place->session;
+  pthread_mutex_lock(&s->lock);
+  sdk_object **p = &s->places;
+  while (*p != NULL && *p != place) {
+    p = &(*p)->next;
+  }
+  int listed = *p != NULL;
+  if (listed) {
+    *p = place->next;
+  }
+  pthread_mutex_unlock(&s->lock);
+  if (listed) {
+    sdk_object_release(place);
+  }
+}
+
+int sdk_object_meets_at(sdk_object *o, uint32_t relay) {
+  pthread_mutex_lock(&o->lock);
+  int meets = relay < o->session->own_relays || (o->lent >> relay & 1u) != 0u;
+  pthread_mutex_unlock(&o->lock);
+  return meets;
+}
+
+/* Let one object be met at a relay that is not ours, and tell that relay of nothing else */
+void sdk_object_lend(sdk_object *o, const char *relay) {
+  pudn_session *s = o->session;
+  pudn_endpoint ep;
+  char text[PUDN_NET_ENDPOINT_BYTES];
+  if (pudn_endpoint_parse(relay, &ep) != PUDN_PLAYER_OK) {
+    return;
+  }
+  pudn_endpoint_format(&ep, text);
+  pthread_mutex_lock(&s->lock);
+  uint32_t i = 0u;
+  while (i < s->relay_count && strcmp(s->relays[i], text) != 0) {
+    ++i;
+  }
+  if (i == s->relay_count && i < SDK_MAX_RELAYS) {
+    memcpy(s->relays[i], text, sizeof(text));
+    s->relay_count++; /* Readers look at the entry only after this */
+  }
+  if (i < SDK_MAX_RELAYS) {
+    pthread_mutex_lock(&o->lock);
+    o->lent |= i < s->own_relays ? 0u : 1u << i;
+    pthread_mutex_unlock(&o->lock);
+  }
+  pthread_mutex_unlock(&s->lock);
+}
+
 void sdk_object_snapshot_free(sdk_object **list, uint32_t count) {
   for (uint32_t i = 0u; i < count; ++i) {
     sdk_object_release(list[i]);
@@ -210,7 +301,7 @@ int sdk_object_is_ready(sdk_object *o) {
 /* An object is offered once it has at least one block to give */
 int sdk_object_is_offered(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
-  int offered = o->desc != NULL && !o->paused && !o->removed && o->state != PUDN_STATE_ERROR && o->done_blocks > 0u;
+  int offered = o->place != PLACE_NONE ? o->place == PLACE_OURS : o->desc != NULL && !o->paused && !o->removed && o->state != PUDN_STATE_ERROR && o->done_blocks > 0u;
   pthread_mutex_unlock(&o->lock);
   return offered;
 }
@@ -537,9 +628,37 @@ static void add_link_peer(pudn_parsed_uri *link, const char *address) {
   }
 }
 
-/* The link to hand out: this session's own address and relay, nobody else's, and every web address */
-int32_t sdk_object_link(sdk_object *o, pudn_buf *out) {
+/* How others reach whatever this session has to give */
+void sdk_object_ways(sdk_object *o, pudn_parsed_uri *link) {
   const pudn_session *s = o->session;
+  pudn_endpoint self;
+  char text[PUDN_NET_ENDPOINT_BYTES];
+  link->peer_count = 0u;
+  link->relay_count = 0u;
+  self.port = s->peer_port;
+  snprintf(self.host, sizeof(self.host), "%s", PUDN_PLAYER_LOOPBACK_HOST);
+  uint16_t mapped = sdk_router_port(s->router);
+  if (s->advertise[0] != '\0') {
+    add_link_peer(link, s->advertise);
+  } else if (mapped != 0u && sdk_directory_seen_as(s->directory, self.host)) {
+    self.port = mapped;
+    pudn_endpoint_format(&self, text);
+    add_link_peer(link, text);
+    self.port = s->peer_port;
+    snprintf(self.host, sizeof(self.host), "%s", PUDN_PLAYER_LOOPBACK_HOST);
+  }
+  if (s->local_only || pudn_net_lan_address(self.host) == PUDN_PLAYER_OK) {
+    pudn_endpoint_format(&self, text);
+    add_link_peer(link, text);
+  }
+  for (uint32_t i = 0u; i < s->relay_count && link->relay_count < PUDN_URI_MAX_RELAYS; ++i) {
+    if (sdk_object_meets_at(o, i)) {
+      snprintf(link->relays[link->relay_count++], sizeof(link->relays[0]), "%s", s->relays[i]);
+    }
+  }
+}
+
+int32_t sdk_object_link(sdk_object *o, pudn_buf *out) {
   pudn_parsed_uri link;
   pthread_mutex_lock(&o->lock);
   int known = o->link.root_hex[0] != '\0';
@@ -550,30 +669,7 @@ int32_t sdk_object_link(sdk_object *o, pudn_buf *out) {
     return PUDN_SDK_ERR_NOT_FOUND;
   }
   if (resolved) {
-    pudn_endpoint self;
-    char text[PUDN_NET_ENDPOINT_BYTES];
-    link.peer_count = 0u;
-    link.relay_count = 0u;
-    self.port = s->peer_port;
-    snprintf(self.host, sizeof(self.host), "%s", PUDN_PLAYER_LOOPBACK_HOST);
-    uint16_t mapped = sdk_router_port(s->router);
-    if (s->advertise[0] != '\0') {
-      add_link_peer(&link, s->advertise);
-    } else if (mapped != 0u && sdk_directory_seen_as(s->directory, self.host)) {
-      self.port = mapped;
-      pudn_endpoint_format(&self, text);
-      add_link_peer(&link, text);
-      self.port = s->peer_port;
-      snprintf(self.host, sizeof(self.host), "%s", PUDN_PLAYER_LOOPBACK_HOST);
-    }
-    if (s->local_only || pudn_net_lan_address(self.host) == PUDN_PLAYER_OK) {
-      pudn_endpoint_format(&self, text);
-      add_link_peer(&link, text);
-    }
-    while (link.relay_count < s->relay_count) {
-      snprintf(link.relays[link.relay_count], sizeof(link.relays[0]), "%s", s->relays[link.relay_count]);
-      link.relay_count++;
-    }
+    sdk_object_ways(o, &link);
   }
   return pudn_link_format(&link, out);
 }

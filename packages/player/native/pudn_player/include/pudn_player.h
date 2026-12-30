@@ -267,6 +267,7 @@ int32_t pudn_signal_dequeue_json(const char *for_peer, char *out_json, size_t ma
 #define PUDN_WIRE_BYE   6u
 #define PUDN_WIRE_DESC  7u
 #define PUDN_WIRE_MAP   8u /* Root digest in, one bit per held block out */
+#define PUDN_WIRE_DROP  9u /* A piece of a conversation between two people's devices */
 
 #define PUDN_MAX_DESC_BYTES (16u * 1024u * 1024u) /* 16 MiB descriptor cap */
 #define PUDN_DESC_CHUNK_BYTES 12288u

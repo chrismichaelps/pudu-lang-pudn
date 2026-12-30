@@ -323,38 +323,65 @@ static int32_t post_select(http_call *c) {
   return reply_code(c, ok ? pudn_session_select(c->session, c->object->id, files, count) : PUDN_SDK_ERR_ARG);
 }
 
-static int32_t send_event(const http_call *c, const char *text) {
-  int32_t rc = pudn_net_send_all(c->req->fd, "event: objects\ndata: ", 21u);
+static int32_t get_drops(http_call *c) {
+  char *text = NULL;
+  int32_t rc = pudn_session_drops_json(c->session, &text);
+  return reply_owned(c, rc, 200, JSON_TYPE, text);
+}
+
+/* The name of the action is what follows /drops/ */
+static int32_t post_drop(http_call *c, const char *action) {
+  char *text = NULL;
+  int32_t rc = c->req->body != NULL ? pudn_session_drop(c->session, action, c->req->body, &text) : PUDN_SDK_ERR_ARG;
+  return reply_owned(c, rc, 200, JSON_TYPE, text);
+}
+
+typedef struct {
+  const char *name;
+  int32_t (*tell)(pudn_session *s, char **out);
+} feed;
+
+static const feed FEEDS[] = { { "objects", pudn_session_objects_json }, { "drops", pudn_session_drops_json } };
+#define FEED_COUNT (sizeof(FEEDS) / sizeof(FEEDS[0]))
+
+static int32_t send_event(const http_call *c, const char *name, const char *text) {
+  char head[64];
+  int len = snprintf(head, sizeof(head), "event: %s\ndata: ", name);
+  int32_t rc = pudn_net_send_all(c->req->fd, head, (size_t)len);
   rc = rc == PUDN_PLAYER_OK ? pudn_net_send_all(c->req->fd, text, strlen(text)) : rc;
   return rc == PUDN_PLAYER_OK ? pudn_net_send_all(c->req->fd, "\n\n", 2u) : rc;
 }
 
-/* The whole list again whenever anything in it changed */
+/* A whole list again whenever anything in it changed */
 static int32_t get_events(http_call *c) {
-  char *last = NULL;
+  char *last[FEED_COUNT] = { NULL };
   uint64_t sent = 0u;
   int32_t rc = pudn_http_begin_stream(c->req, "text/event-stream");
   while (rc == PUDN_PLAYER_OK && !atomic_load(&c->session->stopping)) {
-    char *text = NULL;
     uint64_t now = sdk_now_ms();
-    if (pudn_session_objects_json(c->session, &text) == PUDN_SDK_OK && (last == NULL || strcmp(last, text) != 0)) {
-      rc = send_event(c, text);
-      sent = now;
-      free(last);
-      last = text;
-    } else {
-      free(text);
-      if (now - sent > EVENT_KEEPALIVE_MS) {
-        rc = pudn_net_send_all(c->req->fd, ":\n\n", 3u);
+    for (size_t i = 0u; rc == PUDN_PLAYER_OK && i < FEED_COUNT; ++i) {
+      char *text = NULL;
+      if (FEEDS[i].tell(c->session, &text) == PUDN_SDK_OK && (last[i] == NULL || strcmp(last[i], text) != 0)) {
+        rc = send_event(c, FEEDS[i].name, text);
         sent = now;
+        free(last[i]);
+        last[i] = text;
+      } else {
+        free(text);
       }
+    }
+    if (rc == PUDN_PLAYER_OK && now - sent > EVENT_KEEPALIVE_MS) {
+      rc = pudn_net_send_all(c->req->fd, ":\n\n", 3u);
+      sent = now;
     }
     struct pollfd pfd = { c->req->fd, POLLIN, 0 };
     if (poll(&pfd, 1u, EVENT_STEP_MS) > 0) {
       break; /* The reader never writes, so this is it hanging up */
     }
   }
-  free(last);
+  for (size_t i = 0u; i < FEED_COUNT; ++i) {
+    free(last[i]);
+  }
   return rc;
 }
 
@@ -366,7 +393,8 @@ typedef struct {
 
 static const route SESSION_ROUTES[] = {
   { "GET", "/status", get_status }, { "GET", "/objects", get_objects }, { "POST", "/objects", post_objects },
-  { "GET", "/events", get_events }, { "POST", "/limits", post_limits }, { "POST", "/shutdown", post_shutdown }
+  { "GET", "/events", get_events }, { "POST", "/limits", post_limits }, { "POST", "/shutdown", post_shutdown },
+  { "GET", "/drops", get_drops }
 };
 
 static const route OBJECT_ROUTES[] = {
@@ -431,11 +459,15 @@ static int32_t run_object_route(http_call *c, const char *rest) {
 
 static int32_t serve_control(http_call *c, const char *path) {
   static const char OBJECTS[] = "/objects/";
+  static const char DROPS[] = "/drops/";
   if (!is_authorized(c)) {
     return pudn_http_respond_error(c->req, 401);
   }
   if (strncmp(path, OBJECTS, sizeof(OBJECTS) - 1u) == 0) {
     return with_object(c, path + sizeof(OBJECTS) - 1u, run_object_route);
+  }
+  if (strncmp(path, DROPS, sizeof(DROPS) - 1u) == 0) {
+    return strcmp(c->req->method, "POST") == 0 ? post_drop(c, path + sizeof(DROPS) - 1u) : pudn_http_respond_error(c->req, 405);
   }
   return dispatch(c, SESSION_ROUTES, sizeof(SESSION_ROUTES) / sizeof(SESSION_ROUTES[0]), path);
 }

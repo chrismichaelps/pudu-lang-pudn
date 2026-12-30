@@ -781,6 +781,15 @@ static void resolve_object(sdk_object *o) {
       free(json);
       continue;
     }
+    pthread_mutex_lock(&o->lock);
+    int kept = o->promised == 0u || o->promised - 1u == desc->total_bytes;
+    pthread_mutex_unlock(&o->lock);
+    if (!kept) { /* The person here agreed to something else */
+      pudn_descriptor_free(desc);
+      free(json);
+      sdk_object_set_state(o, PUDN_STATE_ERROR, "The sender announced another size.");
+      return;
+    }
     if (sdk_object_set_descriptor(o, desc, json, len) != PUDN_SDK_OK || sdk_persist_descriptor(o) != PUDN_SDK_OK) {
       sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not save the descriptor.");
     }

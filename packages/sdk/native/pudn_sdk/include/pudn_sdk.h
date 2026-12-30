@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 6
+#define PUDN_SDK_ABI_VERSION 7
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 512u
@@ -153,6 +153,27 @@ int32_t pudn_session_object_json(pudn_session *session, const char *id, char **o
  * person whose session it is.
  */
 int32_t pudn_session_activity_json(pudn_session *session, uint64_t since, const char *epoch, char **out);
+/*
+ * Sending from one person to another, wherever both are. One waits at a place,
+ * the other comes with a code or a link; what is given moves as any object
+ * does. The request is a JSON object that depends on the action:
+ *
+ *   open     way "give" or "take", objects or paths or note, uses (0 for any
+ *            number), lifetime in seconds (0 for ever), takeAll, mostBytes,
+ *            confirm, remember, downloadDir
+ *   call     to (a code or link), and what is given, if anything
+ *   send     contacts, and what is given
+ *   answer   guest, accept, remember, downloadDir
+ *   close    drop
+ *   contact  contact, name, trusted
+ *   forget   contact
+ *   name     name
+ *
+ * pudn_session_drops_json() tells all drops with their guests, and all contacts.
+ * Both hold secrets of the person whose session it is.
+ */
+int32_t pudn_session_drop(pudn_session *session, const char *action, const char *request, char **out);
+int32_t pudn_session_drops_json(pudn_session *session, char **out);
 void pudn_sdk_free(void *memory);
 
 /* Set by an authorized shutdown request on the gateway */

@@ -42,7 +42,7 @@ static int plan(sdk_object *o, uint64_t now, directory_task *task) {
   int due = 0;
   pthread_mutex_lock(&o->lock);
   int known = o->link.root_hex[0] != '\0' && !o->paused && !o->removed && o->state != PUDN_STATE_ERROR;
-  int missing = o->desc == NULL || (o->done_blocks < o->desc->block_count && o->state != PUDN_STATE_PARTIAL);
+  int missing = o->place != PLACE_NONE ? o->place == PLACE_THEIRS : o->desc == NULL || (o->done_blocks < o->desc->block_count && o->state != PUDN_STATE_PARTIAL);
   int changed = offered && (!o->was_offered || o->offered_port != port);
   if (known && (offered || missing) && (now >= o->look_at || changed) &&
       (o->has_key || sdk_relay_directory_key(o->link.root_hex, o->look_key) == PUDN_SDK_OK)) {
@@ -68,7 +68,7 @@ static int next_task(void *user, uint64_t now, directory_task *task) {
   pudn_session *s = (pudn_session *)user;
   uint32_t count = 0u;
   int due = 0;
-  sdk_object **list = sdk_object_snapshot(s, &count);
+  sdk_object **list = sdk_object_meetings(s, &count);
   for (uint32_t i = 0u; i < count && !due; ++i) {
     due = plan(list[i], now, task);
   }
@@ -89,7 +89,7 @@ static void found_provider(void *user, const uint8_t key[DIRECTORY_KEY_BYTES], p
   if (is_self(s, address)) {
     return;
   }
-  sdk_object **list = sdk_object_snapshot(s, &count);
+  sdk_object **list = sdk_object_meetings(s, &count);
   for (uint32_t i = 0u; i < count; ++i) {
     pthread_mutex_lock(&list[i]->lock);
     int match = list[i]->has_key && memcmp(list[i]->look_key, key, DIRECTORY_KEY_BYTES) == 0;
@@ -156,11 +156,11 @@ int32_t sdk_finder_open(pudn_session *s, const char *entries) {
     return rc == PUDN_SDK_ERR_NET ? PUDN_SDK_OK : rc;
   }
   sdk_directory_contacts(s->directory, entries, 1);
-  for (uint32_t i = 0u; i < s->relay_count; ++i) {
+  for (uint32_t i = 0u; i < s->own_relays; ++i) {
     sdk_directory_contact(s->directory, s->relays[i], 1);
   }
   read_nodes(s);
-  sdk_object **list = sdk_object_snapshot(s, &count);
+  sdk_object **list = sdk_object_meetings(s, &count);
   for (uint32_t i = 0u; i < count; ++i) {
     pthread_mutex_lock(&list[i]->lock);
     pudn_parsed_uri link = list[i]->link;

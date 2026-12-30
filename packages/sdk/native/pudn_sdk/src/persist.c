@@ -91,6 +91,19 @@ static void get_bits(const char *text, uint8_t *flags, uint32_t count) {
   }
 }
 
+/* Relays that are not ours, where whoever we sent this to still looks for it */
+static void put_lent(pudn_buf *buf, sdk_object *o) {
+  const pudn_session *s = o->session;
+  const char *sep = ",\"lent\":[";
+  for (uint32_t i = s->own_relays; i < s->relay_count; ++i) {
+    if (sdk_object_meets_at(o, i)) {
+      pudn_buf_printf(buf, "%s\"%s\"", sep, s->relays[i]);
+      sep = ",";
+    }
+  }
+  pudn_buf_text(buf, sep[1] == '\0' ? "]" : "");
+}
+
 static void put_object(pudn_buf *buf, sdk_object *o) {
   pudn_buf link = { NULL, 0u, 0u, 0 };
   pthread_mutex_lock(&o->lock);
@@ -109,8 +122,12 @@ static void put_object(pudn_buf *buf, sdk_object *o) {
     put_bits(buf, "have", o->have, o->desc->block_count);
     put_bits(buf, "want", o->want, o->desc->block_count);
   }
-  pudn_buf_text(buf, "}");
+  if (o->promised != 0u) {
+    pudn_buf_printf(buf, ",\"promised\":%llu", (unsigned long long)(o->promised - 1u));
+  }
   pthread_mutex_unlock(&o->lock);
+  put_lent(buf, o);
+  pudn_buf_text(buf, "}");
   pudn_buf_free(&link);
 }
 
@@ -242,9 +259,19 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
     o->path = NULL;
     o->part = NULL;
   }
+  uint64_t promised = 0u;
+  if (pudn_json_u64(doc, node, "promised", &promised) == PUDN_PLAYER_OK) {
+    o->promised = promised + 1u;
+  }
+  const pudn_json_node *lent = pudn_json_get(doc, node, "lent");
+  for (const pudn_json_node *n = lent != NULL && lent->kind == PUDN_JSON_ARRAY ? pudn_json_first(doc, lent) : NULL; n != NULL; n = pudn_json_next(doc, n)) {
+    if (n->kind == PUDN_JSON_STRING) {
+      sdk_object_lend(o, n->text);
+    }
+  }
   o->state = o->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
   sdk_object_add_hints(o, &o->link);
-  for (uint32_t i = 0u; i < s->relay_count; ++i) {
+  for (uint32_t i = 0u; i < s->own_relays; ++i) {
     sdk_object_add_peer(o, s->relays[i], PEER_RELAY);
   }
   return o;

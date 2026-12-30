@@ -108,6 +108,9 @@ static void *housekeeping_main(void *arg) {
       sdk_peer_announce(s);
       announced = now;
     }
+    sdk_drops_tick(s);
+    (void)sdk_peer_attend(s);
+    sdk_courier_tick(s, now);
     if (now - noted >= NODES_MS) {
       sdk_finder_save(s);
       noted = now;
@@ -166,16 +169,16 @@ static int32_t copy_relays(pudn_session *s, const char *list) {
     char text[PUDN_NET_ENDPOINT_BYTES];
     size_t len = strcspn(p, ", ");
     if (len > 0u) {
-      if (len >= sizeof(text) || s->relay_count == PUDN_URI_MAX_RELAYS) {
+      if (len >= sizeof(text) || s->own_relays == PUDN_URI_MAX_RELAYS) {
         return PUDN_SDK_ERR_ARG;
       }
       memcpy(text, p, len);
       text[len] = '\0';
-      int32_t rc = copy_endpoint(text, s->relays[s->relay_count]);
+      int32_t rc = copy_endpoint(text, s->relays[s->own_relays]);
       if (rc != PUDN_SDK_OK) {
         return rc;
       }
-      s->relay_count++;
+      s->relay_count = ++s->own_relays;
     }
     p += len + (p[len] != '\0' ? 1u : 0u);
   }
@@ -190,6 +193,7 @@ static int32_t open_ports(pudn_session *s, const pudn_session_options *options) 
 
 static void release_session(pudn_session *s) {
   sdk_finder_close(s); /* Its thread looks at the objects freed next */
+  sdk_drops_close(s);
   while (s->objects != NULL) {
     sdk_object *o = s->objects;
     s->objects = o->next;
@@ -258,17 +262,15 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   rc = rc == PUDN_SDK_OK ? sdk_persist_secret(s, "stream-token", s->stream_token) : rc;
   rc = rc == PUDN_SDK_OK ? open_ports(s, options) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_persist_load(s) : rc;
+  rc = rc == PUDN_SDK_OK ? sdk_drops_open(s) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_finder_open(s, options->directory) : rc;
   if (rc != PUDN_SDK_OK) {
     release_session(s);
     return rc;
   }
-  int ok = sdk_session_spawn(s, sdk_peer_listen_main, s) && sdk_session_spawn(s, sdk_gateway_main, s) &&
+  int ok = sdk_peer_attend(s) && sdk_session_spawn(s, sdk_peer_listen_main, s) && sdk_session_spawn(s, sdk_gateway_main, s) &&
            sdk_session_spawn(s, housekeeping_main, s);
   ok = ok && (s->no_discovery || s->local_only || sdk_session_spawn(s, sdk_peer_discover_main, s));
-  for (uint32_t i = 0u; ok && i < s->relay_count; ++i) {
-    ok = sdk_peer_attend(s, i);
-  }
   if (!ok) {
     pudn_session_close(s);
     return PUDN_SDK_ERR_OOM;
@@ -394,7 +396,7 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
   }
   sdk_finder_meet(s, &link);
   sdk_object_add_hints(kept, &link);
-  for (uint32_t i = 0u; fresh && i < s->relay_count; ++i) {
+  for (uint32_t i = 0u; fresh && i < s->own_relays; ++i) {
     sdk_object_add_peer(kept, s->relays[i], PEER_RELAY);
   }
   if (out_id != NULL) {

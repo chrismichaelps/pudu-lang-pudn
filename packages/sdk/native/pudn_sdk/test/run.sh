@@ -3,6 +3,7 @@
 # Copyright (C) 2026 Chris M. Perez Santiago
 # Runs the session tests under one checker.
 # Usage: run.sh [undefined|address|thread|memory]
+# TESTS names the tests to run, when not all.
 # "memory" uses the macOS guarded allocator and leak checker, for hosts whose
 # compiler runtime cannot start. Exits 77 when the host cannot run a checker.
 set -euo pipefail
@@ -59,19 +60,21 @@ fi
 
 export UBSAN_OPTIONS="halt_on_error=1" ASAN_OPTIONS="detect_leaks=${DETECT_LEAKS:-0}" TSAN_OPTIONS="halt_on_error=1"
 OUT_DIR="${WORK}/build" bash "${SDK_DIR}/build.sh" >/dev/null
-"${CC_BIN}" -std=c11 -O1 -g -Wall -Wextra -Werror -pthread ${CHECK[@]+"${CHECK[@]}"} "${FEATURE}" \
-  -I"${SDK_DIR}/include" -I"${SDK_DIR}/src" -I"${SDK_DIR}/../../../player/native/pudn_player/include" \
-  "${TEST_DIR}/session_test.c" "${WORK}/build/libpudn_sdk.a" -lm -o "${WORK}/session_test"
-mkdir "${WORK}/data" "${WORK}/leaks"
-if [[ "${KIND}" == "memory" ]]; then
-  echo "guarded allocator"
-  DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib "${WORK}/session_test" "${WORK}/data" 2> >(grep -v '^GuardMalloc' >&2)
-  echo "leak check"
-  MallocStackLogging=1 leaks --atExit -- "${WORK}/session_test" "${WORK}/leaks" > "${WORK}/leaks.txt" 2>&1 || {
-    sed '/^Binary Images/,$d' "${WORK}/leaks.txt" | tail -80
-    exit 1
-  }
-  grep 'leaks for' "${WORK}/leaks.txt"
-else
-  "${WORK}/session_test" "${WORK}/data"
-fi
+for name in ${TESTS:-session_test drop_test}; do
+  "${CC_BIN}" -std=c11 -O1 -g -Wall -Wextra -Werror -pthread ${CHECK[@]+"${CHECK[@]}"} "${FEATURE}" \
+    -I"${SDK_DIR}/include" -I"${SDK_DIR}/src" -I"${SDK_DIR}/../../../player/native/pudn_player/include" \
+    "${TEST_DIR}/${name}.c" "${WORK}/build/libpudn_sdk.a" -lm -o "${WORK}/${name}"
+  mkdir "${WORK}/${name}-data" "${WORK}/${name}-leaks"
+  if [[ "${KIND}" == "memory" ]]; then
+    echo "${name}: guarded allocator"
+    DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib "${WORK}/${name}" "${WORK}/${name}-data" 2> >(grep -v '^GuardMalloc' >&2)
+    echo "${name}: leak check"
+    MallocStackLogging=1 leaks --atExit -- "${WORK}/${name}" "${WORK}/${name}-leaks" > "${WORK}/leaks.txt" 2>&1 || {
+      sed '/^Binary Images/,$d' "${WORK}/leaks.txt" | tail -80
+      exit 1
+    }
+    grep 'leaks for' "${WORK}/leaks.txt"
+  else
+    "${WORK}/${name}" "${WORK}/${name}-data"
+  fi
+done

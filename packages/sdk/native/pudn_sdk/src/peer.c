@@ -35,6 +35,7 @@ typedef struct {
   sdk_object *object;               /* Last object it asked about */
   char listed[PUDN_NET_ENDPOINT_BYTES]; /* Where it accepts peers, if anywhere */
   int relayed;
+  sdk_pass pass;
   uint32_t caller;                  /* Its number in reports once it took a block of the object, else 0 */
   uint8_t *block;
   size_t block_cap;
@@ -440,6 +441,12 @@ static int32_t answer_block(inbound *in, const char *digest, size_t len) {
   return rc;
 }
 
+/* The conversation has the line to itself, and nothing follows it */
+static int32_t answer_drop(inbound *in, const char *hello, size_t len) {
+  sdk_talk_host(in->session, &in->conn, in->relayed, in->pass, hello, len);
+  return PUDN_PLAYER_ERR_ARG;
+}
+
 typedef struct {
   uint8_t kind;
   int32_t (*answer)(inbound *in, const char *payload, size_t len);
@@ -447,7 +454,8 @@ typedef struct {
 
 static const frame_handler FRAME_HANDLERS[] = {
   { PUDN_WIRE_HAVE, answer_have }, { PUDN_WIRE_GETB, answer_block }, { PUDN_WIRE_PEX, answer_pex },
-  { PUDN_WIRE_REG, answer_reg }, { PUDN_WIRE_DESC, answer_descriptor }, { PUDN_WIRE_MAP, answer_map }
+  { PUDN_WIRE_REG, answer_reg }, { PUDN_WIRE_DESC, answer_descriptor }, { PUDN_WIRE_MAP, answer_map },
+  { PUDN_WIRE_DROP, answer_drop }
 };
 
 typedef struct {
@@ -460,7 +468,7 @@ typedef struct {
 static int32_t next_root(void *user, uint32_t index, char root_hex[65]) {
   root_walk *w = (root_walk *)user;
   if (w->list == NULL) {
-    w->list = sdk_object_snapshot(w->session, &w->count);
+    w->list = sdk_object_meetings(w->session, &w->count);
   }
   if (w->list == NULL || index >= w->count) {
     return 0;
@@ -485,6 +493,7 @@ void sdk_peer_serve(pudn_session *s, int fd, int relayed, sdk_pass pass) {
   memset(&in, 0, sizeof(in));
   in.session = s;
   in.relayed = relayed;
+  in.pass = pass;
   pudn_net_no_sigpipe(fd);
   int32_t rc = accept_handshake(s, fd, &in.conn);
   if (rc == PUDN_PLAYER_OK) {
@@ -598,11 +607,12 @@ void *sdk_peer_listen_main(void *arg) {
 static sdk_object *find_by_tag(pudn_session *s, const char *tag) {
   uint32_t count = 0u;
   sdk_object *found = NULL;
-  sdk_object **list = sdk_object_snapshot(s, &count);
+  sdk_object **list = sdk_object_meetings(s, &count);
   for (uint32_t i = 0u; i < count && found == NULL; ++i) {
     char own[65];
     if (pudn_lan_tag(list[i]->link.object_id, own) == PUDN_PLAYER_OK && strcmp(own, tag) == 0) {
-      found = sdk_object_find(s, list[i]->link.object_id);
+      found = list[i];
+      sdk_object_retain(found);
     }
   }
   sdk_object_snapshot_free(list, count);
@@ -640,7 +650,7 @@ void *sdk_peer_discover_main(void *arg) {
 
 void sdk_peer_announce(pudn_session *s) {
   uint32_t count = 0u;
-  sdk_object **list = sdk_object_snapshot(s, &count);
+  sdk_object **list = sdk_object_meetings(s, &count);
   for (uint32_t i = 0u; i < count; ++i) {
     if (sdk_object_is_offered(list[i])) {
       (void)pudn_lan_announce(0u, list[i]->link.object_id, s->peer_port, 0u);
@@ -674,13 +684,13 @@ static int send_record(int fd, char kind, const uint8_t *id) {
 }
 
 /* Bring the relay's list in line with what is offered now */
-static int sync_offers(pudn_session *s, int fd, id_set *sent, id_set *now) {
+static int sync_offers(pudn_session *s, uint32_t relay, int fd, id_set *sent, id_set *now) {
   uint32_t count = 0u;
   int ok = 1;
-  sdk_object **list = sdk_object_snapshot(s, &count);
+  sdk_object **list = sdk_object_meetings(s, &count);
   now->count = 0u;
   for (uint32_t i = 0u; i < count && now->count < PUDN_SDK_MAX_OBJECTS; ++i) {
-    if (sdk_object_is_offered(list[i]) && sdk_relay_meeting_id(list[i]->link.root_hex, now->ids[now->count]) == PUDN_SDK_OK) {
+    if (sdk_object_is_offered(list[i]) && sdk_object_meets_at(list[i], relay) && sdk_relay_meeting_id(list[i]->link.root_hex, now->ids[now->count]) == PUDN_SDK_OK) {
       now->count++;
     }
   }
@@ -706,7 +716,7 @@ static void *attend_main(void *arg) {
     int32_t fd = sdk_relay_join(s->relays[relay], 'C', NOBODY);
     uint64_t pinged = sdk_now_ms();
     sets[0].count = 0u;
-    while (fd >= 0 && !atomic_load(&s->stopping) && sync_offers(s, fd, &sets[0], &sets[1])) {
+    while (fd >= 0 && !atomic_load(&s->stopping) && sync_offers(s, relay, fd, &sets[0], &sets[1])) {
       uint8_t record[SDK_RELAY_RECORD_BYTES];
       struct pollfd pfd = { fd, POLLIN, 0 };
       if (poll(&pfd, 1u, SDK_TICK_MS) > 0) {
@@ -736,16 +746,20 @@ static void *attend_main(void *arg) {
   return NULL;
 }
 
-int sdk_peer_attend(pudn_session *s, uint32_t relay) {
-  peer_job *job = (peer_job *)calloc(1u, sizeof(*job));
-  if (job == NULL) {
-    return 0;
-  }
-  job->session = s;
-  job->relay = relay;
-  if (!sdk_session_spawn(s, attend_main, job)) {
-    free(job);
-    return 0;
+/* A thread for every relay that has none yet. Called by one thread at a time. */
+int sdk_peer_attend(pudn_session *s) {
+  while (s->attended < s->relay_count) {
+    peer_job *job = (peer_job *)calloc(1u, sizeof(*job));
+    if (job == NULL) {
+      return 0;
+    }
+    job->session = s;
+    job->relay = s->attended;
+    if (!sdk_session_spawn(s, attend_main, job)) {
+      free(job);
+      return 0;
+    }
+    s->attended++;
   }
   return 1;
 }
