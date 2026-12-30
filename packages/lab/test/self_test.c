@@ -947,6 +947,17 @@ static void test_secrets(void) {
   lab_text_free(&out);
 }
 
+/* A path is resolved within its room, or not at all */
+static void test_paths(void) {
+  char out[LAB_PATH_BYTES] = "kept";
+  char path[LAB_PATH_BYTES];
+
+  lab_join(path, g_folder, "not there");
+  EXPECT(lab_real_path(path, out) != 0 && strcmp(out, "kept") == 0);
+  lab_join(path, g_folder, "./.");
+  EXPECT(lab_real_path(path, out) == 0 && strcmp(out, g_folder) == 0);
+}
+
 /* A bundle that somebody changed is not run */
 static void test_bundles(void) {
   lab_workspace w;
@@ -1011,7 +1022,7 @@ static const struct { const char *name; void (*run)(void); } TESTS[] = {
   { "events come in the order of their time", test_schedule }, { "equal seeds give equal chance", test_random }, { "lines do what arithmetic says", test_lines },
   { "documents are strict", test_documents }, { "settings without effect are listed", test_unused }, { "documents join", test_joining }, { "a history repeats", test_repeatable }, { "checks notice what is wrong", test_checks_notice },
   { "bytes add up", test_accounting }, { "reports agree", test_reports }, { "digests are the published ones", test_digests }, { "programs keep to their limits", test_programs },
-  { "what a program starts counts as the program", test_families }, { "walls hold", test_walls }, { "instruments are tried", test_instruments }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets },
+  { "what a program starts counts as the program", test_families }, { "walls hold", test_walls }, { "instruments are tried", test_instruments }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets }, { "paths fit their room", test_paths },
   { "bundles repeat and cannot be changed", test_bundles }, { "the network asks first", test_permission }
 };
 
@@ -1020,7 +1031,7 @@ int main(int argc, char **argv) {
     return child(argv[2]);
   }
 
-  if (argc != 3 || realpath(argv[0], g_self) == NULL || realpath(argv[1], g_folder) == NULL) {
+  if (argc != 3 || lab_real_path(argv[0], g_self) != 0 || lab_real_path(argv[1], g_folder) != 0) {
     fprintf(stderr, "Usage: %s FOLDER ADAPTERS\n", argv[0]);
 
     return 2;

@@ -35,7 +35,7 @@ int workspace_open(lab_workspace *w, const char *folder, char why[256]) {
   char mark[LAB_PATH_BYTES];
   char reason[160] = "";
 
-  if (lab_make_folder(folder) != 0 || realpath(folder, w->folder) == NULL) {
+  if (lab_make_folder(folder) != 0 || lab_real_path(folder, w->folder) != 0) {
     (void)lab_format(why, 256u, "the workspace %.180s cannot be made", folder);
 
     return -1;

@@ -243,12 +243,15 @@ uint32_t process_end_leftovers(const char *path) {
   return ended;
 }
 
-static void set_limit(int which, uint64_t most) {
+/* The system warns at the first limit, and refuses or ends the program at the second, which is that much higher */
+static void set_limit(int which, uint64_t most, uint64_t more) {
   struct rlimit now;
 
   if (getrlimit(which, &now) == 0) {
-    now.rlim_cur = now.rlim_max == RLIM_INFINITY || most < now.rlim_max ? (rlim_t)most : now.rlim_max;
-    now.rlim_max = now.rlim_cur;
+    rlim_t top = now.rlim_max;
+
+    now.rlim_cur = top == RLIM_INFINITY || most < top ? (rlim_t)most : top;
+    now.rlim_max = top == RLIM_INFINITY || most + more < top ? (rlim_t)(most + more) : top;
     (void)setrlimit(which, &now);
   }
 }
@@ -288,18 +291,18 @@ static void become(const process_plan *plan, const char *const *argv, int out, i
   }
 
   close_others();
-  set_limit(RLIMIT_CORE, 0u);
+  set_limit(RLIMIT_CORE, 0u, 0u);
 
   if (plan->limits.processor > 0u) {
-    set_limit(RLIMIT_CPU, plan->limits.processor);
+    set_limit(RLIMIT_CPU, plan->limits.processor, 1u);
   }
 
   if (plan->limits.open_files > 0u) {
-    set_limit(RLIMIT_NOFILE, plan->limits.open_files);
+    set_limit(RLIMIT_NOFILE, plan->limits.open_files, 0u);
   }
 
   if (plan->limits.file_bytes > 0u) {
-    set_limit(RLIMIT_FSIZE, plan->limits.file_bytes);
+    set_limit(RLIMIT_FSIZE, plan->limits.file_bytes, 0u);
   }
 
   if (plan->isolated && isolation_child(plan->folder) != 0) {
@@ -497,7 +500,7 @@ lab_process *process_start(const process_plan *plan, char why[256]) {
   p->log = plan->log != NULL ? open(plan->log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600) : -1;
   p->state = PROCESS_RUNNING;
 
-  if (plan->folder == NULL || realpath(plan->folder, p->folder) == NULL || realpath(plan->argv[0], p->program) == NULL) {
+  if (plan->folder == NULL || lab_real_path(plan->folder, p->folder) != 0 || lab_real_path(plan->argv[0], p->program) != 0) {
     p->folder[0] = '\0';
   }
 

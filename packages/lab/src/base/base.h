@@ -80,6 +80,8 @@ int lab_remove_tree(const char *path);
 int lab_copy_file(const char *from, const char *to);
 int lab_same_file(const char *one, const char *other);
 int lab_exists(const char *path);
+/* The path without links and dots. Fails when it is not there or is longer than a path may be here. */
+int lab_real_path(const char *path, char out[LAB_PATH_BYTES]);
 int64_t lab_file_size(const char *path);
 void lab_join(char out[LAB_PATH_BYTES], const char *folder, const char *name);
 

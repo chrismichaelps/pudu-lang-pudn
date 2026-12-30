@@ -483,12 +483,14 @@ static void sockets_rate(void) {
 typedef struct {
   lab_proxy *proxy;
   uint64_t after;
+  uint64_t healed;
 } healing;
 
 static void *heal_later(void *arg) {
-  const healing *h = (const healing *)arg;
+  healing *h = (healing *)arg;
 
   lab_sleep_us(h->after);
+  h->healed = lab_now_us();
   proxy_block(h->proxy, 0u);
 
   return NULL;
@@ -504,7 +506,7 @@ static void sockets_partition(void) {
 
   lab_proxy *p = proxy_new(s.port, &none, &none, 1u);
   int fd = net_connect(proxy_port(p), lab_now_us() + LAB_SECOND);
-  healing h = { p, 700u * LAB_MS };
+  healing h = { p, 700u * LAB_MS, 0u };
 
   row("sockets: an echo before the partition", 1.0, net_write(fd, &byte, 1u, lab_now_us() + LAB_SECOND) == 0 && net_read(fd, &byte, 1u, lab_now_us() + LAB_SECOND) == 0, 0.0, "yes or no");
   proxy_block(p, 3u);
@@ -522,9 +524,10 @@ static void sockets_partition(void) {
   begun = lab_now_us();
 
   int back = net_read(fd, &byte, 1u, begun + 5u * LAB_SECOND) == 0;
+  uint64_t came = lab_now_us();
 
   (void)pthread_join(thread, NULL);
-  row("sockets: what waited arrives after the return", 700.0, back ? (double)(lab_now_us() - begun) / 1e3 : NAN, 60.0, "ms");
+  row("sockets: from the return to what waited", 0.0, back ? ((double)came - (double)h.healed) / 1e3 : NAN, 60.0, "ms");
   net_close(fd);
   proxy_free(p);
   serve_end(&s);

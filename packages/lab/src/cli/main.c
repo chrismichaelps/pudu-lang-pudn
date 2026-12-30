@@ -189,7 +189,7 @@ static void find_folders(cli *c) {
 
   for (uint32_t i = 0u; i < LAB_COUNT(NAMES); ++i) {
     char above[LAB_PATH_BYTES];
-    char resolved[LAB_PATH_BYTES + 64u];
+    char resolved[LAB_PATH_BYTES];
 
     lab_join(above, self, "..");
     lab_join(c->folders[i], above, NAMES[i]);
@@ -198,7 +198,7 @@ static void find_folders(cli *c) {
       *places[i] = c->folders[i];
     }
 
-    if (strlen(*places[i]) < LAB_PATH_BYTES && realpath(*places[i], resolved) != NULL) {
+    if (lab_real_path(*places[i], resolved) == 0) {
       (void)lab_format(c->folders[i], sizeof(c->folders[i]), "%s", resolved);
       *places[i] = c->folders[i];
     }

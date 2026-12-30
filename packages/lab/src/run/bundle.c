@@ -97,7 +97,7 @@ static void revision_of(const char *folder, char out[80]) {
 
   (void)lab_format(out, 80u, "unknown");
 
-  if (folder == NULL || realpath(folder, at) == NULL) {
+  if (folder == NULL || lab_real_path(folder, at) != 0) {
     return;
   }
 

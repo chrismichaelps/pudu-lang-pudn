@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -195,4 +196,17 @@ int lab_same_file(const char *one, const char *other) {
   }
 
   return same;
+}
+
+int lab_real_path(const char *path, char out[LAB_PATH_BYTES]) {
+  char *real = realpath(path, NULL);
+  size_t len = real != NULL ? strlen(real) : LAB_PATH_BYTES;
+
+  if (len < LAB_PATH_BYTES) {
+    memcpy(out, real, len + 1u);
+  }
+
+  free(real);
+
+  return len < LAB_PATH_BYTES ? 0 : -1;
 }

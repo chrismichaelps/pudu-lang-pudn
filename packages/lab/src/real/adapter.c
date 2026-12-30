@@ -18,7 +18,7 @@ const char *const COMMAND_NAMES[] = { "daemon", "share", "fetch", "relay", "dire
 /* A program without a folder in its name is looked for where the shell would look */
 static int find_program(const char *folder, const char *program, char out[LAB_PATH_BYTES]) {
   char path[LAB_PATH_BYTES];
-  char real[LAB_PATH_BYTES * 4u];
+  char real[LAB_PATH_BYTES];
 
   if (strchr(program, '/') != NULL) {
     if (program[0] == '/') {
@@ -27,7 +27,7 @@ static int find_program(const char *folder, const char *program, char out[LAB_PA
       lab_join(path, folder, program);
     }
 
-    return realpath(path, real) != NULL && access(real, X_OK) == 0 && lab_format(out, LAB_PATH_BYTES, "%s", real) ? 0 : -1;
+    return lab_real_path(path, real) == 0 && access(real, X_OK) == 0 && lab_format(out, LAB_PATH_BYTES, "%s", real) ? 0 : -1;
   }
 
   const char *all = getenv("PATH");

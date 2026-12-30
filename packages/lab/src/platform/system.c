@@ -181,7 +181,7 @@ uint32_t isolation_words(const char *folder, char *profile, size_t cap, const ch
   struct stat st;
 
   /* A program that ran before may have put a link in the place of its folder */
-  if (lstat(folder, &st) != 0 || !S_ISDIR(st.st_mode) || access(SANDBOX, X_OK) != 0 || realpath(folder, real) == NULL || strpbrk(real, "\"\\") != NULL) {
+  if (lstat(folder, &st) != 0 || !S_ISDIR(st.st_mode) || access(SANDBOX, X_OK) != 0 || lab_real_path(folder, real) != 0 || strpbrk(real, "\"\\") != NULL) {
     lab_die("programs cannot be isolated here, and the scenario asks for it");
   }
 
@@ -695,13 +695,8 @@ void platform_describe(char system[128], char machine[64], uint32_t *processors,
 
 int platform_program(char out[LAB_PATH_BYTES]) {
   char path[LAB_PATH_BYTES];
-  char real[LAB_PATH_BYTES * 4u];
 
-  if (self_path(path, sizeof(path)) != 0 || realpath(path, real) == NULL) {
-    return -1;
-  }
-
-  return lab_format(out, LAB_PATH_BYTES, "%s", real) ? 0 : -1;
+  return self_path(path, sizeof(path)) == 0 ? lab_real_path(path, out) : -1;
 }
 
 int platform_self(char out[LAB_PATH_BYTES]) {
