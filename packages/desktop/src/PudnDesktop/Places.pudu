@@ -67,7 +67,7 @@ export fn stateDir(places: &Places) -> Str { Path.join(places.home, STATE_FOLDER
 /** Preferences as first installed. */
 @since("0.1.0")
 export fn defaults(places: &Places) -> Preferences {
-  Preferences{downloadDir: places.downloads, downloadLimit: 0, uploadLimit: 0, announce: true, relay: ""}
+  Preferences{downloadDir: places.downloads, downloadLimit: 0, uploadLimit: 0, announce: true, relay: "", leaveOutPlace: true}
 }
 
 /** Saved preferences; the defaults when there are none or they cannot be read. */
@@ -75,10 +75,18 @@ export fn defaults(places: &Places) -> Preferences {
 export fn preferences(places: &Places) -> Preferences {
   let Ok(text) = Io.read(Path.join(places.home, PREFERENCES_FILE)) else { return defaults(places) }
   let Ok(raw) = Json.decode(text) else { return defaults(places) }
-  let decoded: Result[Preferences, Json.DecodeError] = Preferences.decode(&raw)
+  let decoded: Result[Preferences, Json.DecodeError] = Preferences.decode(&completed(&raw))
   let Ok(saved) = decoded else { return defaults(places) }
 
   saved
+}
+
+/** Preferences saved before the app could leave places out, with that choice as first installed. */
+fn completed(raw: &Json.Json) -> Json.Json {
+  match Json.field(raw, "leaveOutPlace") {
+    case Some(_) => *raw
+    case None => Json.withField(raw, "leaveOutPlace", Json.Boolean(true))
+  }
 }
 
 /** Checks and saves preferences; the error is a sentence to show. */

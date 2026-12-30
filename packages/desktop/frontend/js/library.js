@@ -4,7 +4,7 @@
 /* The library: one wide row for each item. */
 
 import { call, copy, reasonOf } from './bridge.js';
-import { baseName, bytes, facts, inViewingOrder, playlist, share, tone } from './format.js';
+import { baseName, bytes, facts, inViewingOrder, linkNote, playlist, share, tone } from './format.js';
 import { icon } from './icons.js';
 import { ask, byId, iconButton, make, menuFrom, openMenu, say, setIcon } from './pieces.js';
 import { find, pictureOf } from './posters.js';
@@ -29,7 +29,7 @@ async function attempt(work, done = '') {
 }
 
 export function copyLink(item) {
-  if (item.link) attempt(() => copy(item.link), 'Link copied. Send it to anyone who has PUDN.');
+  if (item.link) attempt(() => copy(item.link), linkNote(item));
 }
 
 async function removeItem(item) {

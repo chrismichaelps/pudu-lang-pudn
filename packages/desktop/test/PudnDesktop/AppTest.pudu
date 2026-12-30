@@ -5,6 +5,7 @@
 module PudnDesktop.AppTest
 
 import Std.Bytes as Bytes
+import Std.Concurrent as Concurrent
 import Std.Env as Env
 import Std.Fs as Fs
 import Std.Io as Io
@@ -44,8 +45,12 @@ fn refusedPreferences(places: &Places.Places, wanted: &Wire.Preferences) -> Bool
 
 fn placesFacts(places: &Places.Places) -> Facts {
   let first = Places.preferences(places)
-  let wanted = Wire.Preferences{..first, uploadLimit: 5000, announce: false}
+  let wanted = Wire.Preferences{..first, uploadLimit: 5000, announce: false, leaveOutPlace: false}
   let saved = Places.savePreferences(places, &wanted)
+  let readBack = Places.preferences(places)
+  let older = Path.join(places.home, "preferences.json")
+  let _ = Io.write(older, "\{\"downloadDir\":\"/films\",\"downloadLimit\":7,\"uploadLimit\":0,\"announce\":false,\"relay\":\"\"\}")
+  let upgraded = Places.preferences(places)
   let picture = Bytes.encodeBase64(&Bytes.fromArray(&JPEG))
   let kept = Places.keepPoster(places, OBJECT, picture)
   let shown = Places.poster(places, OBJECT)
@@ -57,7 +62,8 @@ fn placesFacts(places: &Places.Places) -> Facts {
 
   [
     ("preferences start as installed", first == Places.defaults(places)),
-    ("preferences are read back as saved", saved == Ok(()) && Places.preferences(places) == wanted),
+    ("preferences are read back as saved", saved == Ok(()) && readBack == wanted),
+    ("preferences of an older app are kept, and places are left out", upgraded.downloadDir == "/films" && upgraded.downloadLimit == 7 && upgraded.leaveOutPlace),
     ("a relative folder and a negative limit are refused", refusedPreferences(places, &Wire.Preferences{..wanted, downloadDir: "here"}) && refusedPreferences(places, &Wire.Preferences{..wanted, uploadLimit: -1})),
     ("a picture is kept and shown", kept && shown.endsWith(picture)),
     ("only pictures are kept, and only inside the folder", !wrong && !escaping),
@@ -100,6 +106,21 @@ fn safetyFacts() -> Facts {
   ]
 }
 
+/** Whether the item comes to hold, looked at again and again for a while. */
+fn becomes(desk: &Desk.Desk, id: Str, holds: fn(Wire.Item) -> Bool) -> Bool {
+  let expires = Env.elapsedMilliseconds() + 10000
+
+  while Env.elapsedMilliseconds() < expires {
+    let matching = Desk.library(desk).items.filter(|item: Wire.Item| item.id == id)
+
+    if !matching.isEmpty() && holds(matching[0]) { return true }
+
+    let _ = Concurrent.sleep(20)
+  }
+
+  false
+}
+
 fn deskFacts(places: &Places.Places, film: Str) -> Facts {
   let desk = Desk.open(places)
   let second = Desk.open(places)
@@ -118,6 +139,12 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
     case Ok(_) => false
     case Err(_) => true
   }
+  let photo = film + ".tif"
+  let _ = Io.write(photo, "MM\0*....<a exif:GPSLatitude='18,27.5N'>")
+  let withoutPlace = match Desk.add(&desk, photo) {
+    case Ok(item) => becomes(&desk, item.id, |now: Wire.Item| now.cleanedFiles == 1) && Desk.remove(&desk, item.id, false) == Ok(())
+    case Err(_) => false
+  }
   let removed = match added {
     case Ok(item) => Desk.remove(&desk, item.id, true) == Ok(()) && Desk.library(&desk).items.isEmpty()
     case Err(_) => false
@@ -131,6 +158,7 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
     ("text that is nothing gets a sentence back", refused.ids.isEmpty() && refused.problems.length() == 1),
     ("a second copy sees the library is held", Desk.isHeldElsewhere(&second) && !Desk.isHeldElsewhere(&desk)),
     ("the window's plan is valid", planned),
+    ("a photo is shared without its place", withoutPlace),
     ("the developer tools are told what the library does", told && refusedNumber),
     ("removing a shared file never deletes it", removed && Io.exists(film))
   ]

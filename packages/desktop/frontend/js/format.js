@@ -57,6 +57,15 @@ const speeds = (item) => [
   item.uploadRate >= LEAST_RATE ? `↑ ${bytes(item.uploadRate)}/s` : '',
 ];
 
+/* What others learn about where shared photos and films were taken */
+const place = (item) => {
+  if (item.downloaded) return '';
+  return item.uncheckedFiles > 0 ? 'Place not checked' : item.cleanedFiles > 0 ? 'Place left out' : '';
+};
+export const linkNote = (item) => (place(item) && item.uncheckedFiles > 0
+  ? 'Link copied. PUDN could not check whether this shows where it was taken.'
+  : 'Link copied. Send it to anyone who has PUDN.');
+
 /* What a row says under its name, by state: a word, how much is done when that is worth a bar, and details */
 const FACTS = {
   queued: () => ['Waiting to start', null, []],
@@ -68,11 +77,11 @@ const FACTS = {
     [`${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`, item.peers > 0 ? peers(item.peers) : '', ...speeds(item), remaining(item.totalBytes - item.doneBytes, item.downloadRate)],
   ],
   verifying: (item) => ['Checking', item.blockCount > 0 ? item.doneBlocks / item.blockCount : null, [bytes(item.totalBytes)]],
-  seeding: (item) => ['Sharing', null, [bytes(item.totalBytes), item.peers > 0 ? peers(item.peers) : '', ...speeds(item)]],
+  seeding: (item) => ['Sharing', null, [bytes(item.totalBytes), place(item), item.peers > 0 ? peers(item.peers) : '', ...speeds(item)]],
   partial: (item) => ['Sharing', null, ['Chosen files only', `${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`, item.peers > 0 ? peers(item.peers) : '', ...speeds(item)]],
   paused: (item) => (item.downloaded && share(item) < 1
     ? ['Paused', share(item), [`${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`]]
-    : ['Not sharing', null, [bytes(item.totalBytes)]]),
+    : ['Not sharing', null, [bytes(item.totalBytes), place(item)]]),
 };
 
 export function facts(item) {

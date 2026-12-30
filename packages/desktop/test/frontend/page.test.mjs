@@ -31,6 +31,15 @@ test('a paused download is told apart from a file that is not shared', () => {
   assert.equal(format.facts(item('paused', { downloaded: false, doneBytes: 1000 })).word, 'Not sharing');
 });
 
+test('a shared photo says what others learn about its place', () => {
+  const mine = (more) => format.facts(item('seeding', { downloaded: false, ...more })).details;
+  assert.ok(mine({ cleanedFiles: 1, uncheckedFiles: 0 }).includes('Place left out'));
+  assert.ok(mine({ cleanedFiles: 1, uncheckedFiles: 1 }).includes('Place not checked'));
+  assert.equal(mine({ cleanedFiles: 0, uncheckedFiles: 0 }).length, 2);
+  assert.match(format.linkNote({ downloaded: false, uncheckedFiles: 1 }), /could not check/);
+  assert.doesNotMatch(format.linkNote({ downloaded: true, uncheckedFiles: 1 }), /could not check/);
+});
+
 test('every state has words, and an unknown one does not break the row', () => {
   for (const state of ['queued', 'hashing', 'resolving', 'downloading', 'verifying', 'seeding', 'partial', 'paused']) assert.ok(format.facts(item(state)).word, state);
   assert.equal(format.facts(item('later')).word, '');

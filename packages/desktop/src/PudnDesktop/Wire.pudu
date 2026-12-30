@@ -9,7 +9,12 @@ import Std.Desktop.Shape {Describe}
 import Std.Json {Decode, Encode}
 import PudnSdk.Model {FileInfo, ObjectInfo}
 
-/** @PudnDesktop.Wire.Item — one row of the library; rates are bytes per second */
+/**
+ * @PudnDesktop.Wire.Item — one row of the library; rates are bytes per second
+ *
+ * `cleanedFiles` named the place they were taken at, which is left out. `uncheckedFiles` may name one.
+ */
+
 @since("0.1.0")
 export type Item = {
   id: Str,
@@ -27,7 +32,9 @@ export type Item = {
   fileCount: Int,
   peers: Int,
   downloadRate: Int,
-  uploadRate: Int
+  uploadRate: Int,
+  cleanedFiles: Int,
+  uncheckedFiles: Int
 } derives Encode, Decode, Describe
 
 /** @PudnDesktop.Wire.FileItem — one file inside an item */
@@ -48,14 +55,20 @@ export type FileItem = {
 @since("0.1.0")
 export type Library = { items: Array[Item], problem: Str } derives Encode, Decode, Describe
 
-/** @PudnDesktop.Wire.Preferences — rates are bytes per second, 0 for no limit; an empty `relay` means none */
+/**
+ * @PudnDesktop.Wire.Preferences — rates are bytes per second, 0 for no limit; an empty `relay` means none
+ *
+ * `leaveOutPlace` shares photos and films without the place they were taken at.
+ */
+
 @since("0.1.0")
 export type Preferences = {
   downloadDir: Str,
   downloadLimit: Int,
   uploadLimit: Int,
   announce: Bool,
-  relay: Str
+  relay: Str,
+  leaveOutPlace: Bool
 } derives Encode, Decode, Describe
 
 /** @PudnDesktop.Wire.Network — whether people outside this network can find and reach the app */
@@ -117,7 +130,9 @@ export fn itemOf(info: &ObjectInfo) -> Item {
     fileCount: info.fileCount,
     peers: info.peersActive,
     downloadRate: info.downloadRate,
-    uploadRate: info.uploadRate
+    uploadRate: info.uploadRate,
+    cleanedFiles: info.cleanedFiles,
+    uncheckedFiles: info.uncheckedFiles
   }
 }
 

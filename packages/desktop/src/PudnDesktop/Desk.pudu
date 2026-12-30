@@ -23,7 +23,7 @@ import PudnSdk.Session as Session
 export type Desk = { session: Result[Session.Session, SdkError], places: Places.Places }
 
 /** @PudnDesktop.Desk.Adder — puts one kind of thing in the library; the error is a sentence to show */
-type Adder = fn(&Session.Session, Str, Str) -> Result[Model.ObjectInfo, SdkError]
+type Adder = fn(&Session.Session, Str, &Wire.Preferences) -> Result[Model.ObjectInfo, SdkError]
 
 /** Extensions of files that a program shows or plays. */
 const SHOWN_EXTENSIONS: Set[Str] = #{
@@ -145,8 +145,7 @@ export fn files(desk: &Desk, id: Str) -> Result[Array[Wire.FileItem], Str] {
 export fn add(desk: &Desk, text: Str) -> Result[Wire.Item, Str] {
   let session = held(desk)?
   let adder = adderFor(Intake.kindOf(text))?
-  let folder = Places.preferences(&desk.places).downloadDir
-  let info = told(adder(&session, text.trim(), folder))?
+  let info = told(adder(&session, text.trim(), &Places.preferences(&desk.places)))?
 
   Ok(Wire.itemOf(&info))
 }
@@ -161,17 +160,19 @@ fn adderFor(kind: Intake.Kind) -> Result[Adder, Str] {
   }
 }
 
-fn addLink(session: &Session.Session, link: Str, folder: Str) -> Result[Model.ObjectInfo, SdkError] {
-  Session.addLink(session, link, Some(folder))
+fn addLink(session: &Session.Session, link: Str, wanted: &Wire.Preferences) -> Result[Model.ObjectInfo, SdkError] {
+  Session.addLink(session, link, Some(wanted.downloadDir))
 }
 
-fn addPath(session: &Session.Session, path: Str, folder: Str) -> Result[Model.ObjectInfo, SdkError] {
-  Session.share(session, path, &Model.defaultShare())
+fn addPath(session: &Session.Session, path: Str, wanted: &Wire.Preferences) -> Result[Model.ObjectInfo, SdkError] {
+  let location = if wanted.leaveOutPlace { Model.LeaveOutIfKnown } else { Model.KeepLocation }
+
+  Session.share(session, path, &Model.ShareOptions{..Model.defaultShare(), location: location})
 }
 
-fn addDescriptor(session: &Session.Session, path: Str, folder: Str) -> Result[Model.ObjectInfo, SdkError] {
+fn addDescriptor(session: &Session.Session, path: Str, wanted: &Wire.Preferences) -> Result[Model.ObjectInfo, SdkError] {
   match Io.read(path) {
-    case Ok(text) => Session.addDescriptor(session, text, Some(folder))
+    case Ok(text) => Session.addDescriptor(session, text, Some(wanted.downloadDir))
     case Err(why) => Err(Problem.problem(Problem.FileProblem, why))
   }
 }

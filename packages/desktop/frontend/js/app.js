@@ -120,6 +120,7 @@ async function openSettings() {
   byId('set-down').value = limitText(saved.downloadLimit);
   byId('set-up').value = limitText(saved.uploadLimit);
   byId('set-announce').checked = saved.announce;
+  byId('set-place').checked = saved.leaveOutPlace;
   byId('set-relay').value = saved.relay;
   byId('settings-fault').textContent = '';
   byId('network-state').textContent = await call('network').then(networkText, () => '');
@@ -135,6 +136,7 @@ byId('settings-form').addEventListener('submit', async (event) => {
       downloadLimit: limitOf('set-down'),
       uploadLimit: limitOf('set-up'),
       announce: byId('set-announce').checked,
+      leaveOutPlace: byId('set-place').checked,
       relay: byId('set-relay').value.trim(),
     });
     byId('settings-panel').close();
