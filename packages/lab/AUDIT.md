@@ -4,7 +4,7 @@
 
 This audit reviews `pssl`, the laboratory for the peer protocol of PUDN, at version 1.1.0 (the previous version was 1.0.0). The review ran on one computer: macOS 27.2 on arm64, with 8 processors and 8 GiB of memory. Nothing in this review ran on Linux. The Linux code that runs process families and walls is compiled and tested only by continuous integration, and the runs for these changes have not yet taken place.
 
-The laboratory found, and this review corrected, nineteen defects in its own model, accounting, reporting, and process handling. Most of the corrections have a regression condition in `test/calibration_test.c` or `test/self_test.c`. Five have none of their own and were checked only by running or reading the code: the mean latency without lost messages, datagrams sharing a line, the recount in the accounting check, the commit found in separate checkouts and packed references, and the note on participants that did not finish. The self test runs 1183 checks with no failures, under the plain build and under the address, undefined behaviour, and thread instruments; under the instruments the socket part of the calibration is left out, because that part is held against the clock. The static analysis reports nothing after the correction of two possible null dereferences in new code.
+The laboratory found, and this review corrected, nineteen defects in its own model, accounting, reporting, and process handling. Most of the corrections have a regression condition in `test/calibration_test.c` or `test/self_test.c`. Five have none of their own and were checked only by running or reading the code: the mean latency without lost messages, datagrams sharing a line, the recount in the accounting check, the commit found in separate checkouts and packed references, and the note on participants that did not finish. The self test runs 1184 checks with no failures, under the plain build and under the address, undefined behaviour, and thread instruments; under the instruments the socket part of the calibration is left out, because that part is held against the clock. The static analysis reports nothing after the correction of two possible null dereferences in new code.
 
 The laboratory can serve as the primary validation environment for PUDN on one macOS computer, for functional, fault, integrity, and authorization behaviour with real programs. The model may be used to explore scale and faults, but never as evidence about the engine. The laboratory is not yet evidence for Linux, for physical networks, for address translation, or for hours of real running.
 
@@ -48,7 +48,7 @@ The following table lists what was checked, how, and with what result. A check m
 | --- | --- | --- |
 | Network model | 56 conditions in `test/calibration_test.c` | 0 failing after the corrections; 15 failing before them |
 | Real sockets through the proxy | the same conditions on real sockets | held from the start |
-| Laboratory's own code | `test/self_test.c`, 1183 checks | 0 failed, plain and under three instruments |
+| Laboratory's own code | `test/self_test.c`, 1184 checks | 0 failed, plain and under three instruments |
 | Static analysis | the analysis build of the laboratory | nothing reported after two corrections |
 | Scenarios | 52 scenarios, of which 47 earlier and 5 new | all pass |
 | Network calibration against programs | `pssl network check` | see section 5 |
@@ -83,7 +83,7 @@ The proxies also differ from a real network in ways that are listed in section 1
 
 Programs under test run behind the walls described in the README. The review tested the following. Killing the laboratory with signal 9 during the scenario `real-crash` left three programs running. The command `pssl cleanup` ended all three, from the ledger of the workspace, and the identity of a program is its number together with its start time, so that a reused number is not mistaken for the program. A failed run was replayed from its bundle with the same events.
 
-Escape detection finds relatives of a program and copies of the same program that are working in the folder of the run. A program that changes both its folder and its file, and leaves its group at once, could still escape notice. The campaign counts such escapes under the check `leaves-nothing`, which fails the scenario when a program is still running or has escaped at the end of the run. In the review, a program that left its group was previously not noticed at the end of the run. It is now ended and the check fails.
+Escape detection finds relatives of a program and copies of the same program that are working in the folder of the run. A program that changes both its folder and its file, and leaves its group at once, could still escape notice. The campaign counts such escapes under the check `leaves-nothing`, which fails the scenario when a program is still running or has escaped at the end of the run. In the review, a program that left its group was previously not noticed at the end of the run. It is now ended and the check fails. A program that has 128 or more relatives alive at once, itself included, is ended as over its limits, because no more are kept count of. Containment is by observation and not by a boundary that a program cannot leave, so a pass of the check `leaves-nothing` means that no escaped program was found, and not that none can exist.
 
 Before a program starts, the child closes every descriptor beyond the three standard ones, so that no descriptor opened by the laboratory is inherited by a program under test.
 
@@ -147,12 +147,13 @@ The following tasks are proposed in order of priority.
 
 1. Run all scenarios on a Linux host, including the Linux walls.
 2. Write tests for the five corrections that have none of their own, listed in section 12.
-3. Run an hour of real programs.
-4. Shorten the recovery after a relay returns. The scenario `real-relay-returns` measures it. In that scenario the only relay is away for 1.5 s, and the transfer ends about 19 s after its return, where 8 MiB at 2 MB/s need a little over 4 s. The likely cause, from reading the code and not yet proven by an experiment, is that `transfer.c` doubles the wait after each failed source (2, 4, and 8 s), and that `peer.c` registers with a relay again only every 5 s.
-5. Run several relays with real programs.
-6. Share bandwidth between the connections of a proxy.
-7. Add address translation.
-8. Distinguish the model behaviours, or remove the names that mislead.
+3. Contain programs on Linux with a boundary of the system, such as a namespace for process numbers or a control group, so that containment does not depend on observation.
+4. Run an hour of real programs.
+5. Shorten the recovery after a relay returns. The scenario `real-relay-returns` measures it. In that scenario the only relay is away for 1.5 s, and the transfer ends about 19 s after its return, where 8 MiB at 2 MB/s need a little over 4 s. The likely cause, from reading the code and not yet proven by an experiment, is that `transfer.c` doubles the wait after each failed source (2, 4, and 8 s), and that `peer.c` registers with a relay again only every 5 s.
+6. Run several relays with real programs.
+7. Share bandwidth between the connections of a proxy.
+8. Add address translation.
+9. Distinguish the model behaviours, or remove the names that mislead.
 
 ## Standard catalogue
 
