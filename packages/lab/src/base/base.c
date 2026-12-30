@@ -159,6 +159,9 @@ void lab_clean(char *text) {
   for (uint8_t *c = (uint8_t *)text; *c != 0u; ++c) {
     if (*c < 0x20u || *c == 0x7fu) {
       *c = ' ';
+    } else if (c[0] == 0xc2u && c[1] >= 0x80u && c[1] < 0xa0u) {
+      c[0] = ' '; /* Commands of a terminal in their longer form */
+      c[1] = ' ';
     }
   }
 }

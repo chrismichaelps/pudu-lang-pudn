@@ -615,6 +615,36 @@ static void test_programs(void) {
   EXPECT(process_running_count() == 0u);
 }
 
+/* A program cannot put a link where its folder was, and so choose what the next one may write */
+static void test_folder_stays(void) {
+  char folder[LAB_PATH_BYTES];
+  char why[256] = "";
+  size_t len = 0u;
+
+  lab_join(folder, g_folder, "swapped");
+  EXPECT(lab_make_folder(folder) == 0);
+
+  const char *argv[] = { "/bin/sh", "-c", "here=$PWD; rmdir \"$here\" && ln -s /private/tmp \"$here\"; echo tried", NULL };
+  const char *env[] = { "PATH=/usr/bin:/bin", NULL };
+  process_plan plan = { "swapper", argv, env, folder, NULL, usual_limits(), 1 };
+  lab_process *p = process_start(&plan, why);
+
+  EXPECT(p != NULL);
+
+  if (p == NULL) {
+    return;
+  }
+
+  (void)process_wait(p, 10u * LAB_SECOND);
+
+  char *said = process_output(p, &len);
+  struct stat st;
+
+  EXPECT(strstr(said, "tried") != NULL && lstat(folder, &st) == 0 && S_ISDIR(st.st_mode));
+  lab_free(said);
+  process_free(p);
+}
+
 /* What the walls promise on this system is what they do */
 static void test_walls(void) {
   uint32_t count = 0u;
@@ -649,6 +679,7 @@ static void test_walls(void) {
   (void)unlink(outside + 8);
   lab_free(said);
   process_free(p);
+  test_folder_stays();
 }
 
 /* A laboratory that was killed leaves a list, and the next one ends what is on it */

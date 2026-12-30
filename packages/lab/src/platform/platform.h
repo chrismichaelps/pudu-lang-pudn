@@ -110,8 +110,10 @@ typedef struct {
 const wall *isolation_walls(uint32_t *count);
 /* Moves the laboratory itself into its own network, where the system can. 0 when it did. */
 int isolation_enter(char why[256]);
+/* What programs that must be isolated need before the first of them starts. 0 when it is there. */
+int isolation_strict(char why[256]);
 /* Called in the child just before the program: 0 to go on */
-int isolation_child(void);
+int isolation_child(const char *folder);
 /* The words before a command that put it behind walls; the count of them */
 uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4]);
 /* Conditions of the system's own network, only after isolation_enter. The text is for the report. */

@@ -216,7 +216,7 @@ static void become(const process_plan *plan, const char *const *argv, int out, i
     set_limit(RLIMIT_FSIZE, plan->limits.file_bytes);
   }
 
-  if (plan->isolated && isolation_child() != 0) {
+  if (plan->isolated && isolation_child(plan->folder) != 0) {
     _exit(126);
   }
 

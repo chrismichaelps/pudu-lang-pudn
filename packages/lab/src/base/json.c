@@ -498,6 +498,21 @@ json *json_read(const char *text, size_t len, char why[160]) {
   return value;
 }
 
+/* For a document from elsewhere that is going to be shown */
+void json_clean(json *v) {
+  for (json *at = v; at != NULL; at = at->next) {
+    if (at->text != NULL) {
+      lab_clean(at->text);
+    }
+
+    if (at->key != NULL) {
+      lab_clean(at->key);
+    }
+
+    json_clean(at->first);
+  }
+}
+
 json *json_load(const char *path, char why[160]) {
   char *text = NULL;
   size_t len = 0u;

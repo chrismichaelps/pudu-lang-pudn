@@ -113,6 +113,16 @@ static int prepare_object(experiment *x, char why[256]) {
   return 0;
 }
 
+static int same_layout(const wire_object *a, const wire_object *b) {
+  int same = a->size == b->size && a->count == b->count;
+
+  for (uint32_t i = 0u; same && i < a->count; ++i) {
+    same = a->blocks[i].offset == b->blocks[i].offset && a->blocks[i].length == b->blocks[i].length;
+  }
+
+  return same;
+}
+
 /* Programs write descriptors of their own, so the link comes from one that shares */
 static int adopt_link(experiment *x, const part *p, char why[256]) {
   char *link_text = strstr(p->shared, "pudn://");
@@ -148,6 +158,14 @@ static int adopt_link(experiment *x, const part *p, char why[256]) {
 
     if (rc != 0) {
       (void)lab_format(why, 256u, "%s did not give the descriptor of its own link: %s", p->adapter->name, reason);
+
+      return -1;
+    }
+
+    /* The root covers what the blocks hold and not where they lie, so that is compared before the bytes are used by it */
+    if (!same_layout(&theirs, &x->object)) {
+      object_free(&theirs);
+      (void)lab_format(why, 256u, "%s describes the same bytes with other lengths", p->adapter->name);
 
       return -1;
     }
@@ -274,6 +292,13 @@ static void clear(experiment *x) {
 static int enter_walls(experiment *x) {
   const lab_link *l = scenario_line(x->scenario, 0u, 0u);
   char why[256] = "";
+
+  /* Where a command cannot be put behind walls by words before it, the laboratory goes behind them itself */
+  if (x->scenario->strict_isolation && isolation_strict(why) != 0) {
+    result_check(x->result, "isolation", CHECK_UNSUPPORTED, EVIDENCE_PROCESS, "%s", why);
+
+    return -1;
+  }
 
   if (!x->scenario->native_network) {
     return 0;

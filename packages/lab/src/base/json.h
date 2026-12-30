@@ -30,6 +30,7 @@ typedef struct json {
 /* Returns NULL and tells the reason for a text that is not strict JSON */
 json *json_read(const char *text, size_t len, char why[160]);
 json *json_load(const char *path, char why[160]);
+void json_clean(json *value);
 void json_free(json *value);
 
 json *json_new(json_kind kind);

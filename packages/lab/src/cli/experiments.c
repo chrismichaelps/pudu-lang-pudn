@@ -507,7 +507,12 @@ static json *find_report(const cli *c, const char *name) {
     lab_join(path, runs, "report.json");
   }
 
-  return json_load(lab_exists(path) ? path : name, why);
+  json *report = json_load(lab_exists(path) ? path : name, why);
+
+  /* It may come from somebody else, and a terminal obeys what it is shown */
+  json_clean(report);
+
+  return report;
 }
 
 int command_inspect(cli *c) {

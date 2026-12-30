@@ -83,19 +83,26 @@ int isolation_enter(char why[256]) {
   return -1;
 }
 
-int isolation_child(void) { return 0; }
+int isolation_child(const char *folder) {
+  (void)folder;
+
+  return 0; /* The words before the command do it */
+}
 
 uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4]) {
   char real[LAB_PATH_BYTES];
+  struct stat st;
 
-  if (access(SANDBOX, X_OK) != 0 || realpath(folder, real) == NULL || strpbrk(real, "\"\\") != NULL) {
+  /* A program that ran before may have put a link in the place of its folder */
+  if (lstat(folder, &st) != 0 || !S_ISDIR(st.st_mode) || access(SANDBOX, X_OK) != 0 || realpath(folder, real) == NULL || strpbrk(real, "\"\\") != NULL) {
     lab_die("programs cannot be isolated here, and the scenario asks for it");
   }
 
   (void)lab_format(profile, cap,
                    "(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local ip \"localhost:*\"))(allow network-outbound (remote ip \"localhost:*\"))"
-                   "(deny file-write*)(allow file-write* (subpath \"%s\"))(allow file-write* (literal \"/dev/null\"))(allow file-write* (literal \"/dev/dtracehelper\"))",
-                   real);
+                   "(deny file-write*)(allow file-write* (subpath \"%s\"))(allow file-write* (literal \"/dev/null\"))(allow file-write* (literal \"/dev/dtracehelper\"))"
+                   "(deny file-write-unlink (literal \"%s\"))",
+                   real, real);
   words[0] = SANDBOX;
   words[1] = "-p";
   words[2] = profile;
@@ -128,6 +135,14 @@ static int self_path(char *out, size_t cap) {
   uint32_t len = (uint32_t)cap;
 
   return _NSGetExecutablePath(out, &len);
+}
+
+int isolation_strict(char why[256]) {
+  int ready = access(SANDBOX, X_OK) == 0;
+
+  (void)lab_format(why, 256u, "%s", ready ? "" : "this system has no sandbox for programs");
+
+  return ready ? 0 : -1;
 }
 
 #elif defined(__linux__)
@@ -214,20 +229,77 @@ uint64_t usage_started(pid_t pid) {
   return proc_text(pid, "stat", stat, sizeof(stat)) == 0 ? stat_field(stat, 22u) : 0u;
 }
 
+/* Access rules by their numbers, as not every system brings a header for them */
+#define LANDLOCK_CREATE 444
+#define LANDLOCK_ADD 445
+#define LANDLOCK_RESTRICT 446
+#define MAY_WRITE (1u << 1)
+#define MAY_REMOVE (3u << 4)
+#define MAY_MAKE (0x7fu << 6)
+#define MAY_MOVE (1u << 13)
+#define MAY_CUT (1u << 14)
+
+static long landlock_version(void) { return syscall(LANDLOCK_CREATE, NULL, (size_t)0, 1u); }
+
+static int may_change(long rules, const char *path, int flags, uint64_t rights) {
+  struct {
+    uint64_t rights;
+    int32_t fd;
+  } __attribute__((packed)) rule = { rights, open(path, O_PATH | O_NOFOLLOW | O_CLOEXEC | flags) };
+
+  int ok = rule.fd >= 0 && syscall(LANDLOCK_ADD, rules, 1, &rule, 0u) == 0;
+
+  if (rule.fd >= 0) {
+    close(rule.fd);
+  }
+
+  return ok;
+}
+
+/* After this the process and all it starts can change nothing outside of the folder */
+static int limit_writing(const char *folder) {
+  long version = landlock_version();
+  uint64_t rights = MAY_WRITE | MAY_REMOVE | MAY_MAKE | (version >= 2 ? MAY_MOVE : 0u) | (version >= 3 ? MAY_CUT : 0u);
+  long rules = version > 0 ? syscall(LANDLOCK_CREATE, &rights, sizeof(rights), 0u) : -1;
+  int ok = rules >= 0 && folder != NULL && may_change(rules, folder, O_DIRECTORY, rights) && may_change(rules, "/dev/null", 0, rights & (MAY_WRITE | MAY_CUT)) &&
+           syscall(LANDLOCK_RESTRICT, rules, 0u) == 0;
+
+  if (rules >= 0) {
+    close((int)rules);
+  }
+
+  return ok ? 0 : -1;
+}
+
+int isolation_strict(char why[256]) {
+  if (landlock_version() <= 0) {
+    (void)lab_format(why, 256u, "this system cannot limit where a program writes");
+
+    return -1;
+  }
+
+  return isolation_enter(why);
+}
+
 const wall *isolation_walls(uint32_t *count) {
-  static const wall WALLS[] = {
+  static wall walls[] = {
     { "network of its own", WALL_YES, "a network namespace without a privilege, where the system allows it" },
     { "conditions of the network set by the system", WALL_PARTLY, "inside that namespace, when the traffic control tool is installed" },
     { "no new privileges", WALL_YES, "a setting of the process" },
     { "dangerous system calls refused", WALL_YES, "a system call filter" },
     { "limits on processor time, open files and file size", WALL_YES, "limits of the process" },
     { "limit on memory", WALL_PARTLY, "measured ten times a second and enforced by the laboratory" },
-    { "files written in the folder of the run only", WALL_NO, "programs get folders of their own but could write elsewhere as this user" }
+    { "files written in the folder of the run only", WALL_NO, "this system cannot limit where a program writes" }
   };
 
-  *count = LAB_COUNT(WALLS);
+  if (landlock_version() > 0) {
+    walls[LAB_COUNT(walls) - 1u].state = WALL_YES;
+    walls[LAB_COUNT(walls) - 1u].how = "access rules of the system";
+  }
 
-  return WALLS;
+  *count = LAB_COUNT(walls);
+
+  return walls;
 }
 
 static int put(const char *path, const char *text) {
@@ -292,28 +364,58 @@ int isolation_enter(char why[256]) {
 #define THIS_ARCH AUDIT_ARCH_AARCH64
 #endif
 
-int isolation_child(void) {
+#define REFUSE_WITH(call, error) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (call), 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ((error) & SECCOMP_RET_DATA))
+#define REFUSE(call) REFUSE_WITH(call, EPERM)
+#define CLONE_NEW_ANY 0x7e020000u /* Every kind of namespace */
+
+/* Of these the older headers know no names; the numbers are the same on both processors */
+#define CALL_IO_URING_SETUP 425
+#define CALL_OPEN_TREE 428
+#define CALL_MOVE_MOUNT 429
+#define CALL_FSOPEN 430
+#define CALL_FSCONFIG 431
+#define CALL_FSMOUNT 432
+#define CALL_CLONE3 435
+#define CALL_MOUNT_SETATTR 442
+
+int isolation_child(const char *folder) {
 #ifdef THIS_ARCH
-#define REFUSE(call) BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (call), 0, 1), BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA))
   struct sock_filter rules[] = {
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, THIS_ARCH, 1, 0),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
     BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+    /* The same calls under other numbers, for programs with short pointers */
+    BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000u, 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
     REFUSE(SYS_ptrace), REFUSE(SYS_mount), REFUSE(SYS_umount2), REFUSE(SYS_pivot_root), REFUSE(SYS_chroot), REFUSE(SYS_reboot),
     REFUSE(SYS_kexec_load), REFUSE(SYS_init_module), REFUSE(SYS_finit_module), REFUSE(SYS_delete_module), REFUSE(SYS_bpf), REFUSE(SYS_perf_event_open),
-    REFUSE(SYS_setns), REFUSE(SYS_unshare), REFUSE(SYS_keyctl), REFUSE(SYS_process_vm_writev), REFUSE(SYS_swapon), REFUSE(SYS_sethostname),
+    REFUSE(SYS_setns), REFUSE(SYS_unshare), REFUSE(SYS_keyctl), REFUSE(SYS_add_key), REFUSE(SYS_request_key), REFUSE(SYS_process_vm_writev),
+    REFUSE(SYS_process_vm_readv), REFUSE(SYS_swapon), REFUSE(SYS_swapoff), REFUSE(SYS_sethostname), REFUSE(SYS_userfaultfd),
+    REFUSE(CALL_OPEN_TREE), REFUSE(CALL_MOVE_MOUNT), REFUSE(CALL_FSOPEN), REFUSE(CALL_FSCONFIG), REFUSE(CALL_FSMOUNT), REFUSE(CALL_MOUNT_SETATTR),
+#ifdef SYS_kexec_file_load
+    REFUSE(SYS_kexec_file_load),
+#endif
+    /* A filter cannot read what these two are told in memory. Programs fall back to the older calls when they are not there. */
+    REFUSE_WITH(CALL_CLONE3, ENOSYS), REFUSE_WITH(CALL_IO_URING_SETUP, ENOSYS),
+    /* A new process is fine, a new namespace is not */
+    BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_clone, 0, 3),
+    BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args)),
+    BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, CLONE_NEW_ANY, 0, 1),
+    BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW)
   };
   struct sock_fprog program = { (unsigned short)LAB_COUNT(rules), rules };
 
-  if (prctl(PR_SET_PDEATHSIG, 9, 0, 0, 0) != 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
+  if (prctl(PR_SET_PDEATHSIG, 9, 0, 0, 0) != 0 || prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 || limit_writing(folder) != 0) {
     return -1;
   }
 
   return prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program, 0, 0);
 #else
-  return prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+  (void)folder;
+
+  return -1; /* Without a filter for this processor nothing is isolated */
 #endif
 }
 
