@@ -28,7 +28,7 @@
 #define DESCRIPTORS 65536
 #define WATCH_EVERY 100
 #define WORDS 64u
-#define RELATIVES 256u
+#define RELATIVES 128u /* A program that has more at once is over its limits */
 #define LAST_WORDS (300u * LAB_MS) /* Time to wait for the end of the output */
 
 const char *const PROCESS_STATE_NAMES[] = { "running", "ended", "stopped", "crashed", "stopped for using too much", NULL };
@@ -342,7 +342,7 @@ static void watch_usage(lab_process *p) {
   now.most_files = now.files > p->usage.most_files ? now.files : p->usage.most_files;
   p->usage = now;
 
-  int over = (p->limits.memory > 0u && now.memory > p->limits.memory) || (p->limits.processor > 0u && now.processor > (double)p->limits.processor);
+  int over = p->relative_count == RELATIVES || (p->limits.memory > 0u && now.memory > p->limits.memory) || (p->limits.processor > 0u && now.processor > (double)p->limits.processor);
 
   if (over && !p->over) {
     p->over = 1;
@@ -411,6 +411,7 @@ static void *watch(void *arg) {
     if (waitid(P_PID, (id_t)p->pid, &ended, WEXITED | WNOHANG | WNOWAIT) == 0 && ended.si_pid == p->pid) {
       ssize_t n;
 
+      p->relative_count = usage_relatives(p->pid, p->relatives, p->relative_count, RELATIVES);
       (void)kill(-p->pid, SIGKILL); /* Whatever it left behind in its group */
 
       uint32_t escaped = end_escaped(p);

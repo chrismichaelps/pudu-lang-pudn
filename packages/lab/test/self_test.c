@@ -585,6 +585,21 @@ static int child(const char *what) {
     return 0;
   }
 
+  /* More children than are kept count of */
+  if (strcmp(what, "horde") == 0) {
+    for (uint32_t i = 0u; i < 140u; ++i) {
+      if (fork() == 0) {
+        lab_sleep_us(20u * LAB_SECOND);
+
+        return 0;
+      }
+    }
+
+    lab_sleep_us(20u * LAB_SECOND);
+
+    return 0;
+  }
+
   /* A child outside the group, and a parent that ends first */
   if (strcmp(what, "deserter") == 0 || strcmp(what, "quick deserter") == 0) {
     pid_t pid = fork();
@@ -736,6 +751,10 @@ static void test_families(void) {
   small = usual_limits();
   small.processor = 2u;
   p = start_child("crew", small, 0, NULL);
+  EXPECT(process_wait(p, 60u * LAB_SECOND) == PROCESS_OVER_LIMIT);
+  process_free(p);
+
+  p = start_child("horde", usual_limits(), 0, NULL);
   EXPECT(process_wait(p, 60u * LAB_SECOND) == PROCESS_OVER_LIMIT);
   process_free(p);
 
