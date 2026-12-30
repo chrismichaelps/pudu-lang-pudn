@@ -40,6 +40,7 @@ typedef struct {
   char pair[65];
   pudn_parsed_uri theirs;           /* Relays they can be met at */
   pudn_parsed_uri lent;             /* Relays we met at that are not ours */
+  uint32_t lent_told;               /* One bit for each that somebody else named */
   char reason[96];
 } talk;
 
@@ -182,7 +183,7 @@ static int may_send_us(const talk *t, const char *address, int is_relay) {
   if (is_relay) {
     int met = sdk_relay_is_ours(t->session, address);
     for (uint32_t i = 0u; i < t->lent.relay_count; ++i) {
-      met = met || strcmp(t->lent.relays[i], address) == 0;
+      met = met || ((t->lent_told >> i & 1u) == 0u && strcmp(t->lent.relays[i], address) == 0);
     }
     if (met || !pudn_net_ip(ep.host, ip)) {
       return 1;
@@ -235,7 +236,7 @@ static int will_remember(const talk *t) {
 static void remember(talk *t) {
   pthread_mutex_lock(&t->session->drops->lock);
   if (!t->known && t->remember_theirs && (t->drop->remember || t->guest->remember)) {
-    t->known = drop_remember(t->drop, t->guest, t->pair, &t->theirs, &t->lent);
+    t->known = drop_remember(t->drop, t->guest, t->pair, &t->theirs, &t->lent, t->lent_told);
   }
   pthread_mutex_unlock(&t->session->drops->lock);
 }
@@ -252,7 +253,7 @@ static sdk_object *gift(const talk *t, uint32_t index) {
   return id[0] != '\0' ? sdk_object_find(t->session, id) : NULL;
 }
 
-/* 1 when known, 0 when still being read, -1 when there will be nothing */
+/* 1 when known, 0 when still being read, -1 when there will be nothing, -2 when its name hides something */
 static int read_gift(sdk_object *o, drop_item *item) {
   pthread_mutex_lock(&o->lock);
   int state = o->desc != NULL ? 1 : o->removed || o->state == PUDN_STATE_ERROR || o->paused ? -1 : 0;
@@ -262,6 +263,7 @@ static int read_gift(sdk_object *o, drop_item *item) {
     item->bytes = o->desc->total_bytes;
     item->files = o->desc->file_count;
     seal(o->link.root_hex, o->link.meta_hex, item->seal);
+    state = strcmp(item->name, o->desc->name) == 0 ? 1 : -2; /* Whoever takes it would refuse it */
   }
   pthread_mutex_unlock(&o->lock);
   return state;
@@ -279,7 +281,7 @@ static talk_end prepare(talk *t, uint32_t count) {
       sdk_object_release(o);
     }
     if (state < 0) {
-      snprintf(t->reason, sizeof(t->reason), "What was to be sent is gone.");
+      snprintf(t->reason, sizeof(t->reason), "%s", state == -2 ? "The name of a file holds hidden marks. Rename it first." : "What was to be sent is gone.");
       end = TALK_REFUSED;
     } else if (state > 0) {
       ++i;
@@ -335,7 +337,7 @@ static int say_links(talk *t, uint32_t count) {
     ok = o != NULL;
     if (ok) {
       for (uint32_t k = 0u; k < t->lent.relay_count; ++k) {
-        sdk_object_lend(o, t->lent.relays[k]);
+        sdk_object_lend(o, t->lent.relays[k], (int)(t->lent_told >> k & 1u));
       }
       pthread_mutex_lock(&o->lock);
       link = o->link;
@@ -876,6 +878,7 @@ talk_end sdk_talk_call(sdk_drop *d, pudn_secure_conn *conn, int relayed) {
   pthread_mutex_lock(&d->place->lock);
   for (uint32_t i = 0u; i < d->place->peer_count && t.lent.relay_count < PUDN_URI_MAX_RELAYS; ++i) {
     if (d->place->peers[i].kind == PEER_RELAY) {
+      t.lent_told |= d->place->peers[i].told ? 1u << t.lent.relay_count : 0u;
       snprintf(t.lent.relays[t.lent.relay_count++], sizeof(t.lent.relays[0]), "%s", d->place->peers[i].address);
     }
   }

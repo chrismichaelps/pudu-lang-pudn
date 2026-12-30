@@ -132,13 +132,22 @@ void sdk_finder_save(pudn_session *s) {
   pudn_buf_free(&text);
 }
 
+/* A name that somebody else told could lead anywhere, and nobody judges it here; numbers were judged when they came */
+static void meet_one(pudn_session *s, const char *address, int told) {
+  pudn_endpoint ep;
+  uint8_t ip[16];
+  if (!told || (pudn_endpoint_parse(address, &ep) == PUDN_PLAYER_OK && pudn_net_ip(ep.host, ip))) {
+    sdk_directory_contact(s->directory, address, 0);
+  }
+}
+
 /* Anybody a link names may also know the way to others */
-void sdk_finder_meet(pudn_session *s, const pudn_parsed_uri *link) {
+void sdk_finder_meet(pudn_session *s, const pudn_parsed_uri *link, int told) {
   for (uint32_t i = 0u; i < link->peer_count; ++i) {
-    sdk_directory_contact(s->directory, link->peers[i], 0);
+    meet_one(s, link->peers[i], told);
   }
   for (uint32_t i = 0u; i < link->relay_count; ++i) {
-    sdk_directory_contact(s->directory, link->relays[i], 0);
+    meet_one(s, link->relays[i], told);
   }
 }
 
@@ -164,8 +173,9 @@ int32_t sdk_finder_open(pudn_session *s, const char *entries) {
   for (uint32_t i = 0u; i < count; ++i) {
     pthread_mutex_lock(&list[i]->lock);
     pudn_parsed_uri link = list[i]->link;
+    int told = list[i]->told;
     pthread_mutex_unlock(&list[i]->lock);
-    sdk_finder_meet(s, &link);
+    sdk_finder_meet(s, &link, told);
   }
   sdk_object_snapshot_free(list, count);
   return PUDN_SDK_OK;

@@ -16,6 +16,7 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -124,7 +125,13 @@ static int connect_within(int fd, const struct sockaddr *addr, socklen_t len, in
   return fcntl(fd, F_SETFL, flags) == 0;
 }
 
-/* Judges the address that is dialled, so a name cannot lead elsewhere between two lookups */
+static int is_on_our_net(const uint8_t ip[16]);
+static int unwrap_v4(uint8_t ip[16]);
+
+/*
+ * Judges the address that is dialled, so a name cannot lead elsewhere between
+ * two lookups. Public addresses on our own network are as close as private ones.
+ */
 static int is_public(const struct sockaddr *addr) {
   uint8_t ip[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
   if (addr->sa_family == AF_INET) {
@@ -134,7 +141,7 @@ static int is_public(const struct sockaddr *addr) {
   } else {
     return 0;
   }
-  return pudn_net_scope_of(ip) == PUDN_SCOPE_PUBLIC;
+  return pudn_net_scope_of(ip) == PUDN_SCOPE_PUBLIC && !is_on_our_net(ip) && !(unwrap_v4(ip) && is_on_our_net(ip));
 }
 
 /*
@@ -262,6 +269,61 @@ static int32_t find_interface(const uint8_t *want, char out[PUDN_NET_HOST_BYTES]
     } else if (family == AF_INET && (a->ifa_flags & (IFF_LOOPBACK | IFF_POINTOPOINT)) == 0u) {
       memcpy(out, text, sizeof(text));
       found = 1;
+    }
+  }
+  freeifaddrs(list);
+  return found;
+}
+
+/* The bytes of an address or a mask, and how many there are */
+static size_t raw_bytes(const struct sockaddr *addr, const uint8_t **out) {
+  if (addr->sa_family == AF_INET) {
+    *out = (const uint8_t *)&((const struct sockaddr_in *)(const void *)addr)->sin_addr;
+    return 4u;
+  }
+  *out = (const uint8_t *)&((const struct sockaddr_in6 *)(const void *)addr)->sin6_addr;
+  return addr->sa_family == AF_INET6 ? 16u : 0u;
+}
+
+/* Some systems leave out the zeros that a mask ends with */
+static size_t mask_bytes(const struct sockaddr *mask, size_t len) {
+#ifdef __APPLE__
+  size_t start = mask->sa_family == AF_INET ? offsetof(struct sockaddr_in, sin_addr) : offsetof(struct sockaddr_in6, sin6_addr);
+  size_t held = mask->sa_len > start ? mask->sa_len - start : 0u;
+  return held < len ? held : len;
+#else
+  (void)mask;
+  return len;
+#endif
+}
+
+/* Whether an address is ours, or reached without a router. An empty mask says nothing. */
+static int is_on_our_net(const uint8_t ip[16]) {
+  static const uint8_t MAPPED[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF };
+  struct ifaddrs *list = NULL;
+  int is_four = memcmp(ip, MAPPED, sizeof(MAPPED)) == 0;
+  int found = 0;
+  if (getifaddrs(&list) != 0) {
+    return 1; /* Nobody can tell, so nobody is dialled */
+  }
+  for (const struct ifaddrs *a = list; a != NULL && !found; a = a->ifa_next) {
+    const uint8_t *have = NULL;
+    const uint8_t *bits = NULL;
+    uint8_t mask[16] = { 0 };
+    if (a->ifa_addr == NULL || a->ifa_addr->sa_family != (is_four ? AF_INET : AF_INET6) || (a->ifa_flags & IFF_UP) == 0u) {
+      continue;
+    }
+    size_t len = raw_bytes(a->ifa_addr, &have);
+    const uint8_t *want = is_four ? ip + 12 : ip;
+    found = memcmp(have, want, len) == 0;
+    if (!found && a->ifa_netmask != NULL && a->ifa_netmask->sa_family == a->ifa_addr->sa_family) {
+      int same = 1;
+      (void)raw_bytes(a->ifa_netmask, &bits);
+      memcpy(mask, bits, mask_bytes(a->ifa_netmask, len));
+      for (size_t i = 0u; i < len; ++i) {
+        same = same && (have[i] & mask[i]) == (want[i] & mask[i]);
+      }
+      found = same && mask[0] != 0u;
     }
   }
   freeifaddrs(list);

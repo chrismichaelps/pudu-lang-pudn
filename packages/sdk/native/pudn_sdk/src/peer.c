@@ -545,7 +545,7 @@ static void *inbound_main(void *arg) {
 static void *answer_main(void *arg) {
   peer_job job = *(peer_job *)arg;
   free(arg);
-  int32_t fd = sdk_relay_join(job.session->relays[job.relay], 'A', job.secret, 0);
+  int32_t fd = sdk_relay_join(job.session->relays[job.relay], 'A', job.secret, atomic_load(&job.session->relay_told[job.relay]));
   if (fd >= 0 && sdk_gate_line(&job.session->gate, job.pass, fd)) {
     sdk_peer_serve(job.session, fd, 1, job.pass);
   } else {
@@ -713,7 +713,7 @@ static void *attend_main(void *arg) {
   free(arg);
   id_set *sets = (id_set *)calloc(2u, sizeof(*sets));
   while (sets != NULL && !atomic_load(&s->stopping)) {
-    int32_t fd = sdk_relay_join(s->relays[relay], 'C', NOBODY, 0);
+    int32_t fd = sdk_relay_join(s->relays[relay], 'C', NOBODY, atomic_load(&s->relay_told[relay]));
     uint64_t pinged = sdk_now_ms();
     sets[0].count = 0u;
     while (fd >= 0 && !atomic_load(&s->stopping) && sync_offers(s, relay, fd, &sets[0], &sets[1])) {

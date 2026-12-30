@@ -94,6 +94,7 @@ typedef struct sdk_contact {
   uint32_t relay_count;
   char lent[PUDN_URI_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTES];   /* Where we can be, besides our own */
   uint32_t lent_count;
+  uint32_t lent_told;               /* One bit for each that somebody else named */
 } sdk_contact;
 
 struct sdk_drops {
@@ -117,7 +118,7 @@ sdk_drop *drop_at_place(sdk_drops *all, const char *root_hex);
 sdk_contact *drop_contact(sdk_drops *all, const char *id);
 sdk_guest *drop_guest(sdk_drop *d);
 void drop_end(sdk_drop *d, drop_state state, const char *error);
-int drop_remember(sdk_drop *d, sdk_guest *g, const char pair[65], const pudn_parsed_uri *theirs, const pudn_parsed_uri *lent);
+int drop_remember(sdk_drop *d, sdk_guest *g, const char pair[65], const pudn_parsed_uri *theirs, const pudn_parsed_uri *lent, uint32_t lent_told);
 
 /* talk.c */
 talk_end sdk_talk_call(sdk_drop *d, pudn_secure_conn *conn, int relayed);

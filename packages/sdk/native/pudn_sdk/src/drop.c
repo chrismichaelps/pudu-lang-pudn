@@ -204,7 +204,7 @@ static int32_t open_standing(pudn_session *s, const sdk_contact *c) {
     return PUDN_SDK_ERR_OOM;
   }
   for (uint32_t i = 0u; i < c->lent_count; ++i) {
-    sdk_object_lend(d->place, c->lent[i]);
+    sdk_object_lend(d->place, c->lent[i], (int)(c->lent_told >> i & 1u));
   }
   d->next = s->drops->list;
   s->drops->list = d;
@@ -216,7 +216,7 @@ static uint32_t copy_relays(char out[PUDN_URI_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTE
   return from->relay_count;
 }
 
-int drop_remember(sdk_drop *d, sdk_guest *g, const char pair[65], const pudn_parsed_uri *theirs, const pudn_parsed_uri *lent) {
+int drop_remember(sdk_drop *d, sdk_guest *g, const char pair[65], const pudn_parsed_uri *theirs, const pudn_parsed_uri *lent, uint32_t lent_told) {
   sdk_drops *all = d->session->drops;
   uint32_t count = 0u;
   for (const sdk_contact *c = all->contacts; c != NULL; c = c->next) {
@@ -232,6 +232,7 @@ int drop_remember(sdk_drop *d, sdk_guest *g, const char pair[65], const pudn_par
   c->hosted = d->hosts;
   c->relay_count = copy_relays(c->relays, theirs);
   c->lent_count = copy_relays(c->lent, lent);
+  c->lent_told = lent_told;
   if (open_standing(d->session, c) != PUDN_SDK_OK) {
     free(c);
     return 0;
@@ -412,6 +413,7 @@ static void save(pudn_session *s) {
     put_flag(&b, "trusted", c->trusted);
     put_list(&b, "relays", c->relays, c->relay_count);
     put_list(&b, "lent", c->lent, c->lent_count);
+    pudn_buf_printf(&b, ",\"lentTold\":%u", c->lent_told);
     pudn_buf_text(&b, c->next != NULL ? "}," : "}");
   }
   pudn_buf_text(&b, due ? "],\"drops\":[" : "");
@@ -552,7 +554,7 @@ static int32_t enlist_and_tell(sdk_drop *d, const char *root, const pudn_parsed_
   d->refs++;
   int32_t rc = enlist(d, root);
   if (rc == PUDN_SDK_OK && hints != NULL) {
-    sdk_finder_meet(d->session, hints);
+    sdk_finder_meet(d->session, hints, d->contact[0] != '\0');
     (d->contact[0] != '\0' ? sdk_object_add_told : sdk_object_add_hints)(d->place, hints);
   }
   rc = rc == PUDN_SDK_OK ? tell_drop(d, out) : rc;
@@ -823,6 +825,7 @@ static void restore_contact(pudn_session *s, const asked *a) {
   c->trusted = flag_in(a, "trusted");
   c->relay_count = relays_in(a, "relays", c->relays);
   c->lent_count = relays_in(a, "lent", c->lent);
+  c->lent_told = (uint32_t)number_in(a, "lentTold", 0u);
   if (open_standing(s, c) != PUDN_SDK_OK) {
     free(c);
     return;

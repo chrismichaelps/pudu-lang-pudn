@@ -186,8 +186,12 @@ int sdk_object_meets_at(sdk_object *o, uint32_t relay) {
   return meets;
 }
 
-/* Let one object be met at a relay that is not ours, and tell that relay of nothing else */
-void sdk_object_lend(sdk_object *o, const char *relay) {
+/*
+ * Let one object be met at a relay that is not ours, and tell that relay of
+ * nothing else. One that somebody else named stays so until the person here
+ * names it too.
+ */
+void sdk_object_lend(sdk_object *o, const char *relay, int told) {
   pudn_session *s = o->session;
   pudn_endpoint ep;
   char text[PUDN_NET_ENDPOINT_BYTES];
@@ -202,9 +206,13 @@ void sdk_object_lend(sdk_object *o, const char *relay) {
   }
   if (i == s->relay_count && i < SDK_MAX_RELAYS) {
     memcpy(s->relays[i], text, sizeof(text));
+    atomic_store(&s->relay_told[i], told);
     s->relay_count++; /* Readers look at the entry only after this */
   }
   if (i < SDK_MAX_RELAYS) {
+    if (!told) {
+      atomic_store(&s->relay_told[i], 0);
+    }
     pthread_mutex_lock(&o->lock);
     o->lent |= i < s->own_relays ? 0u : 1u << i;
     pthread_mutex_unlock(&o->lock);
@@ -581,19 +589,18 @@ void sdk_text_clean(char *out, size_t cap, const char *text, int lines) {
   out[n] = '\0';
 }
 
+/* Of the name to the letter: one with hidden marks is never the clean one that was shown */
 void sdk_terms(const char *name, uint64_t bytes, uint32_t files, char out[65]) {
-  char shown[256];
   char text[384];
-  sdk_text_clean(shown, sizeof(shown), name, 0);
-  int len = snprintf(text, sizeof(text), "%llu|%u|%s", (unsigned long long)bytes, files, shown);
+  int len = snprintf(text, sizeof(text), "%llu|%u|%.300s", (unsigned long long)bytes, files, name);
   (void)pudn_secure_sha256_hex((const uint8_t *)text, (size_t)len, out);
 }
 
-/* One that the person here set up, or meets others at already */
+/* One that the person here set up, or chose to meet others at */
 int sdk_relay_is_ours(pudn_session *s, const char *relay) {
   for (uint32_t i = 0u; i < s->relay_count; ++i) {
     if (strcmp(s->relays[i], relay) == 0) {
-      return 1;
+      return !atomic_load(&s->relay_told[i]);
     }
   }
   return 0;

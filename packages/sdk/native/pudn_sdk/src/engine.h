@@ -161,6 +161,7 @@ struct pudn_session {
   char relays[SDK_MAX_RELAYS][PUDN_NET_ENDPOINT_BYTES]; /* Where this session can be met; an entry never changes */
   uint32_t own_relays;
   _Atomic uint32_t relay_count;
+  _Atomic int relay_told[SDK_MAX_RELAYS]; /* Somebody else named it, so it may lead to the internet only */
   uint32_t attended;                /* How many of them have a thread */
   sdk_directory *directory;         /* NULL when finding peers is off */
   sdk_router *router;
@@ -207,7 +208,7 @@ sdk_object **sdk_object_meetings(pudn_session *s, uint32_t *count);
 sdk_object *sdk_place_open(pudn_session *s, const char *root_hex, place_kind kind);
 void sdk_place_close(sdk_object *place);
 int sdk_object_meets_at(sdk_object *o, uint32_t relay);
-void sdk_object_lend(sdk_object *o, const char *relay);
+void sdk_object_lend(sdk_object *o, const char *relay, int told);
 void sdk_object_ways(sdk_object *o, pudn_parsed_uri *link);
 void sdk_object_snapshot_free(sdk_object **list, uint32_t count);
 int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *json, size_t len);
@@ -273,7 +274,7 @@ void sdk_courier_tick(pudn_session *s, uint64_t now);
 int32_t sdk_finder_open(pudn_session *s, const char *entries);
 void sdk_finder_close(pudn_session *s);
 void sdk_finder_save(pudn_session *s);
-void sdk_finder_meet(pudn_session *s, const pudn_parsed_uri *link);
+void sdk_finder_meet(pudn_session *s, const pudn_parsed_uri *link, int told);
 
 /* transfer.c */
 void sdk_transfer_start(sdk_object *o);

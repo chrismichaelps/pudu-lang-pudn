@@ -637,7 +637,12 @@ static void test_told_relays(void) {
   sdk_object_add_told(told, &ways);
   sdk_object_add_hints(asked, &ways);
   CHECK(told->peers[0].told && !asked->peers[0].told);
-  sdk_object_lend(told, ways.relays[0]); /* Ours from now on */
+  /* Being met there does not make it one that we chose */
+  sdk_object_lend(told, ways.relays[0], 1);
+  CHECK(s->relay_count == 1u && atomic_load(&s->relay_told[0]) && !sdk_relay_is_ours(s, ways.relays[0]));
+  sdk_object_lend(told, ways.relays[0], 0); /* Ours from now on */
+  sdk_object_lend(told, ways.relays[0], 1);
+  CHECK(!atomic_load(&s->relay_told[0]) && sdk_relay_is_ours(s, ways.relays[0]));
   sdk_place_close(asked);
   sdk_object_release(asked);
   asked = sdk_place_open(s, root, PLACE_THEIRS);

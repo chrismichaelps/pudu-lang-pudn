@@ -395,7 +395,7 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
   } else {
     sdk_object_free(o);
   }
-  sdk_finder_meet(s, &link);
+  sdk_finder_meet(s, &link, told);
   (told ? sdk_object_add_told : sdk_object_add_hints)(kept, &link);
   for (uint32_t i = 0u; fresh && i < s->own_relays; ++i) {
     sdk_object_add_peer(kept, s->relays[i], PEER_RELAY);

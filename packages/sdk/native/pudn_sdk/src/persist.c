@@ -95,13 +95,20 @@ static void get_bits(const char *text, uint8_t *flags, uint32_t count) {
 static void put_lent(pudn_buf *buf, sdk_object *o) {
   const pudn_session *s = o->session;
   const char *sep = ",\"lent\":[";
+  uint32_t told = 0u;
+  uint32_t count = 0u;
   for (uint32_t i = s->own_relays; i < s->relay_count; ++i) {
     if (sdk_object_meets_at(o, i)) {
       pudn_buf_printf(buf, "%s\"%s\"", sep, s->relays[i]);
       sep = ",";
+      told |= atomic_load(&s->relay_told[i]) ? 1u << count : 0u;
+      ++count;
     }
   }
-  pudn_buf_text(buf, sep[1] == '\0' ? "]" : "");
+  pudn_buf_text(buf, count > 0u ? "]" : "");
+  if (told != 0u) {
+    pudn_buf_printf(buf, ",\"lentTold\":%u", told); /* One bit for each in the list */
+  }
 }
 
 static void put_object(pudn_buf *buf, sdk_object *o) {
@@ -265,9 +272,12 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
     memcpy(o->terms, pudn_is_digest_hex(terms, strlen(terms)) ? terms : "", pudn_is_digest_hex(terms, strlen(terms)) ? sizeof(o->terms) : 1u);
   }
   const pudn_json_node *lent = pudn_json_get(doc, node, "lent");
-  for (const pudn_json_node *n = lent != NULL && lent->kind == PUDN_JSON_ARRAY ? pudn_json_first(doc, lent) : NULL; n != NULL; n = pudn_json_next(doc, n)) {
+  uint64_t lent_told = 0u;
+  uint32_t at = 0u;
+  (void)pudn_json_u64(doc, node, "lentTold", &lent_told);
+  for (const pudn_json_node *n = lent != NULL && lent->kind == PUDN_JSON_ARRAY ? pudn_json_first(doc, lent) : NULL; n != NULL && at < SDK_MAX_RELAYS; n = pudn_json_next(doc, n), ++at) {
     if (n->kind == PUDN_JSON_STRING) {
-      sdk_object_lend(o, n->text);
+      sdk_object_lend(o, n->text, (int)(lent_told >> at & 1u));
     }
   }
   o->state = o->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
