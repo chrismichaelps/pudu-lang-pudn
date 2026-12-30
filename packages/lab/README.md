@@ -77,6 +77,8 @@ The script `test/criteria.sh TIER WORKSPACE` shows what each of the twenty accep
 
 ## Determinism, seeds, and replay
 
+Each report holds the SHA-256 digest of every program that ran and of the laboratory itself, and a replay names a program whose build differs from the one recorded. A report lists the settings that had no effect in the mode that ran, and it notes participants that did not finish when the scenario does not demand that they finish.
+
 All chance in a logical run comes from one whole number, the seed, which is given by `--seed` or by the scenario. Two runs with the same seed, scenario, and version of the laboratory produce the same events. The report records the seed and a fingerprint of the scenario, so that a result can be identified.
 
 A run writes a folder in the workspace. `pssl replay RUN` runs the same experiment again and compares the new events with the old ones. A bundle is a folder that carries a run to another computer: it holds what the experiment ran on, and `pssl replay BUNDLE` runs it again there. `--bundle` writes a bundle even when every check passed, and a failed run writes one in any case. A result with a difference on replay is reported as failed.
@@ -109,9 +111,11 @@ A finding is an input that broke a target. Findings are saved in the workspace, 
 
 Programs under test run behind walls. `pssl network walls` prints each wall with `yes`, `partly`, or `no`, and says how it is enforced.
 
-On macOS, a program runs under the system sandbox tool with a profile that limits the network to this computer and limits writes to the folder of the run. Processor time, open files, and file size are limited by the limits of the process. Memory is measured ten times a second and enforced by the laboratory, which is a partial wall. A network of its own and conditions set by the system are not available to ordinary users, so the laboratory's proxies set the conditions instead.
+On macOS, a program runs under the system sandbox tool with a profile that limits the network to this computer and limits writes to the folder of the run. Processor time, open files, and file size are limited by the limits of the process. Memory and processor time are summed over the family of a program, that is the program and its children, and they are watched and enforced by the laboratory ten times a second, every 100 ms, which is a partial wall. A short peak between two looks is not seen. Descriptors that the laboratory opened are not inherited by programs under test. Escape detection finds relatives and copies of a program that work in the folder of the run; a program that changes both its folder and its file and leaves its group at once could still escape notice. A network of its own and conditions set by the system are not available to ordinary users, so the laboratory's proxies set the conditions instead.
 
-On Linux, a program runs in a user and network namespace where the system allows one. It sets no new privileges, and it runs behind a system call filter that refuses, among others, `ptrace`, `mount`, `pivot_root`, `chroot`, `setns`, `unshare`, `keyctl`, and `process_vm_writev`. Where the kernel supports the access rules of Landlock, writes are limited to the folder of the run. Memory carries the same partial wall as on macOS. The Linux walls were checked for syntax on the machine where this section was written. They were not run on a Linux host.
+On Linux, a program runs in a user and network namespace where the system allows one. It sets no new privileges, and it runs behind a system call filter that refuses, among others, `ptrace`, `mount`, `pivot_root`, `chroot`, `setns`, `unshare`, `keyctl`, and `process_vm_writev`. Where the kernel supports the access rules of Landlock, writes are limited to the folder of the run. Memory and processor time carry the same partial wall as on macOS. The Linux walls were checked for syntax on the machine where this section was written. They were not run on a Linux host.
+
+The full report of an audit of this version, with its method, its findings, and its limits, is in `AUDIT.md`.
 
 ## Workspace and cleanup
 
@@ -119,7 +123,7 @@ The workspace holds everything the laboratory makes: runs, bundles, findings, an
 
 ## Testing the laboratory
 
-`test/run.sh` builds the laboratory and runs its own tests. It takes one of four kinds: `plain` (the default), `address`, `undefined`, or `thread`. The three sanitizer kinds build with the matching sanitizer and stop at the first error. `test/self_test.c` holds the tests of the laboratory itself. `test/criteria.sh` is described in the section on tiers.
+`test/run.sh` builds the laboratory and runs its own tests. It takes one of four kinds: `plain` (the default), `address`, `undefined`, or `thread`. The three sanitizer kinds build with the matching sanitizer and stop at the first error. `test/self_test.c` holds the tests of the laboratory itself, 1183 checks in the audit of 2026-12-30. `test/calibration_test.c` holds 56 conditions that compare the network model with expected values, derived from the definitions of the model, and with real sockets through the proxies; the conditions are run one part at a time, and under the instruments the socket part is left out, because it is held against the clock. `test/criteria.sh` is described in the section on tiers.
 
 ## Structure and style
 
@@ -129,7 +133,7 @@ The C code keeps blank lines around variable definitions, loops, and conditions,
 
 ## Limits
 
-The Linux walls were checked only for syntax on the machine where this README was written, and they have not been run on a Linux host. Windows is not supported. Simulated networks for circles do not exist yet, so circles are tested by attacks and by real processes only. A logical run never proves the behaviour of a real network, and a process run never proves the figures of one. A criterion holds for the scenarios and programs it names.
+The Linux walls were checked only for syntax on the machine where this README was written, and they have not been run on a Linux host. Windows is not supported. Simulated networks for circles do not exist yet, so circles are tested by attacks and by real processes only. A logical run never proves the behaviour of a real network, and a process run never proves the figures of one. The macOS wall does not limit the reading of files, and the digest of an adapter that runs a script is the digest of its interpreter. Reports do not record whether the source tree was changed, only the commit and the digests. A criterion holds for the scenarios and programs it names.
 
 ## Licence
 
