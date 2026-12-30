@@ -6,7 +6,7 @@ tags: [module, sdk, native, javascript]
 
 # PudnSdk
 
-Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `PudnSdk.Model`, `PudnSdk.Problem`, `PudnSdk.Client`, `PudnSdk.Sending`, `PudnSdk.Native.Engine`). The Pudu package is the primary SDK: it runs the engine inside the Pudu program through foreign calls, with no separate process or HTTP between them. Also the C11 session library `packages/sdk/native/pudn_sdk/` (`libpudn_sdk`, ABI 7, `include/pudn_sdk.h`, and the `pudn` command), and the JavaScript package `packages/sdk/js/` (`@chrismichaelps/pudn`).
+Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `PudnSdk.Model`, `PudnSdk.Problem`, `PudnSdk.Client`, `PudnSdk.Sending`, `PudnSdk.Native.Engine`). The Pudu package is the primary SDK: it runs the engine inside the Pudu program through foreign calls, with no separate process or HTTP between them. Also the C11 session library `packages/sdk/native/pudn_sdk/` (`libpudn_sdk`, ABI 8, `include/pudn_sdk.h`, and the `pudn` command), and the JavaScript package `packages/sdk/js/` (`@chrismichaelps/pudn`).
 
 ## Responsibilities
 

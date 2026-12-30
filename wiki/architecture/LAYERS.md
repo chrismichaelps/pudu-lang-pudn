@@ -27,7 +27,7 @@ Every unit in `@root/units.toml` occupies a single numeric rank. A unit at rank 
 | --- | --- | --- | --- |
 | `Pudn` | `packages/core` | `libpudn_accel` (ABI 6, `.dylib`/`.so`) | None |
 | `PudnPlayer` | `packages/player` | `libpudn_player` (ABI 6), `pudn_player`, `pudn_node` | None |
-| `PudnSdk` | `packages/sdk` | `libpudn_sdk` (ABI 7, `.dylib`/`.so`), `pudn` command, `@chrismichaelps/pudn` (JavaScript) | `Pudn`, `PudnPlayer` |
+| `PudnSdk` | `packages/sdk` | `libpudn_sdk` (ABI 8, `.dylib`/`.so`), `pudn` command, `@chrismichaelps/pudn` (JavaScript) | `Pudn`, `PudnPlayer` |
 | `PudnDesktop` | `packages/desktop` | `pudn_open` (files opened from the system, bound by `PudnDesktop.Native.Opened`); `pudn_webview` (`libpudn_webview`, ABI 1) remains in the tree and is not imported by the entry point | None |
 
 ## SDK Module Order

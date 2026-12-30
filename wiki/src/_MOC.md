@@ -13,7 +13,7 @@ Mirror of the 4-package Pudu workspace (`packages/core`, `packages/player`, `pac
 - [[src/Pudn]] (`packages/core/src/Pudn.pudu`) — 10-layer core protocol substrate + `libpudn_accel` ABI 6
   - [[src/Pudn/Node/Runtime]] — Node runtime orchestrator
 - [[src/PudnPlayer]] (`packages/player/src/PudnPlayer.pudu`) — Universal C11 verified player, `pudn_node`, and P0–P5 security labs
-- [[src/PudnSdk]] (`packages/sdk/src/PudnSdk.pudu`) — Pudu SDK that runs the `libpudn_sdk` ABI 7 engine in-process (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `PudnSdk.Problem`, `PudnSdk.Model`, `PudnSdk.Native.Engine`, and `PudnSdk.Client` for a running `pudn` session); also the `pudn` command and JavaScript `@chrismichaelps/pudn`
+- [[src/PudnSdk]] (`packages/sdk/src/PudnSdk.pudu`) — Pudu SDK that runs the `libpudn_sdk` ABI 8 engine in-process (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `PudnSdk.Problem`, `PudnSdk.Model`, `PudnSdk.Native.Engine`, and `PudnSdk.Client` for a running `pudn` session); also the `pudn` command and JavaScript `@chrismichaelps/pudn`
   - [[src/Pudn/Object/Link/ShareLink]] — `pudn://v1/` share links (content-pinned `root` and `meta`, peer and relay hints)
   - [[src/Pudn/Object/PudnFile/Portable]] — portable multi-file `.pudn` descriptor
   - [[src/PudnSdk/Sending]] — sending by code, link, or contact (`PudnSdk.Sending`, `pudn send`, `pudn receive`)
