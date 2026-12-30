@@ -239,7 +239,11 @@ def sending():
             "as people write it": {"text": f" {short[:4].lower()}-{short[4:8]} {short[8:]}".replace("0", "o"), "code": short, "place": place(short)},
             "in a link": {"text": f"pudn://drop/v1/{short}?name=Ana%20B&relay=192.0.2.7:47790&peer=192.0.2.8:47700", "code": short, "place": place(short),
                           "name": "Ana B", "relays": ["192.0.2.7:47790"], "peers": ["192.0.2.8:47700"]},
-            "behind a web address": {"text": f"https://example.org/get#drop/v1/{short}?later=1", "code": short, "place": place(short)}},
+            "behind a web address": {"text": f"https://example.org/get#drop/v1/{short}?later=1", "code": short, "place": place(short)},
+            "to a circle": {"text": f"pudn://drop/v1/{long}?relay=192.0.2.7:47790&circle=1", "code": long, "place": place(long),
+                            "relays": ["192.0.2.7:47790"], "circle": True},
+            "to no circle": {"text": f"pudn://drop/v1/{long}?circle=yes", "code": long, "place": place(long)}},
+        "devices": [{"code": code, "id": digest("PUDN-DEVICE-V1", code)[:16]} for code in (long, code_of("ZYXWVTSRQPNMKJHGFEDCBA987"))],
         "badCodes": {"empty": "", "a wrong symbol": wrong, "one too few": short[1:], "two swapped": short[1] + short[0] + short[2:],
                      "a letter outside the alphabet": "U" + short[1:], "a link without a code": "pudn://drop/v1/"},
         "talk": {

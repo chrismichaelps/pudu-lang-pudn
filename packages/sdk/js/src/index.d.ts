@@ -114,7 +114,8 @@ export interface DropGuest {
 export interface Drop {
   id: string;
   hosts: boolean;
-  way: 'give' | 'take';
+  /** `meet` is a circle of devices. */
+  way: 'give' | 'take' | 'meet';
   state: 'waiting' | 'calling' | 'done' | 'declined' | 'failed' | 'expired' | 'closed';
   code?: string;
   link?: string;
@@ -126,10 +127,22 @@ export interface Drop {
   objects: string[];
   error?: string;
   guests: DropGuest[];
+  /** Of a circle: the others in it, and what they know this session by. */
+  devices?: CircleDevice[];
+  self?: string;
+  /** Of a circle: whether the line to it stands. */
+  here?: boolean;
+  /** The circle whose devices send to this drop. */
+  circle?: string;
+  /** The device of a circle that this drop goes to. */
+  device?: string;
 }
 
+export type DeviceKind = 'phone' | 'tablet' | 'laptop' | 'computer' | 'server' | 'device';
+export interface CircleDevice { id: string; name: string; device: DeviceKind }
+
 export interface Contact { id: string; name?: string; trusted: boolean }
-export interface Board { name: string; drops: Drop[]; contacts: Contact[] }
+export interface Board { name: string; device: DeviceKind; drops: Drop[]; contacts: Contact[] }
 
 export interface GiftOptions {
   /** Absolute paths of files and folders. */
@@ -159,13 +172,17 @@ export class Sending extends Emitter<{ change: [Board] }> {
   refresh(): Promise<Board>;
   open(options?: DropOptions): Promise<Drop>;
   visit(invitation: string, options?: DropOptions): Promise<Drop>;
+  /** Open a circle of devices that see each other, or join the one of a code or link. */
+  circle(invitation?: string, options?: Pick<DropOptions, 'takeUpTo' | 'to' | 'seconds'>): Promise<Drop>;
+  /** Send to a device that is in a circle with this session. */
+  sendTo(device: CircleDevice | string, options: GiftOptions): Promise<Drop>;
   send(contacts: Array<Contact | string>, options: GiftOptions): Promise<Drop[]>;
   accept(guest: DropGuest, options?: { to?: string; remember?: boolean }): Promise<{ ok: true }>;
   decline(guest: DropGuest): Promise<{ ok: true }>;
   close(drop: Drop): Promise<{ ok: true }>;
   change(contact: Contact, changes: { name?: string; trusted?: boolean }): Promise<{ ok: true }>;
   forget(contact: Contact): Promise<{ ok: true }>;
-  introduce(name: string): Promise<{ ok: true }>;
+  introduce(name: string, options?: { device?: DeviceKind }): Promise<{ ok: true }>;
 }
 
 export class PudnClient extends Emitter<ClientEvents> {

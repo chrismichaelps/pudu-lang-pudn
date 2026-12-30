@@ -48,6 +48,16 @@ export class Sending extends Emitter {
   /** Go to somebody who waits, by their code or link. */
   async visit(invitation, options = {}) { return this.#ask('call', { ...requestOf(options), to: invitation }); }
 
+  /** Open a circle of devices that see each other, or join the one of a code or link. */
+  async circle(invitation, options = {}) {
+    return this.#ask(invitation ? 'call' : 'open', { ...requestOf(options), way: 'meet', to: invitation });
+  }
+
+  /** Send to a device that is in a circle with this session. */
+  async sendTo(device, options) {
+    return this.#ask('call', { ...requestOf(options), device: typeof device === 'string' ? device : device.id });
+  }
+
   /** Send to people met before. Each gets it once there, however long that takes within `seconds`. */
   async send(contacts, options) {
     const { drops } = await this.#ask('send', { ...requestOf(options), contacts: contacts.map((one) => (typeof one === 'string' ? one : one.id)) });
@@ -63,6 +73,6 @@ export class Sending extends Emitter {
   change(contact, { name, trusted }) { return this.#ask('contact', { contact: contact.id, name, trusted }); }
   forget(contact) { return this.#ask('forget', { contact: contact.id }); }
 
-  /** What others see when they meet this session. */
-  introduce(name) { return this.#ask('name', { name }); }
+  /** What others see when they meet this session, and what `device` it is on. */
+  introduce(name, { device } = {}) { return this.#ask('name', { name, device }); }
 }

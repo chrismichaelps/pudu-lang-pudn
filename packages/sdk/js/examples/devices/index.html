@@ -1,0 +1,48 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (C) 2026 Chris M. Perez Santiago -->
+<!-- Serve this package's folder and open examples/devices/?relay=<host:port or web address of a relay>. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Your devices</title>
+<link rel="stylesheet" href="style.css">
+<header>
+  <h1>Your devices</h1>
+  <button id="add" class="main">Add a device</button>
+</header>
+<main>
+  <section id="sky" aria-label="Devices that are here">
+    <ul id="devices"></ul>
+    <p id="empty" hidden></p>
+    <div id="self"><span id="self-icon" class="icon"></span><label><span class="quiet">This device</span><input id="name" maxlength="40" autocomplete="off" spellcheck="false"></label></div>
+  </section>
+  <section id="tray" aria-label="What you send">
+    <p id="chosen"></p>
+    <div class="row">
+      <button id="choose">Choose files</button>
+      <label class="wide"><span class="unseen">Message</span><input id="note" maxlength="500" autocomplete="off" placeholder="Write a message"></label>
+      <button id="clear" hidden>Clear</button>
+    </div>
+    <input id="files" type="file" multiple hidden>
+  </section>
+  <section id="arrived" aria-label="What came in" hidden><h2>Received</h2><ul id="arrivals"></ul></section>
+  <p id="news" class="unseen" role="status"></p>
+</main>
+<dialog id="ask" aria-labelledby="ask-title">
+  <h2 id="ask-title"></h2>
+  <p id="ask-note"></p>
+  <ul id="ask-items"></ul>
+  <p class="quiet">Both screens show <strong id="ask-check"></strong></p>
+  <div class="row"><button id="no">Decline</button><button id="yes" class="main">Accept</button></div>
+</dialog>
+<dialog id="invite" aria-labelledby="invite-title">
+  <h2 id="invite-title">Add a device</h2>
+  <p>Point the camera of the other device at this picture, or open the link on it. Whoever has the link can see these devices and send to them.</p>
+  <svg id="picture" role="img" aria-label="QR code of the link" shape-rendering="crispEdges"></svg>
+  <p id="code"></p>
+  <div class="row"><button id="leave">Leave</button><button id="copy">Share link</button><button id="close" class="main">Done</button></div>
+</dialog>
+<script type="module" src="app.js"></script>
+</html>

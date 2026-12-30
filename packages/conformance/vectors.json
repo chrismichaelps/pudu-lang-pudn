@@ -249,8 +249,32 @@
     "text": "https://example.org/get#drop/v1/7K2M9QX4TB04?later=1",
     "code": "7K2M9QX4TB04",
     "place": "b34c3bf1a00c6145f1c0eae0d69b25c0986589379de6367900f28d7affbaac28"
+   },
+   "to a circle": {
+    "text": "pudn://drop/v1/0123456789ABCDEFGHJKMNPQRM?relay=192.0.2.7:47790&circle=1",
+    "code": "0123456789ABCDEFGHJKMNPQRM",
+    "place": "42022223dbbf17b1a6b35a6fa9b8e154fadc217675b31363f5a178f0953747d2",
+    "relays": [
+     "192.0.2.7:47790"
+    ],
+    "circle": true
+   },
+   "to no circle": {
+    "text": "pudn://drop/v1/0123456789ABCDEFGHJKMNPQRM?circle=yes",
+    "code": "0123456789ABCDEFGHJKMNPQRM",
+    "place": "42022223dbbf17b1a6b35a6fa9b8e154fadc217675b31363f5a178f0953747d2"
    }
   },
+  "devices": [
+   {
+    "code": "0123456789ABCDEFGHJKMNPQRM",
+    "id": "8d65f08b1befa671"
+   },
+   {
+    "code": "ZYXWVTSRQPNMKJHGFEDCBA987V",
+    "id": "d55c8cf44cb3817e"
+   }
+  ],
   "badCodes": {
    "empty": "",
    "a wrong symbol": "7K2M9QX4TB05",

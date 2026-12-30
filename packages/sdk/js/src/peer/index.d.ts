@@ -129,3 +129,48 @@ export interface PlaceOptions extends MeetingOptions {
 
 export function openPlace(options: PlaceOptions): Promise<Meeting>;
 export function visitPlace(invitation: string, options?: MeetingOptions): Promise<Meeting>;
+
+export type DeviceKind = 'phone' | 'tablet' | 'laptop' | 'computer' | 'server' | 'device';
+
+/** Another device in a circle. The id is a new one for each visit. */
+export interface Device { id: string; name: string; device: DeviceKind; address: string }
+
+export type CircleState = 'calling' | 'here' | 'closed';
+
+/** Devices that see each other wherever they are, and send to each other directly. */
+export class Circle extends Emitter<{ change: [Circle]; guest: [Guest]; end: ['closed'] }> {
+  readonly state: CircleState;
+  /** The others, without this device. */
+  readonly devices: Device[];
+  /** Whoever sent something here, newest first. */
+  readonly guests: Guest[];
+  /** What the others know this device by. */
+  readonly id: string;
+  readonly device: DeviceKind;
+  readonly code: string;
+  /** For adding another device. */
+  readonly link: string;
+  send(device: Device | string, what: { give?: Created[]; note?: string }): Promise<Meeting>;
+  /** Leave, or end the circle for everybody when this device keeps it. */
+  close(): void;
+}
+
+export interface CircleOptions {
+  /** What the others see. */
+  name?: string;
+  /** Guessed when it is not given. */
+  device?: DeviceKind;
+  relays?: string[];
+  /** Take what holds at most this many bytes without asking. */
+  takeUpTo?: number | null;
+}
+
+export interface KeepOptions extends CircleOptions {
+  relays: string[];
+  /** The code of an earlier circle, to open the same one again. */
+  code?: string;
+  page?: string;
+}
+
+export function openCircle(options: KeepOptions): Promise<Circle>;
+export function joinCircle(invitation: string, options?: CircleOptions): Promise<Circle>;

@@ -13,7 +13,8 @@ const NAME_BYTES = 63;
 const READERS = {
   name: (invite, value) => { invite.name = cleanText(value, NAME_BYTES) || null; },
   relay: (invite, value) => keep(invite.relays, endpoint(value), MAX_LINK_RELAYS),
-  peer: (invite, value) => keep(invite.peers, endpoint(value), MAX_LINK_PEERS)
+  peer: (invite, value) => keep(invite.peers, endpoint(value), MAX_LINK_PEERS),
+  circle: (invite, value) => { invite.circle = value === '1'; }
 };
 
 function keep(list, address, max) {
@@ -34,7 +35,7 @@ export function parseInvite(text) {
   const at = text.indexOf(MARK);
   const rest = at < 0 ? text : text.slice(at + MARK.length).split(/[#\s]/, 1)[0];
   const [code, ...queries] = at < 0 ? [rest] : rest.split('?');
-  const invite = { code: readCode(code), name: null, relays: [], peers: [] };
+  const invite = { code: readCode(code), name: null, relays: [], peers: [], circle: false };
   for (const pair of queries.join('?').split('&')) {
     const cut = pair.indexOf('=');
     const key = pair.slice(0, Math.max(0, cut));
@@ -44,11 +45,12 @@ export function parseInvite(text) {
 }
 
 /** Write an invitation. `page` puts it behind the # of a web address, which the web server never sees. */
-export function formatInvite({ code, name, relays = [], peers = [] }, { page } = {}) {
+export function formatInvite({ code, name, relays = [], peers = [], circle = false }, { page } = {}) {
   const hints = [
     ...(name ? [`name=${encodeURIComponent(name)}`] : []),
     ...relays.map((relay) => `relay=${relay}`),
-    ...peers.map((peer) => `peer=${peer}`)
+    ...peers.map((peer) => `peer=${peer}`),
+    ...(circle ? ['circle=1'] : [])
   ];
   const body = `${MARK}${readCode(code)}${hints.length > 0 ? `?${hints.join('&')}` : ''}`;
   return page ? `${page.split('#', 1)[0]}#${body}` : `pudn://${body}`;

@@ -18,3 +18,4 @@ export { formatInvite, parseInvite } from './invite/link.js';
 export { placeOf } from './invite/root.js';
 export { parseLink } from './link/parse.js';
 export { formatLink } from './link/format.js';
+export { qrPath, qrSquares } from './qr/index.js';

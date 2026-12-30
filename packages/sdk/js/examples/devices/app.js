@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+// Devices that see each other wherever they are, in any browser. The first one keeps the circle,
+// and the others join it by its picture or link.
+
+import { formatInvite, parseInvite, qrPath, readCode } from '../../src/format/index.js';
+import { joinCircle, openCircle } from '../../src/peer/index.js';
+import { receive } from './arrivals.js';
+import { createIcon, drawPath } from './icons.js';
+import { Sky } from './sky.js';
+import { choose, gifts, isEmpty, pick } from './tray.js';
+import { element, say } from './words.js';
+
+const STORE = 'pudn-circle';
+const page = location.href.split('#', 1)[0];
+const relays = new URLSearchParams(location.search).getAll('relay');
+const kept = JSON.parse(localStorage.getItem(STORE) ?? '{}');
+const NAMES = [[/iPhone/, 'iPhone'], [/iPad/, 'iPad'], [/Android/, 'Android'], [/Macintosh/, 'Mac'], [/Windows/, 'Windows PC'], [/Linux/, 'Linux PC']];
+let circle = null;
+
+const keep = (facts) => localStorage.setItem(STORE, JSON.stringify(Object.assign(kept, facts)));
+const guessName = () => NAMES.find(([mark]) => mark.test(navigator.userAgent))?.[1] ?? 'My device';
+const linkOf = () => formatInvite({ ...parseInvite(circle.link), circle: true }, { page });
+
+async function send(device) {
+  try {
+    sky.follow(device, await circle.send(device, await gifts()));
+  } catch (error) {
+    element('chosen').textContent = error.message;
+    say(error.message);
+  }
+}
+
+const sky = new Sky((device, dropped) => {
+  if (dropped) choose(dropped);
+  if (isEmpty()) pick(() => void send(device));
+  else void send(device);
+});
+
+function draw() {
+  sky.show(circle.devices, circle.state === 'here'
+    ? 'Nobody else is here yet. Add a device and it appears, wherever it is.'
+    : 'Looking for your devices. The one that began this has to be open.');
+}
+
+function showInvite() {
+  const link = linkOf();
+  const { size, path } = qrPath(link);
+  element('picture').setAttribute('viewBox', `0 0 ${size} ${size}`);
+  element('picture').replaceChildren(drawPath(path));
+  element('code').textContent = circle.code;
+  element('invite').showModal();
+}
+
+async function start() {
+  const options = { name: kept.name, relays: [...relays] };
+  const before = circle;
+  circle = null;
+  element('add').disabled = true;
+  before?.close();
+  try {
+    circle = kept.joined ? await joinCircle(kept.joined, options) : await openCircle({ ...options, code: kept.code, page });
+    if (!kept.joined) keep({ code: readCode(circle.code) });
+    element('add').disabled = false;
+    circle.on('change', draw);
+    circle.on('guest', receive);
+    draw();
+  } catch (error) {
+    sky.show([], error.message);
+  }
+}
+
+element('name').onchange = () => { keep({ name: element('name').value.trim() || guessName() }); element('name').value = kept.name; void start(); };
+element('add').onclick = showInvite;
+element('close').onclick = () => element('invite').close();
+element('copy').onclick = async () => {
+  const url = linkOf();
+  if (navigator.share) await navigator.share({ url }).catch(() => {});
+  else await navigator.clipboard.writeText(url).then(() => { element('copy').textContent = 'Copied'; }, () => {});
+};
+element('leave').onclick = () => {
+  circle.close();
+  keep({ joined: undefined, code: undefined });
+  location.reload();
+};
+
+/* A file that misses a device must not open in place of this page */
+for (const event of ['dragover', 'drop']) addEventListener(event, (one) => one.preventDefault());
+/* An invitation opened in this page already, or behind it when it loads */
+function follow() {
+  if (!location.hash.includes('drop/v1/')) return false;
+  try {
+    parseInvite(location.href);
+    keep({ joined: location.href, code: undefined });
+  } catch (error) {
+    say(error.message);
+  }
+  history.replaceState(null, '', page);
+  return true;
+}
+addEventListener('hashchange', () => { if (follow()) void start(); });
+
+if (!kept.name) keep({ name: guessName() });
+element('name').value = kept.name;
+follow();
+/* Two pages of one browser would take the same place from each other */
+const alone = navigator.locks ? new Promise((resolve) => void navigator.locks.request(STORE, { ifAvailable: true }, (lock) => {
+  resolve(lock !== null);
+  return lock ? new Promise(() => {}) : null;
+})) : true;
+if (await alone) {
+  await start();
+  element('self-icon').append(createIcon(circle?.device ?? 'device'));
+} else {
+  sky.show([], 'Your devices are open in another tab of this browser.');
+  element('add').disabled = true;
+}

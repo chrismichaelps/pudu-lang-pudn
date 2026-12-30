@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createDescriptor, formatLink, parseDescriptor, parseInvite, parseLink, placeOf, PudnFormatError } from '../../src/format/index.js';
 import { sha256Hex } from '../../src/format/encoding/digest.js';
+import { deviceId } from '../../src/peer/sending/device.js';
 import { CHECK_LABEL, commitTo, digitsOf } from '../../src/peer/sending/greeting.js';
 import { sealOf } from '../../src/peer/sending/offer.js';
 import { greet, welcome } from '../../src/peer/wire/handshake.js';
@@ -102,12 +103,13 @@ test('both ciphers seal and open the published frames', () => {
 });
 
 test('codes lead to the published places, and a talk has the published digits', async () => {
-  const { codes, badCodes, talk } = vectors.sending;
-  for (const [title, { text, code, place, name = null, relays = [], peers = [] }] of Object.entries(codes)) {
-    assert.deepEqual(parseInvite(text), { code, name, relays, peers }, title);
+  const { codes, badCodes, devices, talk } = vectors.sending;
+  for (const [title, { text, code, place, name = null, relays = [], peers = [], circle = false }] of Object.entries(codes)) {
+    assert.deepEqual(parseInvite(text), { code, name, relays, peers, circle }, title);
     assert.equal(await placeOf(code), place, title);
   }
   for (const [title, text] of Object.entries(badCodes)) assert.throws(() => parseInvite(text), PudnFormatError, title);
+  for (const { code, id } of devices) assert.equal(await deviceId(code), id);
   assert.equal(await commitTo(talk.callerNumber), talk.commit);
   const ends = [talk.clientToServerKey, talk.serverToClientKey, talk.callerNumber, talk.hostNumber];
   assert.equal(digitsOf(await sha256Hex([CHECK_LABEL, ...ends].join('|'))), talk.check);

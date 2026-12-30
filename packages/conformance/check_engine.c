@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include "engine.h"
+#include "circle.h"
 #include "invite.h"
 #include "pudn_accel.h"
 
@@ -238,12 +239,17 @@ static void check_sending(const pudn_json_doc *doc) {
     const char *name = pudn_json_str(doc, n, "name");
     int ok = sdk_invite_read(pudn_json_str(doc, n, "text"), &invite) == PUDN_SDK_OK && strcmp(invite.code, pudn_json_str(doc, n, "code")) == 0;
     expect(ok && strcmp(invite.hints.name, name != NULL ? name : "") == 0 && (pudn_json_get(doc, n, "relays") == NULL ? invite.hints.relay_count == 0u : same_list(doc, n, "relays", invite.hints.relays[0], sizeof(invite.hints.relays[0]), invite.hints.relay_count)) &&
-           (pudn_json_get(doc, n, "peers") == NULL ? invite.hints.peer_count == 0u : same_list(doc, n, "peers", invite.hints.peers[0], sizeof(invite.hints.peers[0]), invite.hints.peer_count)), "code", invite.code);
+           (pudn_json_get(doc, n, "peers") == NULL ? invite.hints.peer_count == 0u : same_list(doc, n, "peers", invite.hints.peers[0], sizeof(invite.hints.peers[0]), invite.hints.peer_count)) && invite.circle == (pudn_json_get(doc, n, "circle") != NULL), "code", invite.code);
     expect(ok && sdk_invite_root(invite.code, root) == PUDN_SDK_OK && strcmp(root, pudn_json_str(doc, n, "place")) == 0, "place of a code", invite.code);
   }
   for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, sending, "badCodes")); n != NULL; n = pudn_json_next(doc, n)) {
     sdk_invite invite;
     expect(sdk_invite_read(n->text, &invite) != PUDN_SDK_OK, "refused code", n->text);
+  }
+  for (const pudn_json_node *n = pudn_json_first(doc, pudn_json_get(doc, sending, "devices")); n != NULL; n = pudn_json_next(doc, n)) {
+    char id[PUDN_SDK_ID_BYTES];
+    circle_id(pudn_json_str(doc, n, "code"), id);
+    expect(strcmp(id, pudn_json_str(doc, n, "id")) == 0, "id of a device", id);
   }
 }
 

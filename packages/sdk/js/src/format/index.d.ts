@@ -72,7 +72,8 @@ export function parseDescriptor(source: string | ArrayBuffer | Uint8Array, expec
 export function parseLink(uri: string): ShareLink;
 export function formatLink(link: Pick<ShareLink, 'merkleRoot'> & Partial<ShareLink>): string;
 
-export interface Invite { code: string; name: string | null; relays: string[]; peers: string[] }
+/** `circle` is true when it leads to a circle of devices. */
+export interface Invite { code: string; name: string | null; relays: string[]; peers: string[]; circle: boolean }
 
 /** Text of others, fit to be shown: at most `max` bytes. */
 export function cleanText(text: unknown, max: number, options?: { lines?: boolean }): string;
@@ -80,6 +81,11 @@ export function createCode(options?: { staysOpen?: boolean }): string;
 export function readCode(text: string): string;
 export function showCode(code: string): string;
 export function parseInvite(text: string): Invite;
-export function formatInvite(invite: { code: string; name?: string | null; relays?: string[]; peers?: string[] }, options?: { page?: string }): string;
+export function formatInvite(invite: { code: string; name?: string | null; relays?: string[]; peers?: string[]; circle?: boolean }, options?: { page?: string }): string;
 /** The place a code leads to, as 64 hexadecimal digits. */
 export function placeOf(code: string): Promise<string>;
+
+/** The squares of a QR code, as rows, true for dark. It needs four light squares around it. */
+export function qrSquares(text: string): boolean[][];
+/** The same as the path of an SVG picture whose view box is `size` wide and high, with the light edge. */
+export function qrPath(text: string): { size: number; path: string };

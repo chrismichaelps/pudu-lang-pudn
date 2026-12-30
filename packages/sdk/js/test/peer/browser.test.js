@@ -45,6 +45,17 @@ try {
 
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+/** Helpers of the browser write to its profile for a moment after it is gone. */
+async function clear(work, tries = 50) {
+  try {
+    rmSync(work, { recursive: true, force: true });
+  } catch (error) {
+    if (tries === 0) throw error;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await clear(work, tries - 1);
+  }
+}
+
 const listen = (server) => new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 
 test('a page downloads from a session, and a session from a page', { skip: !browser, timeout: 90_000 }, async (t) => {
@@ -89,7 +100,7 @@ test('a page downloads from a session, and a session from a page', { skip: !brow
     ...(process.env.CI ? ['--no-sandbox'] : []), `--user-data-dir=${join(work, 'profile')}`, `http://127.0.0.1:${port}/`], { stdio: 'ignore' });
   t.after(() => new Promise((resolve) => { running.once('exit', resolve); running.kill(); }));
   /* Last, because these run in the order in which they are named */
-  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }));
+  t.after(() => clear(work));
 
   const page = await answer;
   assert.equal(page.error, undefined);

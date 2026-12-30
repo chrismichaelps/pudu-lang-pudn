@@ -76,9 +76,10 @@ test('codes and invitations', async () => {
     for (let i = 0; i < code.length; i++) assert.throws(() => readCode(code.slice(0, i) + (code[i] === '7' ? '8' : '7') + code.slice(i + 1)));
   }
   assert.equal(readCode('oloo-oooo-ooo3'), '010000000003');
-  const invite = { code: '010000000003', name: 'A b', relays: ['10.0.0.1:5'], peers: [] };
+  const invite = { code: '010000000003', name: 'A b', relays: ['10.0.0.1:5'], peers: [], circle: false };
   assert.deepEqual(parseInvite(formatInvite(invite)), invite);
   assert.deepEqual(parseInvite(formatInvite(invite, { page: 'https://example.org/get#old' })), invite);
+  assert.equal(parseInvite(formatInvite({ ...invite, circle: true })).circle, true);
   assert.match(formatInvite(invite, { page: 'https://example.org/get' }), /^https:\/\/example\.org\/get#drop\/v1\//);
   assert.match(await placeOf('010000000003'), /^[0-9a-f]{64}$/);
   assert.equal(cleanText('a\u001b[2Jb\u202ec\nd', 15), 'a[2Jbcd');

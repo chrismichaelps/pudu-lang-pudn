@@ -8,25 +8,17 @@ import { createCode, showCode } from '../../format/invite/code.js';
 import { formatInvite, parseInvite } from '../../format/invite/link.js';
 import { placeOf } from '../../format/invite/root.js';
 import { hostCreated, openRemote } from '../object.js';
-import { attend, meet } from '../relay.js';
-import { acceptChannel, openChannel } from '../wire/channel.js';
 import { Gifts } from './gifts.js';
 import { greetCaller, greetHost } from './greeting.js';
 import { Guest } from './guest.js';
-import { Line, TalkEnd } from './line.js';
+import { TalkEnd } from './line.js';
+import { Place } from './place.js';
 import { createWay } from './ways.js';
 
 const ONE_HOUR_S = 3600;
 const MAX_GUESTS = 16;
-const RETRY_MIN_MS = 1000;
-const RETRY_MAX_MS = 8000;
 const BUSY = 'Somebody else is there right now.';
 const GUEST_ENDS = { declined: 'declined', refused: 'failed', broken: 'failed' };
-
-const pause = (ms, signal) => new Promise((resolve) => {
-  const timer = setTimeout(resolve, ms);
-  signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
-});
 
 /**
  * A meeting with somebody, wherever they are. Emits `guest` for each person who is there, and
@@ -39,13 +31,14 @@ export class Meeting extends Emitter {
   #gifts;
   #door = new AbortController();
   #work = new AbortController();
-  #lines = new Set();
+  #place;
   #live = 0;
   #expires = null;
 
   constructor(runtime, { give = [], note = '', name = '', relays = [], uses = 1, seconds = ONE_HOUR_S, confirm = false, takeUpTo = null }) {
     super();
     this.#runtime = runtime;
+    this.#place = new Place(runtime);
     this.#way = give.length > 0 || note ? 'give' : 'take';
     this.#terms = { note, name, relays, uses: uses === 0 ? Infinity : uses, confirm, takeUpTo: allowanceOf(takeUpTo) };
     this.#gifts = new Gifts(give, relays, (created, at) => hostCreated(runtime, created, at));
@@ -93,17 +86,6 @@ export class Meeting extends Emitter {
     return 'passed';
   }
 
-  async #with(carrier, shake, root, act) {
-    const line = new Line(await shake(carrier, root, this.#runtime.aead));
-    this.#lines.add(line);
-    try {
-      return await act(line);
-    } finally {
-      this.#lines.delete(line);
-      line.close();
-    }
-  }
-
   async #receive(line) {
     const hello = await line.hear();
     if (hello.say !== 'hello') return;
@@ -118,34 +100,17 @@ export class Meeting extends Emitter {
   /** Wait at a new place, at every relay, until enough people came. */
   async host({ staysOpen, page }) {
     const { relays, name } = this.#terms;
-    if (relays.length === 0) throw new PudnError('meeting somebody needs a relay');
     const code = createCode({ staysOpen });
     const root = await placeOf(code);
     this.code = showCode(code);
     this.link = formatInvite({ code, name, relays: relays.filter((relay) => !relay.includes('/')) }, { page });
-    const offered = relays.map((relay) => new Promise((resolve, reject) => void this.#attend(relay, root, resolve, reject)));
     try {
-      await Promise.any(offered);
-    } catch (cause) {
+      await this.#place.wait(relays, root, this.#door.signal, (line) => this.#receive(line));
+    } catch (error) {
       this.close();
-      throw new PudnError('no relay could be reached', { cause });
+      throw error;
     }
     return this;
-  }
-
-  async #attend(relay, root, onOffered, onFailed) {
-    const { signal } = this.#door;
-    while (!signal.aborted) {
-      try {
-        await attend((s) => this.#runtime.dialRelay(relay, s), root, signal, {
-          onOffered,
-          onCaller: (carrier) => void this.#with(carrier, acceptChannel, root, (line) => this.#receive(line)).catch(() => {})
-        });
-      } catch (error) {
-        onFailed(error);
-      }
-      await pause(RETRY_MIN_MS, signal);
-    }
   }
 
   /** Go to the place of somebody else, again and again until they are there. */
@@ -153,40 +118,23 @@ export class Meeting extends Emitter {
     const invite = parseInvite(text);
     const { relays } = this.#terms;
     for (const relay of invite.relays) if (!relays.includes(relay)) relays.push(relay);
-    const ways = [
-      ...(this.#runtime.canDial ? invite.peers.map((peer) => (s) => this.#runtime.dialPeer(peer, s)) : []),
-      ...relays.map((relay) => (s, root) => meet((t) => this.#runtime.dialRelay(relay, t), root, s))
-    ];
-    if (ways.length === 0) throw new PudnError('meeting somebody needs a relay');
+    const ways = this.#place.waysTo({ peers: invite.peers, relays });
     this.state = 'calling';
-    void this.#call(await placeOf(invite.code), ways);
+    void this.#place.visit(ways, await placeOf(invite.code), this.#door.signal, (line) => this.#call(line));
     return this;
   }
 
-  async #call(root, ways) {
-    const { signal } = this.#door;
-    for (let delay = RETRY_MIN_MS; !signal.aborted; delay = Math.min(delay * 2, RETRY_MAX_MS)) {
-      for (const dial of ways) {
-        if (signal.aborted) break;
-        try {
-          const carrier = await dial(signal, root);
-          const end = await this.#with(carrier, openChannel, root, (line) =>
-            this.#talk(line, () => greetHost(line, this.#way, this.#terms)));
-          if (end === 'declined') this.#finish('declined');
-          if (end === 'refused') this.#finish('failed');
-        } catch {
-          /* Nobody is there this way, or not yet */
-        }
-      }
-      await pause(delay, signal);
-    }
+  async #call(line) {
+    const end = await this.#talk(line, () => greetHost(line, this.#way, this.#terms));
+    if (end === 'declined') this.#finish('declined');
+    if (end === 'refused') this.#finish('failed');
   }
 
   /** End everything, also what is still moving. */
   close() {
     this.#finish('closed');
     this.#work.abort(new PudnError('the meeting was closed'));
-    for (const line of this.#lines) line.close();
+    this.#place.close();
     for (const { objects } of this.guests) for (const object of objects) object.close();
     this.#gifts.close();
   }
