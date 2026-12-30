@@ -139,11 +139,12 @@ def get(link, folder):
     host, port = q["peer"][0].rsplit(":", 1)
     conn = Conn(socket.create_connection((host, int(port)), 10), True, root)
     conn.send(DESC, (root + (meta if conn.maps else "")).encode())
-    raw, more = b"", 1
+    raw, more = bytearray(), 1
     while more:
         kind, part = conn.recv()
         assert kind == DESC and part and len(raw) < 16 << 20
-        more, raw = part[0], raw + part[1:]
+        more = part[0]
+        raw += part[1:]
     assert sha(raw) == meta, "descriptor does not match the link"
     d = json.loads(raw)
     digests = [b["digestHex"] for b in d["blocks"]]
