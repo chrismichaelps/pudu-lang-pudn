@@ -13,7 +13,7 @@
 #define WORDS_MOST 48u
 #define ENV_MOST 24u
 
-const char *const COMMAND_NAMES[] = { "daemon", "share", "fetch", "relay", "directory", "box", "circle", "stop", NULL };
+const char *const COMMAND_NAMES[] = { "daemon", "share", "fetch", "relay", "directory", "box", "circle", "publish", "withdraw", "end", "stop", NULL };
 
 /* A program without a folder in its name is looked for where the shell would look */
 static int find_program(const char *folder, const char *program, char out[LAB_PATH_BYTES]) {

@@ -96,7 +96,7 @@ static void revocation(const world *w, int ending, finding *out) {
   (void)w;
   (void)ending;
   out->status = CHECK_UNSUPPORTED;
-  (void)lab_format(out->detail, sizeof(out->detail), "the protocol has no revocation: whoever has a link keeps the access it gives");
+  (void)lab_format(out->detail, sizeof(out->detail), "whoever has the link of an object keeps the access it gives; a channel can take back, and pssl security tries that");
 }
 
 static const invariant_check CHECKS[INVARIANT_COUNT] = {

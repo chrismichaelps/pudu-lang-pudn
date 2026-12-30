@@ -22,7 +22,7 @@
 #define WIRE_JOIN 37u
 #define WIRE_ENDPOINT 256u
 
-typedef enum { KIND_HAVE = 1, KIND_GETB, KIND_BLOCK, KIND_PEX, KIND_REG, KIND_BYE, KIND_DESC, KIND_MAP, KIND_DROP } frame_kind;
+typedef enum { KIND_HAVE = 1, KIND_GETB, KIND_BLOCK, KIND_PEX, KIND_REG, KIND_BYE, KIND_DESC, KIND_MAP, KIND_DROP, KIND_NOTE } frame_kind;
 #define CAP_SEALED 1u
 #define CAP_PACKED 2u
 #define CAP_PEX 8u
@@ -158,6 +158,28 @@ int drop_say(wire_session *session, const char *text, size_t len, uint64_t deadl
 json *drop_hear(wire_session *session, uint64_t deadline);
 /* Greets as the one who came; false_number shows another number than the one it promised */
 int drop_greet(wire_session *session, const char *way, const char *name, int false_number, char check[7], uint64_t deadline);
+
+/* Channels: a link that stays while what it leads to changes */
+#define NOTICE_MARK 16u
+#define NOTICE_NUMBER 33u              /* Where things are in a notice */
+#define NOTICE_ROOT 57u
+#define NOTICE_META 89u
+#define NOTICE_LEAST 199u
+#define NOTICE_MOST 518u
+#define NOTICE_IS_CURRENT 1u
+#define NOTICE_IS_WITHDRAWN 2u
+#define NOTICE_IS_ENDED 3u
+typedef struct {
+  uint8_t kind;
+  uint64_t number;
+  char root[65];
+  char meta[65];
+} wire_notice;
+/* Where those who have this link meet. -1 when it is no link of a channel. */
+int channel_place(const char *link, char out[65]);
+int notice_look(const uint8_t *data, size_t len, wire_notice *out);
+/* Shows a notice, or none, and hears the best one of the other side. -1 without an answer. */
+int channel_show(wire_session *session, lab_random *random, const uint8_t *notice, size_t len, lab_text *out, uint64_t deadline);
 
 /* Runs the published examples. Each finding goes to the caller. status: 1 fits, 0 does not, -1 not judged here */
 typedef void (*vector_finding)(void *context, const char *name, int status, const char *detail);

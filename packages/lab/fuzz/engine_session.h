@@ -14,8 +14,10 @@
 void fuzz_calls(const uint8_t *data, size_t len);
 void fuzz_directory(const uint8_t *data, size_t len);
 void fuzz_edits(const uint8_t *data, size_t len);
+void fuzz_kept_channels(const uint8_t *data, size_t len);
 void fuzz_kept_drops(const uint8_t *data, size_t len);
 void fuzz_kept_objects(const uint8_t *data, size_t len);
+void fuzz_notice(const uint8_t *data, size_t len);
 void fuzz_requests(const uint8_t *data, size_t len);
 void fuzz_replies(const uint8_t *data, size_t len);
 void fuzz_talk(const uint8_t *data, size_t len);

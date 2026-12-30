@@ -324,6 +324,38 @@ static void sendings(const teller *t, const json *all) {
   }
 }
 
+/* Whether the notice is signed is not judged here, only where things are in it */
+static void channels(const teller *t, const json *all) {
+  const json *group = json_get(all, "channels");
+  const json *notices = json_get(group, "notices");
+  const json *links = json_get(group, "links");
+  const json *bad = json_get(group, "badLinks");
+  char place[65];
+
+  for (const json *n = notices != NULL ? notices->first : NULL; n != NULL; n = n->next) {
+    static const char *const KINDS[] = { "", "current", "withdrawn", "ended" };
+    const char *text = json_str(n, "bytes", "");
+    const json *want = json_get(n, "parsed");
+    size_t len = strlen(text) / 2u;
+    uint8_t bytes[NOTICE_MOST];
+    wire_notice read;
+    int ok = len <= sizeof(bytes) && lab_unhex(text, len, bytes) == 0 && notice_look(bytes, len, &read) == 0 && read.kind < LAB_COUNT(KINDS);
+    const char *root = json_str(want, "root", "");
+
+    ok = ok && strcmp(KINDS[read.kind], json_str(want, "kind", "")) == 0 && (uint64_t)json_num(want, "number", 0.0) == read.number &&
+         (root[0] == '\0' ? strspn(read.root, "0") == 64u : strcmp(read.root, root) == 0);
+    judge(t, "notice", n->key, ok, "read as it should be");
+  }
+
+  for (const json *l = links != NULL ? links->first : NULL; l != NULL; l = l->next) {
+    judge(t, "link of a channel", l->key, channel_place(json_str(l, "text", ""), place) == 0 && strcmp(place, json_str(group, "place", "")) == 0, "read, and its place derived");
+  }
+
+  for (const json *l = bad != NULL ? bad->first : NULL; l != NULL; l = l->next) {
+    judge(t, "refused link of a channel", l->key, channel_place(l->text, place) != 0, "must not be taken");
+  }
+}
+
 int vectors_check(const char *path, vector_finding tell, void *context, char why[160]) {
   teller t = { tell, context };
   json *all = json_load(path, why);
@@ -337,6 +369,7 @@ int vectors_check(const char *path, vector_finding tell, void *context, char why
   sessions(&t, all);
   meetings(&t, all);
   sendings(&t, all);
+  channels(&t, all);
   json_free(all);
 
   return 0;

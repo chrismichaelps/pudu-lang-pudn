@@ -16,6 +16,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "channel.h"
 #include "drop.h"
 #include "engine.h"
 #include "engine_session.h"
@@ -99,6 +100,7 @@ static pudn_session *new_session(void) {
 }
 
 static void free_session(pudn_session *s) {
+  sdk_channels_close(s);
   sdk_drops_close(s);
 
   while (s->objects != NULL) {
@@ -120,7 +122,7 @@ static void free_session(pudn_session *s) {
 }
 
 static void forget_kept(void) {
-  static const char *const LEAVES[] = { "session.json", "session.json.damaged", "drop.json", "drop.json.damaged" };
+  static const char *const LEAVES[] = { "session.json", "session.json.damaged", "drop.json", "drop.json.damaged", "channels.json", "channels.json.damaged" };
 
   prepare_folder();
 
@@ -173,6 +175,7 @@ static pudn_session *back_from_disk(void) {
 
   PROMISE(sdk_persist_load(s) == PUDN_SDK_OK);
   PROMISE(sdk_drops_open(s) == PUDN_SDK_OK);
+  PROMISE(sdk_channels_open(s) == PUDN_SDK_OK);
 
   return s;
 }
@@ -194,6 +197,7 @@ static void restore(const char *leaf, const uint8_t *data, size_t len, int32_t (
 
   if (sdk_persist_save(s) == PUDN_SDK_OK) {
     s->drops->dirty = 1;
+    s->channels->dirty = 1;
     free_session(s);
     s = back_from_disk();
     PROMISE(s->object_count == count);
@@ -208,6 +212,31 @@ static void restore(const char *leaf, const uint8_t *data, size_t len, int32_t (
 void fuzz_kept_objects(const uint8_t *data, size_t len) { restore("session.json", data, len, pudn_session_objects_json); }
 
 void fuzz_kept_drops(const uint8_t *data, size_t len) { restore("drop.json", data, len, pudn_session_drops_json); }
+
+void fuzz_kept_channels(const uint8_t *data, size_t len) { restore("channels.json", data, len, pudn_session_channels_json); }
+
+/* What is read has one form only, and nobody without the key can write it */
+void fuzz_notice(const uint8_t *data, size_t len) {
+  static const uint8_t SEED[32] = { 7u };
+  uint8_t again[NOTICE_MOST_BYTES];
+  notice first;
+  notice second;
+
+  if (!notice_read(data, len, &first)) {
+    return;
+  }
+
+  second = first;
+
+  size_t size = notice_sign(&second, SEED, again);
+
+  /* The key is another one, and with it the signature */
+  PROMISE(size == len && again[0] == data[0] && memcmp(again + 33u, data + 33u, len - 33u - NOTICE_SEAL_BYTES) == 0);
+  PROMISE(notice_read(again, size, &second) && second.number == first.number && strcmp(second.root, first.root) == 0 && strcmp(second.name, first.name) == 0);
+  PROMISE(notice_is_signed(again, size));
+  PROMISE(!notice_beats(data, len, data, len));
+  PROMISE(memcmp(again, data, len) == 0 || notice_beats(again, size, data, len) != notice_beats(data, len, again, size));
+}
 
 /* Whatever the list of changed bytes says, it changes only bytes that are there */
 void fuzz_edits(const uint8_t *data, size_t len) {
@@ -492,10 +521,18 @@ static void speak_of_drops(call *c) {
   (void)pudn_session_drop(c->session, ACTIONS[(uint64_t)c->number % (sizeof(ACTIONS) / sizeof(ACTIONS[0]))], c->words[0], &c->told);
 }
 
+static void speak_of_channels(call *c) {
+  static const char *const ACTIONS[] = { "open", "publish", "withdraw", "end", "secret", "follow", "change", "fetch", "check", "forget", "nothing" };
+
+  (void)pudn_session_channel(c->session, ACTIONS[(uint64_t)c->number % (sizeof(ACTIONS) / sizeof(ACTIONS[0]))], c->words[0], &c->told);
+}
+
+static void channels(call *c) { (void)pudn_session_channels_json(c->session, &c->told); }
+
 static void drops(call *c) { (void)pudn_session_drops_json(c->session, &c->told); }
 
 static void (*const CALLS[])(call *c) = {
-  add_link, add_descriptor, add_peer, add_source, choose, read_some, stream, files, describe, share, watch, take_away, speak_of_drops, drops
+  add_link, add_descriptor, add_peer, add_source, choose, read_some, stream, files, describe, share, watch, take_away, speak_of_drops, drops, speak_of_channels, channels
 };
 
 static void leave_one(pudn_session *s) {

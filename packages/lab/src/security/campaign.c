@@ -40,8 +40,27 @@ typedef struct {
 } started;
 
 const lab_attack *attack_at(uint32_t index) {
-  return index < ATTACK_COUNT ? &ATTACK_LIST[index] : index - ATTACK_COUNT < SENDING_ATTACK_COUNT ? &SENDING_ATTACKS[index - ATTACK_COUNT] : NULL;
+  const struct { const lab_attack *list; uint32_t count; } LISTS[] = {
+    { ATTACK_LIST, ATTACK_COUNT }, { SENDING_ATTACKS, SENDING_ATTACK_COUNT }, { CHANNEL_ATTACKS, CHANNEL_ATTACK_COUNT }
+  };
+
+  for (uint32_t i = 0u; i < LAB_COUNT(LISTS); ++i) {
+    if (index < LISTS[i].count) {
+      return &LISTS[i].list[index];
+    }
+
+    index -= LISTS[i].count;
+  }
+
+  return NULL;
 }
+
+/* The command that makes what somebody attacks, after the daemon runs */
+static const command_kind JOBS[VICTIM_COUNT] = {
+  [VICTIM_PEER] = COMMAND_SHARE, [VICTIM_GATEWAY] = COMMAND_SHARE, [VICTIM_BOX] = COMMAND_BOX, [VICTIM_CIRCLE] = COMMAND_CIRCLE, [VICTIM_CHANNEL] = COMMAND_PUBLISH
+};
+
+static int has_place(victim_kind kind) { return kind == VICTIM_BOX || kind == VICTIM_CIRCLE || kind == VICTIM_CHANNEL; }
 
 static adapter_values values_of(const campaign *c, const started *s) {
   adapter_values v = {
@@ -108,6 +127,14 @@ static int wait_ready(const campaign *c, started *s, lab_process *process, comma
     }
   }
 
+  if (found && kind == COMMAND_PUBLISH) {
+    found = lab_format(s->invite, sizeof(s->invite), "%s", strstr(line, adapter_ready(c->adapter, kind))) && channel_place(s->invite, s->place) == 0;
+
+    if (!found) {
+      (void)lab_format(why, 256u, "the %s command of %s showed no link that can be read", COMMAND_NAMES[kind], c->adapter->name);
+    }
+  }
+
   lab_free(line);
 
   return found ? 0 : -1;
@@ -119,8 +146,8 @@ static int begin(const campaign *c, victim_kind kind, started *s, char why[256])
   char leaf[32];
   command_kind service = kind == VICTIM_RELAY ? COMMAND_RELAY : kind == VICTIM_DIRECTORY ? COMMAND_DIRECTORY : COMMAND_DAEMON;
   int meets = service != COMMAND_DAEMON;
-  int waits = kind == VICTIM_BOX || kind == VICTIM_CIRCLE;
-  command_kind job = kind == VICTIM_BOX ? COMMAND_BOX : kind == VICTIM_CIRCLE ? COMMAND_CIRCLE : COMMAND_SHARE;
+  int waits = has_place(kind);
+  command_kind job = JOBS[kind];
 
   memset(s, 0, sizeof(*s));
 
@@ -205,6 +232,10 @@ static int still_serves(const campaign *c, const started *s, victim_kind kind) {
 
   if (kind == VICTIM_BOX || kind == VICTIM_CIRCLE) {
     return sending_serves(s->port, s->place, kind, &c->object, deadline);
+  }
+
+  if (kind == VICTIM_CHANNEL) {
+    return channel_serves(s->port, s->place, deadline);
   }
 
   lab_text got = { NULL, 0u, 0u };
@@ -308,6 +339,26 @@ static void lure(campaign *c, const lab_attack *attack, started *s, victim *v) {
   }
 }
 
+typedef struct {
+  const campaign *campaign;
+  started *started;
+} owner;
+
+static int order_of(void *who, command_kind kind) {
+  const owner *o = (const owner *)who;
+  adapter_values values = values_of(o->campaign, o->started);
+  char why[256];
+  lab_process *p = adapter_can(o->campaign->adapter, kind) ? adapter_start(o->campaign->adapter, kind, &values, &o->campaign->limits, 0, NULL, why) : NULL;
+  int ok = p != NULL && process_wait(p, READY) == PROCESS_EXITED && process_status(p) == 0;
+
+  if (p != NULL) {
+    (void)process_stop(p, LAB_SECOND);
+    process_free(p);
+  }
+
+  return ok ? 0 : -1;
+}
+
 static void run_one(campaign *c, const lab_attack *attack) {
   started s;
   victim v;
@@ -335,6 +386,11 @@ static void run_one(campaign *c, const lab_attack *attack) {
   memcpy(v.invite, s.invite, sizeof(v.invite));
   memcpy(v.place, s.place, sizeof(v.place));
   v.random = lab_random_from(c->seed, attack->name);
+
+  owner who = { c, &s };
+
+  v.order = order_of;
+  v.who = &who;
 
   if (attack->run != NULL) {
     attack->run(&v);

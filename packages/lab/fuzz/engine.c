@@ -224,6 +224,6 @@ static void location(const uint8_t *data, size_t len) {
 
 const fuzz_target FUZZ_TARGETS[] = {
   { "calls", fuzz_calls }, { "descriptor", descriptor }, { "directory", fuzz_directory }, { "edits", fuzz_edits }, { "film", film }, { "handshake", handshake }, { "http", http }, { "invitation", invitation },
-  { "json", json }, { "kept-drops", fuzz_kept_drops }, { "kept-objects", fuzz_kept_objects }, { "link", share_link }, { "location", location }, { "media", media },
-  { "replies", fuzz_replies }, { "requests", fuzz_requests }, { "subtitle", subtitle }, { "talk", fuzz_talk }, { "unpack", unpack }, { "websocket", websocket }, { NULL, NULL }
+  { "json", json }, { "kept-channels", fuzz_kept_channels }, { "kept-drops", fuzz_kept_drops }, { "kept-objects", fuzz_kept_objects }, { "link", share_link }, { "location", location }, { "media", media },
+  { "notice", fuzz_notice }, { "replies", fuzz_replies }, { "requests", fuzz_requests }, { "subtitle", subtitle }, { "talk", fuzz_talk }, { "unpack", unpack }, { "websocket", websocket }, { NULL, NULL }
 };

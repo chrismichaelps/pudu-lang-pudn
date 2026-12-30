@@ -12,7 +12,7 @@
 
 /* Attacks */
 
-typedef enum { VICTIM_PEER, VICTIM_RELAY, VICTIM_DIRECTORY, VICTIM_GATEWAY, VICTIM_FETCHER, VICTIM_BOX, VICTIM_CIRCLE, VICTIM_COUNT } victim_kind;
+typedef enum { VICTIM_PEER, VICTIM_RELAY, VICTIM_DIRECTORY, VICTIM_GATEWAY, VICTIM_FETCHER, VICTIM_BOX, VICTIM_CIRCLE, VICTIM_CHANNEL, VICTIM_COUNT } victim_kind;
 extern const char *const VICTIM_NAMES[];
 
 typedef struct {
@@ -21,10 +21,12 @@ typedef struct {
   const char *home;              /* Folder of the program */
   const wire_link *link;
   const wire_object *object;
-  char invite[2048];             /* Leads to the box or circle, else empty */
+  char invite[2048];             /* Leads to the box, circle or channel, else empty */
   char place[65];
   lab_process *process;
   lab_random random;
+  int (*order)(void *who, command_kind kind); /* Lets the owner of the program run another command. 0 when it worked. */
+  void *who;
   uint32_t called;               /* Lines on which it greeted a hostile server */
   uint32_t sent;                 /* Attempts */
   uint32_t given;                /* Those that got what they must not get */
@@ -45,11 +47,16 @@ extern const lab_attack ATTACK_LIST[];
 extern const uint32_t ATTACK_COUNT;
 extern const lab_attack SENDING_ATTACKS[];
 extern const uint32_t SENDING_ATTACK_COUNT;
+extern const lab_attack CHANNEL_ATTACKS[];
+extern const uint32_t CHANNEL_ATTACK_COUNT;
 /* Each attack of every list in turn, NULL after the last */
 const lab_attack *attack_at(uint32_t index);
 
 /* Whether somebody honest can still give to the box, or join the circle */
 int sending_serves(uint16_t port, const char *place, victim_kind kind, const wire_object *object, uint64_t deadline);
+
+/* Whether the channel still tells what is current */
+int channel_serves(uint16_t port, const char *place, uint64_t deadline);
 
 /* Runs all of them, or only one, against the programs of an adapter */
 void attacks_run(const real_options *options, const char *adapter, const char *only, uint64_t seed, lab_result *result);

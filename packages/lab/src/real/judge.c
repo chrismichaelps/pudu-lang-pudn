@@ -275,7 +275,7 @@ void experiment_judge(experiment *x, int cancelled) {
   }
 
   if (WANTED(INVARIANT_REVOCATION)) {
-    result_check(r, INVARIANT_NAMES[INVARIANT_REVOCATION], CHECK_UNSUPPORTED, HOW, "the protocol has no revocation");
+    result_check(r, INVARIANT_NAMES[INVARIANT_REVOCATION], CHECK_UNSUPPORTED, HOW, "whoever has the link of an object keeps the access it gives; a channel can take back, and pssl security tries that");
   }
 
   if (x->scenario->mode == MODE_NETWORK) {

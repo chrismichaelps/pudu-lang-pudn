@@ -23,5 +23,8 @@
   "directory": { "args": ["relay", "--port", "{port}", "--local-only"], "ready": "PUDN relay on port" },
   "box": { "args": ["receive", "--box", "--yes", "--detach", "--to", "{output}"], "ready": "pudn://drop" },
   "circle": { "args": ["circle", "--yes", "--detach", "--to", "{output}"], "ready": "pudn://drop" },
+  "publish": { "args": ["publish", "{input}", "--name", "Attacked"], "ready": "pudn://channel" },
+  "withdraw": { "args": ["channels", "Attacked", "--withdraw"] },
+  "end": { "args": ["channels", "Attacked", "--end", "--yes"] },
   "stop": { "args": ["stop"] }
 }
