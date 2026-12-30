@@ -169,7 +169,19 @@ static int is_ours(pid_t group) {
 
 /* Ends the relatives of a program that are outside its group. Returns how many there were. */
 static uint32_t end_escaped(lab_process *p) {
-  uint32_t ended = 0u;
+  uint32_t ended = p->relative_count == RELATIVES; /* A full list may lack some */
+  uint32_t kept = 0u;
+
+  /* The group has ended already, which leaves the room to those outside it */
+  for (uint32_t i = 0u; i < p->relative_count; ++i) {
+    pid_t group = getpgid(p->relatives[i].pid);
+
+    if (group > 0 && group != p->pid) {
+      p->relatives[kept++] = p->relatives[i];
+    }
+  }
+
+  p->relative_count = kept;
 
   if (p->folder[0] != '\0') {
     p->relative_count = usage_settlers(p->folder, p->program, p->started, p->relatives, p->relative_count, RELATIVES);
