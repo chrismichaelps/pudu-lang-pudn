@@ -67,3 +67,65 @@ export interface OpenOptions {
 
 export function openLink(link: string, options?: OpenOptions): Promise<RemoteObject>;
 export function shareObject(created: Created, options: { relays: string[] }): Promise<Host>;
+
+export interface OfferedItem { name: string; bytes: number; files: number }
+
+export type GuestState = 'greeting' | 'asking' | 'waiting' | 'moving' | 'passed' | 'delivered' | 'declined' | 'failed';
+
+/** The person on the other end of a meeting. */
+export class Guest extends Emitter<{ change: [Guest] }> {
+  readonly state: GuestState;
+  readonly name: string;
+  /** Six digits, the same on both screens when nobody sits in between. */
+  readonly check: string;
+  readonly note: string;
+  readonly items: OfferedItem[];
+  /** What was taken, one for each item. */
+  readonly objects: RemoteObject[];
+  readonly movedBytes: number;
+  readonly totalBytes: number;
+  readonly error: string;
+  /** Say yes while the state is `asking`. `store` makes the place where an item is kept; memory by default. */
+  accept(options?: { store?: (item: OfferedItem, index: number) => BlockStore | Promise<BlockStore> }): void;
+  decline(): void;
+}
+
+export type MeetingState = 'waiting' | 'calling' | 'done' | 'declined' | 'failed' | 'expired' | 'closed';
+
+export class Meeting extends Emitter<{ guest: [Guest]; end: [MeetingState] }> {
+  readonly state: MeetingState;
+  /** Newest first. */
+  readonly guests: Guest[];
+  /** For people to read to each other. Only a place has one. */
+  readonly code?: string;
+  readonly link?: string;
+  /** End everything, also what is still moving. */
+  close(): void;
+}
+
+export interface MeetingOptions {
+  /** What is given. Without this and a note, something is taken instead. */
+  give?: Created[];
+  note?: string;
+  /** What the other person sees. */
+  name?: string;
+  /** Relays to meet at, besides those in the invitation. */
+  relays?: string[];
+  /** Give up after this many seconds, an hour by default; 0 never does. */
+  seconds?: number;
+  /** Ask the giver too, before anything is shown. */
+  confirm?: boolean;
+  /** Take what holds at most this many bytes without asking. */
+  takeUpTo?: number | null;
+}
+
+export interface PlaceOptions extends MeetingOptions {
+  relays: string[];
+  /** For how many people, 1 by default; 0 is any number. */
+  uses?: number;
+  /** A web page to put the invitation behind the # of, instead of a pudn link. */
+  page?: string;
+}
+
+export function openPlace(options: PlaceOptions): Promise<Meeting>;
+export function visitPlace(invitation: string, options?: MeetingOptions): Promise<Meeting>;

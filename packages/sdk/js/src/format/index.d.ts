@@ -71,3 +71,15 @@ export function createDescriptor(files: Iterable<File | { path: string; blob: Bl
 export function parseDescriptor(source: string | ArrayBuffer | Uint8Array, expected?: Pick<ShareLink, 'merkleRoot' | 'meta'>): Promise<Descriptor>;
 export function parseLink(uri: string): ShareLink;
 export function formatLink(link: Pick<ShareLink, 'merkleRoot'> & Partial<ShareLink>): string;
+
+export interface Invite { code: string; name: string | null; relays: string[]; peers: string[] }
+
+/** Text of others, fit to be shown: at most `max` bytes. */
+export function cleanText(text: unknown, max: number, options?: { lines?: boolean }): string;
+export function createCode(options?: { staysOpen?: boolean }): string;
+export function readCode(text: string): string;
+export function showCode(code: string): string;
+export function parseInvite(text: string): Invite;
+export function formatInvite(invite: { code: string; name?: string | null; relays?: string[]; peers?: string[] }, options?: { page?: string }): string;
+/** The place a code leads to, as 64 hexadecimal digits. */
+export function placeOf(code: string): Promise<string>;

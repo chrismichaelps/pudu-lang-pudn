@@ -95,8 +95,83 @@ export class PudnObject extends Emitter<ObjectEvents> {
 export interface ShareOptions { name?: string; sign?: boolean; blockSize?: number; paused?: boolean }
 export interface AddOptions { to?: string; paused?: boolean }
 
+export interface DropItem { name: string; bytes: number; files: number; object?: string }
+
+/** One person on the other end. `check` is the same on both screens when nobody sits in between. */
+export interface DropGuest {
+  id: string;
+  state: 'greeting' | 'asking' | 'waiting' | 'moving' | 'passed' | 'delivered' | 'declined' | 'failed';
+  check?: string;
+  name?: string;
+  contact?: string;
+  note?: string;
+  movedBytes: number;
+  error?: string;
+  items: DropItem[];
+}
+
+/** A place to meet at, or a call to one. `code` and `link` are for the other person only. */
+export interface Drop {
+  id: string;
+  hosts: boolean;
+  way: 'give' | 'take';
+  state: 'waiting' | 'calling' | 'done' | 'declined' | 'failed' | 'expired' | 'closed';
+  code?: string;
+  link?: string;
+  contact?: string;
+  note?: string;
+  uses: number;
+  /** Milliseconds since 1970, or 0 for never. */
+  expires: number;
+  objects: string[];
+  error?: string;
+  guests: DropGuest[];
+}
+
+export interface Contact { id: string; name?: string; trusted: boolean }
+export interface Board { name: string; drops: Drop[]; contacts: Contact[] }
+
+export interface GiftOptions {
+  /** Absolute paths of files and folders. */
+  give?: string[];
+  /** Objects that the session has already. */
+  objects?: Array<PudnObject | string>;
+  note?: string;
+  /** Stop trying after this many seconds; 0 never does. */
+  seconds?: number;
+}
+
+export interface DropOptions extends GiftOptions {
+  /** For how many people, 1 by default; 0 is any number. */
+  uses?: number;
+  /** Take what holds at most this many bytes without asking; 0 is any size. */
+  takeUpTo?: number;
+  /** Ask the giver too, before anything is shown. */
+  confirm?: boolean;
+  /** Keep the other person as a contact when both want it. */
+  remember?: boolean;
+  /** Absolute folder for what is taken. */
+  to?: string;
+}
+
+export class Sending extends Emitter<{ change: [Board] }> {
+  readonly board: Board;
+  refresh(): Promise<Board>;
+  open(options?: DropOptions): Promise<Drop>;
+  visit(invitation: string, options?: DropOptions): Promise<Drop>;
+  send(contacts: Array<Contact | string>, options: GiftOptions): Promise<Drop[]>;
+  accept(guest: DropGuest, options?: { to?: string; remember?: boolean }): Promise<{ ok: true }>;
+  decline(guest: DropGuest): Promise<{ ok: true }>;
+  close(drop: Drop): Promise<{ ok: true }>;
+  change(contact: Contact, changes: { name?: string; trusted?: boolean }): Promise<{ ok: true }>;
+  forget(contact: Contact): Promise<{ ok: true }>;
+  introduce(name: string): Promise<{ ok: true }>;
+}
+
 export class PudnClient extends Emitter<ClientEvents> {
   constructor(options: { url: string; token: string });
+  /** Sending to people, and receiving from them. */
+  readonly sending: Sending;
   status(): Promise<SessionStatus>;
   share(path: string, options?: ShareOptions): Promise<PudnObject>;
   add(source: string, options?: AddOptions): Promise<PudnObject>;

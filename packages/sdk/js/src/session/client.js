@@ -6,6 +6,7 @@ import { follow } from './feed.js';
 import { Gateway } from './gateway.js';
 import { createIntake, kindOfText } from './intake.js';
 import { PudnObject } from './object.js';
+import { Sending } from './sending.js';
 
 /** A connection to one session. */
 export class PudnClient extends Emitter {
@@ -16,6 +17,8 @@ export class PudnClient extends Emitter {
   constructor(options) {
     super();
     this.#gateway = new Gateway(options);
+    /** Sending to people, and receiving from them. */
+    this.sending = new Sending(this);
   }
 
   request(method, path, body, as) { return this.#gateway.request(method, path, body, as); }
@@ -80,7 +83,7 @@ export class PudnClient extends Emitter {
     if (!this.#watching) {
       this.#watching = new AbortController();
       void follow(this.#gateway, this.#watching.signal, {
-        onReport: ({ objects }) => this.#sync(objects),
+        readers: { objects: ({ objects }) => this.#sync(objects), drops: (board) => this.sending.update(board) },
         onDisconnect: (error) => this.emit('disconnect', error)
       });
     }

@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 
 import { PudnError } from '../../content/problem.js';
+import { sha256Hex } from '../../format/encoding/digest.js';
+import { toHex } from '../../format/encoding/hex.js';
 import { MAX_BLOCK_BYTES } from '../../format/limits.js';
 import { concat } from '../crypto/bytes.js';
 import { TAG_BYTES } from '../crypto/aead.js';
@@ -39,6 +41,12 @@ export class Channel {
     this.#reader = reader;
     this.#keys = keys;
     this.#aead = aead;
+  }
+
+  /** A digest that only the two ends of this very session can work out, the same at both. */
+  fingerprint(label, isCaller, ...parts) {
+    const [up, down] = isCaller ? [this.#keys.sendKey, this.#keys.receiveKey] : [this.#keys.receiveKey, this.#keys.sendKey];
+    return sha256Hex([label, toHex(up), toHex(down), ...parts].join('|'));
   }
 
   has(capability) { return (this.#keys.caps & capability) !== 0; }

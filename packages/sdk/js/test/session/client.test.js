@@ -2,8 +2,10 @@
 // Copyright (C) 2026 Chris M. Perez Santiago
 // Drives two real sessions through the client.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -13,6 +15,7 @@ import { connect, PudnError } from '../../src/node.js';
 const command = join(dirname(fileURLToPath(import.meta.url)), '../../../native/pudn_sdk/pudn');
 const work = mkdtempSync(join(tmpdir(), 'pudn-client-'));
 const video = randomBytes(3000000);
+let relaying;
 let seeder;
 let viewer;
 
@@ -23,6 +26,12 @@ before(async () => {
   mkdirSync(join(work, 'show'));
   writeFileSync(join(work, 'show/clip.webm'), video);
   writeFileSync(join(work, 'show/notes.txt'), 'hello');
+  const probe = createServer();
+  const port = await new Promise((resolve) => probe.listen(0, '127.0.0.1', () => resolve(probe.address().port)));
+  await new Promise((resolve) => probe.close(resolve));
+  relaying = spawn(command, ['relay', '--port', String(port), '--no-discovery']);
+  await new Promise((resolve) => relaying.stdout.once('data', resolve));
+  process.env.PUDN_RELAY = `127.0.0.1:${port}`;
   seeder = await connect({ home: join(work, 'a'), command });
   viewer = await connect({ home: join(work, 'b'), command });
 });
@@ -32,6 +41,7 @@ after(async () => {
     client?.close();
     await client?.shutdown().catch(() => {});
   }
+  relaying?.kill();
   rmSync(work, { recursive: true, force: true });
 });
 
@@ -84,4 +94,38 @@ test('refusals carry a reason, and waits end with the object', async () => {
   await object.remove({ deleteData: true });
   assert.ok(!existsSync(path));
   assert.ok(existsSync(join(work, 'show/clip.webm')));
+});
+
+test('people meet, remember each other, and send again without a code', async () => {
+  const changes = [];
+  viewer.sending.on('change', ({ drops }) => changes.push(...drops.flatMap(({ guests }) => guests.map(({ state }) => state))));
+  viewer.watch();
+  seeder.watch();
+  const waitFor = async (client, met) => {
+    for (let tries = 0; tries < 300; tries++) {
+      const found = met(await client.sending.refresh());
+      if (found) return found;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error(`it never came: ${JSON.stringify(client.sending.board)}`);
+  };
+  const guestIn = (state) => ({ drops }) => drops.flatMap(({ guests }) => guests).find((guest) => guest.state === state);
+  await seeder.sending.introduce('Ana');
+  const place = await seeder.sending.open({ give: [join(work, 'show/notes.txt')], note: 'For you', remember: true });
+  await viewer.sending.visit(place.link);
+  const asking = await waitFor(viewer, guestIn('asking'));
+  assert.deepEqual([asking.name, asking.note, asking.items[0].name], ['Ana', 'For you', 'notes.txt']);
+  await viewer.sending.accept(asking, { to: join(work, 'given'), remember: true });
+  await waitFor(seeder, guestIn('delivered'));
+  assert.equal(readFileSync(join(work, 'given/notes.txt'), 'utf8'), 'hello');
+  const [friend] = (await viewer.sending.refresh()).contacts;
+  const [sent] = await viewer.sending.send([friend], { note: 'Thanks' });
+  assert.equal(sent.contact, friend.id);
+  const back = await waitFor(seeder, guestIn('asking'));
+  await seeder.sending.decline(back);
+  await waitFor(viewer, ({ drops }) => drops.find(({ id, state }) => id === sent.id && state === 'declined'));
+  assert.ok(changes.includes('asking') && changes.includes('delivered'));
+  await viewer.sending.forget(friend);
+  assert.equal((await viewer.sending.refresh()).contacts.length, 0);
+  await assert.rejects(viewer.sending.visit('0000-0000-0001'), PudnError);
 });
