@@ -96,7 +96,7 @@ static sdk_channel *find_channel(const sdk_channels *all, const char *key) {
 }
 
 /* Whether a link knew of a newer notice than the one held here */
-static int is_outrun(const sdk_channel *c) { return c->len > 0u && c->now.kind != NOTICE_ENDED && c->now.number < c->floor; }
+static int is_outrun(const sdk_channel *c) { return c->len > 0u && c->now.kind == NOTICE_CURRENT && c->now.number < c->floor; }
 
 /* What is known now, with the lock held. The bytes were judged before. */
 static void settle_on(sdk_channel *c, const uint8_t *bytes, size_t len, const notice *n) {
@@ -132,7 +132,7 @@ static heard hear(sdk_channel *c, const uint8_t *bytes, size_t len) {
   int ends = n.kind == NOTICE_ENDED;
   int wins = c->len == 0u || notice_beats(bytes, len, c->bytes, c->len);
   int rival = c->len > 0u && !ends && c->now.kind != NOTICE_ENDED && n.number == c->now.number;
-  if ((!wins && !rival) || (!ends && n.number < c->floor)) {
+  if ((!wins && !rival) || (n.kind == NOTICE_CURRENT && n.number < c->floor)) {
     return HEARD_LESS;
   }
   if (!notice_is_signed(bytes, len)) {

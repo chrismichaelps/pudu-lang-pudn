@@ -358,6 +358,11 @@ static void test_newer_link(void) {
   len = notice_sign(&n, SEED, bytes);
   CHECK(tell(s, key, bytes, len) == CHANNEL_MARK_BYTES + len);
   CHECK(look(s, key, &now) && strcmp(now.state, "current") == 0 && now.number == base + 10u);
+  /* A withdrawal counts whatever number a link claims */
+  CHECK(ask(s, NULL, "follow", "{'link':'pudn://channel/v1/%s?at=%llu','get':false}", key, (unsigned long long)base + 60000u) == PUDN_SDK_OK);
+  len = bare(NOTICE_WITHDRAWN, base + 20u, bytes);
+  CHECK(tell(s, key, bytes, len) == CHANNEL_MARK_BYTES + len);
+  CHECK(look(s, key, &now) && strcmp(now.state, "withdrawn") == 0 && now.number == base + 20u);
   pudn_session_close(s);
 }
 
