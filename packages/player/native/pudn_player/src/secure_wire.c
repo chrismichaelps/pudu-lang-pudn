@@ -538,7 +538,9 @@ int32_t pudn_secure_recv_frame(
   uint8_t msg_type = hdr[4];
   uint8_t flags = hdr[5];
 
-  if (ct_len < 16u || plain_len > max_len || ct_len > max_len + 64u) {
+  /* Only a flag both sides know, and only when both sides offered what it stands for */
+  uint8_t known = (conn->caps_mask & PUDN_CAP_LZ77) != 0u ? SECURE_FLAG_LZ77 : 0u;
+  if (ct_len < 16u || plain_len > max_len || ct_len > max_len + 64u || (flags & (uint8_t)~known) != 0u) {
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
 
