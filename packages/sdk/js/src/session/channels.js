@@ -3,6 +3,7 @@
 
 import { allowanceOf } from '../content/allowance.js';
 import { Emitter } from '../content/emitter.js';
+import { PudnError } from '../content/problem.js';
 import { locationOf } from './intake.js';
 
 const keyOf = (channel) => (typeof channel === 'string' ? channel : channel.key);
@@ -14,10 +15,11 @@ function editionOf(edition, { location } = {}) {
 
 /** `take` is a limit in bytes, true for any size, or false to only show what is new. */
 function wantsOf({ take, to }) {
-  const allowed = typeof take === 'number' ? allowanceOf(take) : Infinity;
+  if (take !== undefined && typeof take !== 'boolean' && typeof take !== 'number') throw new PudnError('take is a number of bytes, true for any size, or false');
+  const allowed = take === true ? Infinity : allowanceOf(take === false ? 0 : take);
   return {
-    get: take === undefined ? undefined : take !== false && allowed > 0,
-    mostBytes: take === undefined || take === false ? undefined : allowed === Infinity ? 0 : allowed,
+    get: take === undefined ? undefined : allowed > 0,
+    mostBytes: allowed === 0 ? undefined : allowed === Infinity ? 0 : allowed,
     downloadDir: to
   };
 }

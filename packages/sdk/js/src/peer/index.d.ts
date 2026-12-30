@@ -139,7 +139,7 @@ export interface ChannelNews {
   /** Seconds since 1970. */
   issued: number;
   expires: number;
-  /** Whether somebody said so just now. Without it this is only what `seen` held. */
+  /** Whether somebody who was asked knew this just now. Without it this is only what `seen` held. */
   confirmed: boolean;
   /** Keep this and give it back next time, so that nobody can show less than that. */
   seen: Uint8Array;

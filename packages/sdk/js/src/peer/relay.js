@@ -6,6 +6,7 @@ import { PudnError } from '../content/problem.js';
 import { utf8 } from '../format/encoding/text.js';
 import { concat, sameBytes } from './crypto/bytes.js';
 import { sha256 } from './crypto/keys.js';
+import { bindTo } from './wire/bind.js';
 import { ByteReader } from './wire/reader.js';
 
 const MAGIC = utf8('PRL2');
@@ -35,6 +36,7 @@ class JoinedCarrier {
 
 async function join(dial, role, id, signal) {
   const carrier = await dial(AbortSignal.any([AbortSignal.timeout(JOIN_WAIT_MS), ...(signal ? [signal] : [])]));
+  const release = bindTo(signal, carrier);
   const reader = new ByteReader(carrier);
   const timer = setTimeout(() => carrier.close(), JOIN_WAIT_MS);
   try {
@@ -45,6 +47,7 @@ async function join(dial, role, id, signal) {
     carrier.close();
     throw error;
   } finally {
+    release();
     clearTimeout(timer);
   }
 }

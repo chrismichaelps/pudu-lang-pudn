@@ -9,8 +9,8 @@ import { cleanText } from '../../format/encoding/clean.js';
 import { OBJECT_ID_PREFIX } from '../../format/limits.js';
 import { formatLink } from '../../format/link/format.js';
 import { isPortableName } from '../../format/path.js';
-import { concat } from '../crypto/bytes.js';
 import { meet } from '../relay.js';
+import { bindTo } from '../wire/bind.js';
 import { openChannel } from '../wire/channel.js';
 import { MESSAGE } from '../wire/kinds.js';
 
@@ -18,6 +18,8 @@ const MARK_BYTES = 16;
 const NAME_BYTES = 255;
 const ASK_S = 15;
 const AGAIN_MS = 500;
+/* Once somebody answered, how long the others may still take to know better */
+const OTHERS_MS = 1000;
 /* A relay leads to anybody who knows the channel, and one of them may be behind */
 const ASKED_AT_RELAY = 2;
 
@@ -31,19 +33,22 @@ function waysTo(runtime, { peers, relays }, root) {
   return ways;
 }
 
-/** Show what we have, and be shown what they have. Empty when they know nothing yet. */
-async function ask(runtime, dial, root, held, signal) {
-  const session = await openChannel(await dial(signal), root, runtime.aead);
-  const stop = () => session.close();
-  signal.addEventListener('abort', stop, { once: true });
+/**
+ * What they have, empty when they know nothing yet. We never show what we hold: whoever is shown
+ * something newer gives it back, and that would look as if they had known it.
+ */
+async function ask(runtime, dial, root, signal) {
+  const carrier = await dial(signal);
+  const release = bindTo(signal, carrier);
   try {
-    await session.send(MESSAGE.NOTE, concat(crypto.getRandomValues(new Uint8Array(MARK_BYTES)), held));
+    const session = await openChannel(carrier, root, runtime.aead);
+    await session.send(MESSAGE.NOTE, crypto.getRandomValues(new Uint8Array(MARK_BYTES)));
     const { kind, body } = await session.receive();
     if (kind !== MESSAGE.NOTE || body.length < MARK_BYTES) throw new PudnError('the other end broke the rules');
     return body.slice(MARK_BYTES);
   } finally {
-    signal.removeEventListener('abort', stop);
-    session.close();
+    release();
+    carrier.close();
   }
 }
 
@@ -62,46 +67,76 @@ function newsOf(notice, link, seen) {
   };
 }
 
-/** The best of what these ways tell, against what is held already. */
-async function hear(runtime, ways, root, link, held, signal) {
-  const answers = await Promise.allSettled(ways.map((dial) => ask(runtime, dial, root, held.best ?? new Uint8Array(0), signal)));
-  let { best, notice } = held;
-  let confirmed = false;
-  let problem = answers.find(({ status }) => status === 'rejected')?.reason;
-  for (const { value } of answers.filter((answer) => answer.value?.length > 0)) {
-    try {
-      const told = await verifyNotice(value, link.key);
-      if (told.kind !== 'ended' && told.number < link.at) throw new PudnError('the answer is older than the link');
-      confirmed = true;
-      if (!best || noticeBeats(value, best)) [best, notice] = [value, told];
-    } catch (error) {
-      problem = error;
-    }
-  }
-  return { best, notice, confirmed, problem };
-}
-
 const pause = (ms, signal) => new Promise((resolve) => {
   const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
   const timer = setTimeout(done, ms);
   signal.addEventListener('abort', done, { once: true });
+  if (signal.aborted) done();
 });
 
+/** The best that was signed so far, and whether somebody knew no less than that by themselves. */
+class Hearing {
+  #link;
+  best = null;
+  notice = null;
+  confirmed = false;
+  problem;
+
+  constructor(link) { this.#link = link; }
+
+  async remember(seen) {
+    this.notice = await verifyNotice(seen, this.#link.key);
+    this.best = seen;
+  }
+
+  async take(value) {
+    const told = await verifyNotice(value, this.#link.key);
+    if (told.kind !== 'ended' && told.number < this.#link.at) throw new PudnError('the answer is older than the link');
+    if (this.best && noticeBeats(this.best, value)) throw new PudnError('the answer is older than what was seen before');
+    [this.best, this.notice, this.confirmed] = [value, told, true];
+  }
+}
+
+/** Ask one way until it knows no less than we do. The others go on meanwhile, whatever this one does. */
+async function follow(runtime, dial, root, hearing, signal) {
+  while (!signal.aborted) {
+    try {
+      const value = await ask(runtime, dial, root, signal);
+      if (value.length > 0) return await hearing.take(value);
+    } catch (error) {
+      if (!signal.aborted) hearing.problem = error;
+    }
+    if (hearing.confirmed) return undefined;
+    await pause(AGAIN_MS, signal);
+  }
+  return undefined;
+}
+
 /**
- * Ask everybody the link leads to, again until one of them knows or `seconds` are over, and take the newest
+ * Ask everybody the link leads to, again until one of them knows no less than `seen` or `seconds` are over, and take the newest
  * of what the owner signed. Give back the `seen` of the last answer, and nobody can show less than that again.
  */
 export async function readChannel(runtime, text, { seen, seconds = ASK_S, signal } = {}) {
   const link = parseChannelLink(text);
   const root = await placeOfChannel(link.key);
   const ways = waysTo(runtime, link, root);
-  const limit = AbortSignal.any([AbortSignal.timeout(seconds * 1000), ...(signal ? [signal] : [])]);
-  let held = { best: seen ?? null, notice: seen ? await verifyNotice(seen, link.key) : null, confirmed: false };
-  while (!held.confirmed && !limit.aborted) {
-    held = await hear(runtime, ways, root, link, held, limit);
-    if (!held.confirmed) await pause(AGAIN_MS, limit);
-  }
+  const hearing = new Hearing(link);
+  if (seen) await hearing.remember(seen);
+  const enough = new AbortController();
+  const limit = AbortSignal.any([AbortSignal.timeout(seconds * 1000), enough.signal, ...(signal ? [signal] : [])]);
+  const over = new Promise((resolve) => {
+    if (limit.aborted) resolve();
+    else limit.addEventListener('abort', resolve, { once: true });
+  });
+  let last;
+  const asked = ways.map(async (dial) => {
+    await follow(runtime, dial, root, hearing, limit);
+    if (hearing.confirmed) last ??= setTimeout(() => enough.abort(), OTHERS_MS);
+  });
+  await Promise.race([Promise.all(asked), over]);
+  clearTimeout(last);
+  enough.abort();
   signal?.throwIfAborted();
-  if (!held.notice) throw new PudnError('nobody who was reached knows this channel', { cause: held.problem });
-  return { ...newsOf(held.notice, link, held.best), confirmed: held.confirmed };
+  if (!hearing.notice) throw new PudnError('nobody who was reached knows this channel', { cause: hearing.problem });
+  return { ...newsOf(hearing.notice, link, hearing.best), confirmed: hearing.confirmed };
 }
