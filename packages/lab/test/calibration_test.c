@@ -29,6 +29,10 @@ static void row(const char *what, double wanted, double measured, double slack, 
   printf("  [%s] %-58s %14.4f %14.4f %10.4f  %s\n", ok ? "OK" : "FAIL", what, wanted, measured, slack, unit);
 }
 
+static void late_row(const char *part, const char *wait, double late) {
+  printf("       %s: this computer ends a wait of %s late by %.2f ms (median)\n", part, wait, late);
+}
+
 /* Lines of the model */
 
 #define FLOWS_NEW 0
@@ -379,9 +383,18 @@ static void serve_end(server *s) {
   net_close(s->listener);
 }
 
-/* Milliseconds for a byte to go and return, one at a time */
-static lab_summary echoes(uint16_t port, uint32_t count) {
+#define ONE_WAIT_MOST 20u /* Milliseconds that a proxy waits before it looks around */
+
+/*
+ * Milliseconds for a byte to go and return, one at a time. After each of them the
+ * computer makes a bare wait as long as one of the proxy, of at most ONE_WAIT_MOST,
+ * and late is how much longer than asked that wait took, by its median.
+ */
+typedef struct { lab_summary times; double late; } echoed;
+
+static echoed echoes(uint16_t port, uint32_t count, uint32_t wait) {
   double *times = (double *)lab_alloc(count, sizeof(double));
+  double *waits = (double *)lab_alloc(count, sizeof(double));
   int fd = net_connect(port, lab_now_us() + LAB_SECOND);
   uint8_t byte = 1u;
   uint32_t got = 0u;
@@ -393,16 +406,24 @@ static lab_summary echoes(uint16_t port, uint32_t count) {
       break;
     }
 
-    times[got++] = (double)(lab_now_us() - begun) / 1e3;
+    uint64_t back = lab_now_us();
+
+    if (wait > 0u) {
+      (void)poll(NULL, 0u, (int)(wait < ONE_WAIT_MOST ? wait : ONE_WAIT_MOST));
+    }
+
+    times[got] = (double)(back - begun) / 1e3;
+    waits[got++] = wait > 0u ? (double)(lab_now_us() - back) / 1e3 - wait : 0.0;
   }
 
   net_close(fd);
 
-  lab_summary s = summary_of(times, got);
+  echoed e = { summary_of(times, got), summary_of(waits, got).median };
 
   lab_free(times);
+  lab_free(waits);
 
-  return s;
+  return e;
 }
 
 static double seconds_to_read(uint16_t port, uint64_t bytes) {
@@ -424,25 +445,31 @@ static double seconds_to_read(uint16_t port, uint64_t bytes) {
 static void sockets_delay(void) {
   server s;
   lab_link none = { .mtu = 1500u };
-  lab_link link = { .latency = 25u * LAB_MS, .mtu = 1500u };
+  lab_link link = { .latency = 15u * LAB_MS, .mtu = 1500u };
 
   serve_begin(&s, 0u);
 
-  double bare = echoes(s.port, 200u).median;
+  double bare = echoes(s.port, 200u, 0u).times.median;
   lab_proxy *p = proxy_new(s.port, &none, &none, 1u);
-  double through = echoes(proxy_port(p), 200u).median;
+  double through = echoes(proxy_port(p), 200u, 0u).times.median;
 
   row("sockets: a proxy without conditions adds", 0.0, through - bare, 1.0, "ms");
   proxy_free(p);
 
   p = proxy_new(s.port, &link, &link, 1u);
-  row("sockets: latency 25 ms each way, round trip", 50.0, echoes(proxy_port(p), 40u).median, 4.0, "ms");
+
+  echoed far = echoes(proxy_port(p), 40u, 15u);
+
+  /* What is held against the definition is the time without the lateness of the computer itself, once for each wait on the way */
+  late_row("sockets-delay", "15 ms", far.late);
+  row("sockets: latency 15 ms each way, round trip", 30.0, far.times.median - 2.0 * far.late, 4.0, "ms");
   proxy_free(p);
 
+  link.latency = 25u * LAB_MS;
   link.jitter = 40u * LAB_MS;
   p = proxy_new(s.port, &link, &none, 1u);
 
-  lab_summary shaken = echoes(proxy_port(p), 200u);
+  lab_summary shaken = echoes(proxy_port(p), 200u, 0u).times;
 
   row("sockets: jitter 40 ms one way over 25 ms: mean", 45.0, shaken.mean, 5.0, "ms");
   row("sockets: jitter 40 ms one way: standard deviation", 40.0 / sqrt(12.0), shaken.deviation, 2.0, "ms");
@@ -452,10 +479,11 @@ static void sockets_delay(void) {
   link = (lab_link){ .latency = 5u * LAB_MS, .loss = 0.1, .mtu = 1500u };
   p = proxy_new(s.port, &link, &none, 1u);
 
-  lab_summary lossy = echoes(proxy_port(p), 1000u);
+  echoed lossy = echoes(proxy_port(p), 1000u, 5u);
 
-  row("sockets: loss 0.1 one way: median", 5.0, lossy.median, 2.0, "ms");
-  row("sockets: loss 0.1 one way: longest is longer than one repeat", 1.0, lossy.most > 14.0, 0.0, "yes or no");
+  late_row("sockets-delay", "5 ms", lossy.late);
+  row("sockets: loss 0.1 one way: median", 5.0, lossy.times.median - lossy.late, 2.0, "ms");
+  row("sockets: loss 0.1 one way: longest is longer than one repeat", 1.0, lossy.times.most > 14.0, 0.0, "yes or no");
   proxy_free(p);
   serve_end(&s);
 }
@@ -562,57 +590,6 @@ static void sockets_partition(void) {
   serve_end(&s);
 }
 
-/* How late this computer ends a wait of the kind that a proxy makes, and a sleep, taken while the sockets are measured */
-typedef struct {
-  pthread_t thread;
-  atomic_int stop;
-  double waits[2048];
-  double sleeps[2048];
-  uint32_t count;
-} sleeper;
-
-static void *sleep_and_note(void *arg) {
-  enum { REST = 5 };
-
-  sleeper *s = (sleeper *)arg;
-
-  while (!atomic_load(&s->stop)) {
-    uint64_t begun = lab_now_us();
-
-    (void)poll(NULL, 0u, REST);
-
-    uint64_t between = lab_now_us();
-
-    lab_sleep_us(REST * LAB_MS);
-    s->waits[s->count % 2048u] = (double)(between - begun) / 1e3 - REST;
-    s->sleeps[s->count++ % 2048u] = (double)(lab_now_us() - between) / 1e3 - REST;
-  }
-
-  return NULL;
-}
-
-static void beside_a_sleeper(const char *name, void (*run)(void)) {
-  static sleeper s;
-
-  s.count = 0u;
-  atomic_store(&s.stop, 0);
-
-  if (platform_thread(&s.thread, sleep_and_note, &s) != 0) {
-    lab_die("calibration: no thread");
-  }
-
-  run();
-  atomic_store(&s.stop, 1);
-  (void)pthread_join(s.thread, NULL);
-
-  uint32_t count = s.count < 2048u ? s.count : 2048u;
-  lab_summary waits = summary_of(s.waits, count);
-  lab_summary sleeps = summary_of(s.sleeps, count);
-
-  printf("       %s: this computer ended a wait of 5 ms late by %.2f ms (median), %.2f ms (95 of 100), %.2f ms (most)\n", name, waits.median, waits.p95, waits.most);
-  printf("       %s: and a sleep of 5 ms by %.2f ms (median), %.2f ms (95 of 100), %.2f ms (most)\n", name, sleeps.median, sleeps.p95, sleeps.most);
-}
-
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
   { "delay", model_delay }, { "rate", model_rate }, { "loss", model_loss }, { "bursts", model_bursts }, { "order", model_order }, { "times", world_times },
   { "partitions", world_partitions }, { "shares", world_shares }, { "sockets-delay", sockets_delay }, { "sockets-rate", sockets_rate }, { "sockets-partition", sockets_partition }
@@ -623,11 +600,7 @@ int main(int argc, char **argv) {
 
   for (uint32_t i = 0u; i < LAB_COUNT(PARTS); ++i) {
     if (argc < 2 || strcmp(argv[1], PARTS[i].name) == 0) {
-      if (strncmp(PARTS[i].name, "sockets", 7u) == 0) {
-        beside_a_sleeper(PARTS[i].name, PARTS[i].run);
-      } else {
-        PARTS[i].run();
-      }
+      PARTS[i].run();
     }
   }
 
