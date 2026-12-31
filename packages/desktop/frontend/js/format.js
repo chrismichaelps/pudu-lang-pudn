@@ -31,7 +31,30 @@ export function remaining(bytesLeft, rate) {
   const minutes = bytesLeft / rate / 60;
   if (minutes < 1) return 'under 1 min left';
   if (minutes < 90) return `${Math.round(minutes)} min left`;
-  return `${Math.round(minutes / 60)} hours left`;
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} hours left`;
+  return `${Math.round(minutes / 1440)} days left`;
+}
+
+export function duration(seconds) {
+  if (seconds < 60) return seconds > 0 ? 'under 1 minute' : 'not yet';
+  const [count, word] = seconds < 5400 ? [seconds / 60, 'minute'] : seconds < 172800 ? [seconds / 3600, 'hour'] : [seconds / 86400, 'day'];
+  return `${Math.round(count)} ${word}${Math.round(count) === 1 ? '' : 's'}`;
+}
+
+export const date = (seconds) => (seconds > 0 ? new Date(seconds * 1000).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
+export const times = (ratio) => `${ratio >= 10 ? Math.round(ratio) : ratio.toFixed(2)}×`;
+
+/* `copies` is in hundredths, and tells of the others only */
+export function copiesText(copies) {
+  if (copies <= 0) return 'nobody here now has any of it';
+  if (copies < 100) return `${copies}% of it can be had from others now`;
+  const whole = (copies / 100).toFixed(copies % 100 === 0 ? 0 : 1);
+  return `${whole} ${whole === '1' ? 'copy' : 'copies'} among others now`;
+}
+
+export function goalText({ ratio, seconds }) {
+  const parts = [ratio > 0 ? `it was shared ${times(ratio / 100)}` : '', seconds > 0 ? `${duration(seconds)} have passed` : ''].filter(Boolean);
+  return parts.length > 0 ? `until ${parts.join(' or ')}` : 'until you stop it';
 }
 
 /* One line on how the app stands towards people outside this network */
@@ -68,7 +91,10 @@ export const linkNote = (item) => (place(item) && item.uncheckedFiles > 0
 
 /* What a row says under its name, by state: a word, how much is done when that is worth a bar, and details */
 const FACTS = {
-  queued: () => ['Waiting to start', null, []],
+  queued: (item) => (item.totalBytes > 0 && item.doneBytes > 0 && item.doneBytes < item.totalBytes
+    ? ['Waiting for its turn', share(item), [`${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`]]
+    : ['Waiting for its turn', null, [item.totalBytes > 0 ? bytes(item.totalBytes) : '']]),
+  moving: (item) => ['Moving files', null, [bytes(item.totalBytes)]],
   hashing: (item) => ['Preparing', item.blockCount > 0 ? item.doneBlocks / item.blockCount : null, [item.totalBytes > 0 ? bytes(item.totalBytes) : '']],
   resolving: (item) => [item.peers > 0 ? 'Getting details' : 'Looking for peers', null, []],
   downloading: (item) => [
@@ -76,12 +102,12 @@ const FACTS = {
     share(item),
     [`${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`, item.peers > 0 ? peers(item.peers) : '', ...speeds(item), remaining(item.totalBytes - item.doneBytes, item.downloadRate)],
   ],
-  verifying: (item) => ['Checking', item.blockCount > 0 ? item.doneBlocks / item.blockCount : null, [bytes(item.totalBytes)]],
+  verifying: (item) => ['Checking', item.totalBytes > 0 ? Math.min(1, item.checkedBytes / item.totalBytes) : null, [bytes(item.totalBytes)]],
   seeding: (item) => ['Sharing', null, [bytes(item.totalBytes), place(item), item.peers > 0 ? peers(item.peers) : '', ...speeds(item)]],
   partial: (item) => ['Sharing', null, ['Chosen files only', `${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`, item.peers > 0 ? peers(item.peers) : '', ...speeds(item)]],
   paused: (item) => (item.downloaded && share(item) < 1
     ? ['Paused', share(item), [`${bytes(item.doneBytes)} / ${bytes(item.totalBytes)}`]]
-    : ['Not sharing', null, [bytes(item.totalBytes), place(item)]]),
+    : [item.goalMet ? 'Shared enough' : 'Not sharing', null, [bytes(item.totalBytes), place(item)]]),
 };
 
 export function facts(item) {

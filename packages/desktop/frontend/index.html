@@ -18,19 +18,37 @@
     <h1 id="title">PUDN</h1>
     <p id="tools-title">Developer Tools</p>
     <div class="cluster end" data-pudu-no-drag>
+      <button class="icon" id="open-channels" aria-label="Channels" title="Channels" aria-haspopup="dialog"></button>
+      <button class="icon" id="open-people" aria-label="Send and receive" title="Send and receive" aria-haspopup="dialog"></button>
       <button class="icon" id="open-settings" aria-label="Settings" title="Settings" aria-haspopup="dialog"></button>
       <button class="icon" id="open-add" aria-label="Add or share" title="Add or share" aria-haspopup="dialog"></button>
     </div>
   </header>
 
+  <div id="finder" class="finder" role="toolbar" aria-label="Find and choose">
+    <div class="groups" id="groups"></div>
+    <div class="picks"><strong id="chosen-count" role="status"></strong><span id="chosen-acts"></span></div>
+    <button class="icon" id="labels" aria-haspopup="menu" hidden></button>
+    <button class="icon" id="sort" aria-haspopup="menu"></button>
+    <input type="search" id="search" placeholder="Search" aria-label="Search the library" spellcheck="false" autocomplete="off">
+  </div>
+
   <main id="library" aria-label="Library">
     <p class="trouble" id="trouble" role="alert" hidden></p>
     <ul class="rows" id="rows" tabindex="-1"></ul>
+    <p class="nothing" id="nothing" hidden>Nothing here matches.</p>
     <button class="drop" id="drop">
       <strong id="drop-title">Drop a video here, or paste a PUDN link</strong>
       <span id="drop-note">Anything you drop gets a link you can send. It plays while it downloads.</span>
     </button>
   </main>
+
+  <footer class="sums" id="sums">
+    <button id="sum-down" aria-haspopup="menu" title="Download speed. Press to limit it."></button>
+    <button id="sum-up" aria-haspopup="menu" title="Upload speed. Press to limit it."></button>
+    <span id="sum-items"></span>
+    <button class="icon" id="slow"></button>
+  </footer>
 
   <section id="tools" aria-label="Developer tools" hidden></section>
 
@@ -65,7 +83,7 @@
     </div>
   </section>
 
-  <dialog class="panel" id="add-panel" aria-labelledby="add-title">
+  <dialog class="panel" tabindex="-1" id="add-panel" aria-labelledby="add-title">
     <form method="dialog" id="add-form">
       <h2 id="add-title">Open a link</h2>
       <input type="text" id="add-link" placeholder="pudn://" aria-label="PUDN link" spellcheck="false" autocomplete="off">
@@ -78,22 +96,131 @@
         <button class="pill" id="share-files">Choose files</button>
         <button class="pill" id="share-folder">Choose a folder</button>
       </div>
+      <p class="hint">Whoever has its link can get it. To give something to one person only, use Send and receive.</p>
     </div>
   </dialog>
 
-  <dialog class="panel" id="settings-panel" aria-labelledby="settings-title">
+  <dialog class="panel wide" tabindex="-1" id="choose-panel" aria-labelledby="choose-title">
+    <h2 id="choose-title"></h2>
+    <p class="hint" id="choose-state" role="status"></p>
+    <div id="choose-files" class="chooser"></div>
+    <div class="pair spread place"><span class="hint" id="choose-folder"></span><button class="pill small" id="choose-place">Save elsewhere</button></div>
+    <div class="pair finish"><button class="pill" id="choose-later">Decide later</button><button class="pill strong" id="choose-start">Download</button></div>
+  </dialog>
+
+  <dialog class="panel wide" tabindex="-1" id="details-panel" aria-labelledby="details-title">
+    <header class="top"><h2 id="details-title"></h2><button class="icon" id="details-close"></button></header>
+    <p class="hint" id="details-state"></p>
+    <div class="tabs" id="details-tabs" role="tablist" aria-label="Details">
+      <button role="tab" data-tab="about" aria-controls="details-about">About</button>
+      <button role="tab" data-tab="files" aria-controls="details-files">Files</button>
+      <button role="tab" data-tab="sources" aria-controls="details-sources">Sources</button>
+      <button role="tab" data-tab="rules" aria-controls="details-rules">Rules</button>
+    </div>
+    <div id="details-about" role="tabpanel" aria-label="About">
+      <canvas class="map" id="details-map" role="img"></canvas>
+      <dl class="keys facts" id="details-facts"></dl>
+      <div class="pair finish"><button class="pill small" id="details-copy">Copy link</button></div>
+    </div>
+    <div id="details-files" class="chooser" role="tabpanel" aria-label="Files" hidden></div>
+    <div id="details-sources" role="tabpanel" aria-label="Sources" hidden>
+      <p class="hint" id="source-none">Nobody else is known to have this.</p>
+      <ul class="plain" id="source-list"></ul>
+      <form class="pair" id="source-form"><input type="text" id="source-address" placeholder="Address and port, or a web address" aria-label="Another source" spellcheck="false" autocomplete="off"><button class="pill">Add</button></form>
+    </div>
+    <form id="details-rules" role="tabpanel" aria-label="Rules" hidden>
+      <div class="pair">
+        <label class="field"><span>Download limit, MB/s</span><input type="number" id="rule-down" min="0" step="any" placeholder="No limit"></label>
+        <label class="field"><span>Upload limit, MB/s</span><input type="number" id="rule-up" min="0" step="any" placeholder="No limit"></label>
+      </div>
+      <label class="field"><span>Share it</span><select id="rule-goal"><option value="usual">As set for all downloads</option><option value="never">Until I stop it</option><option value="own">Until a goal of its own</option></select></label>
+      <div class="pair" id="rule-own">
+        <label class="field"><span>Times its size was given</span><input type="number" id="rule-ratio" min="0" step="any" placeholder="No goal"></label>
+        <label class="field"><span>Hours</span><input type="number" id="rule-hours" min="0" step="any" placeholder="No goal"></label>
+      </div>
+      <div class="pair finish"><button class="pill strong" type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="panel wide" tabindex="-1" id="people-panel" aria-labelledby="people-title">
+    <header class="top"><h2 id="people-title">Send and receive</h2><button class="icon" id="people-close"></button></header>
+    <div class="halves">
+      <section aria-labelledby="send-title">
+        <h3 id="send-title">Send</h3>
+        <div class="pair even" id="no-gift"><button class="pill" id="gift-files">Files…</button><button class="pill" id="gift-folder">Folder…</button></div>
+        <div id="gift" class="stack" hidden>
+          <p class="what"><strong id="gift-names"></strong><button class="link" id="gift-none">Change</button></p>
+          <input type="text" id="gift-note" placeholder="Note, if you like" aria-label="Note" maxlength="500">
+          <button class="pill strong" id="give-code">Get a code to share</button>
+          <form class="pair" id="give-form"><input type="text" id="give-to" placeholder="Their code" aria-label="Their code or link" spellcheck="false" autocomplete="off"><button class="pill">Send</button></form>
+        </div>
+      </section>
+      <section aria-labelledby="receive-title">
+        <h3 id="receive-title">Receive</h3>
+        <form class="pair" id="take-form"><input type="text" id="take-from" placeholder="Their code" aria-label="Their code or link" spellcheck="false" autocomplete="off"><button class="pill">Get</button></form>
+        <p><button class="link" id="take-code">Give them my code instead</button></p>
+      </section>
+    </div>
+    <div class="options">
+      <label class="check"><input type="checkbox" id="gift-remember"><span>Remember each other</span></label>
+      <label class="check"><input type="checkbox" id="gift-many"><span>Code works more than once</span></label>
+    </div>
+    <ul class="plain ruled" id="people-drops" aria-label="Open codes"></ul>
+    <section id="people-known"><h3>People</h3><ul class="plain" id="people-contacts"></ul></section>
+    <section>
+      <h3>My devices</h3>
+      <ul class="plain" id="people-devices"></ul>
+      <ul class="plain" id="people-circles"></ul>
+      <form class="pair" id="circle-form"><input type="text" id="circle-to" placeholder="Code from another device" aria-label="Code from another device" spellcheck="false" autocomplete="off"><button class="pill">Link</button><button type="button" class="pill" id="circle-open">Get a code</button></form>
+    </section>
+    <p class="hint as"><span id="people-known-as">Others see you as </span><button class="link" id="people-rename"></button></p>
+  </dialog>
+
+  <dialog class="panel wide" tabindex="-1" id="channels-panel" aria-labelledby="channels-title">
+    <header class="top"><h2 id="channels-title">Channels</h2><button class="icon" id="channels-close"></button></header>
+    <p class="hint">One link that always leads to the latest version.</p>
+    <form class="pair" id="follow-form"><input type="text" id="follow-link" placeholder="pudn://channel/" aria-label="Link of a channel" spellcheck="false" autocomplete="off"><button class="pill strong">Follow</button></form>
+    <label class="check"><input type="checkbox" id="follow-take" checked><span>Download new versions by themselves</span></label>
+    <section><h3>Following</h3><p class="hint" id="channels-followed-none">None yet</p><ul class="plain" id="channels-followed"></ul></section>
+    <section><h3>Yours</h3><p class="hint" id="channels-own-none">None yet</p><ul class="plain" id="channels-own"></ul></section>
+    <div class="pair wrap"><button class="pill" id="channel-file">Publish a file…</button><button class="pill" id="channel-folder">Publish a folder…</button><button class="pill" id="channel-restore">Restore from key…</button></div>
+  </dialog>
+
+  <dialog class="panel wide" tabindex="-1" id="settings-panel" aria-labelledby="settings-title">
     <form method="dialog" id="settings-form">
       <h2 id="settings-title">Settings</h2>
+      <h3>Downloads</h3>
       <div class="field"><label for="set-folder">Save downloads in</label>
         <span class="pair"><input type="text" id="set-folder" readonly><button type="button" class="pill" id="pick-folder">Change</button></span></div>
+      <div class="field"><label for="set-watch">Add new .pudn files from this folder</label>
+        <span class="pair"><input type="text" id="set-watch" placeholder="None" readonly><button type="button" class="pill" id="drop-watch">None</button><button type="button" class="pill" id="pick-watch">Choose</button></span></div>
+      <label class="field short"><span>Downloads at once</span><input type="number" id="set-many" min="1" max="64" step="1" placeholder="Usual"></label>
+      <label class="check"><input type="checkbox" id="set-first"><span>Let me choose files before a download begins</span></label>
+      <label class="check"><input type="checkbox" id="set-notify"><span>Tell me when a download is finished</span></label>
+      <h3>Speeds</h3>
       <div class="pair">
-        <label class="field"><span>Download limit, MB/s</span><input type="number" id="set-down" min="0" step="0.1" placeholder="No limit"></label>
-        <label class="field"><span>Upload limit, MB/s</span><input type="number" id="set-up" min="0" step="0.1" placeholder="No limit"></label>
+        <label class="field"><span>Download limit, MB/s</span><input type="number" id="set-down" min="0" step="any" placeholder="No limit"></label>
+        <label class="field"><span>Upload limit, MB/s</span><input type="number" id="set-up" min="0" step="any" placeholder="No limit"></label>
+      </div>
+      <div class="pair">
+        <label class="field"><span>Slower download, MB/s</span><input type="number" id="set-slow-down" min="0" step="any" placeholder="No limit"></label>
+        <label class="field"><span>Slower upload, MB/s</span><input type="number" id="set-slow-up" min="0" step="any" placeholder="No limit"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="set-by-time"><span>Use the slower speeds every day from</span></label>
+      <div class="pair times"><input type="time" id="set-from" aria-label="Slower from"><span>until</span><input type="time" id="set-until" aria-label="Slower until"></div>
+      <h3>Sharing</h3>
+      <p class="hint">Stop sharing a finished download once one of these is reached.</p>
+      <div class="pair">
+        <label class="field"><span>Times its size was given</span><input type="number" id="set-ratio" min="0" step="any" placeholder="No goal"></label>
+        <label class="field"><span>Hours</span><input type="number" id="set-hours" min="0" step="any" placeholder="No goal"></label>
       </div>
       <label class="check"><input type="checkbox" id="set-announce"><span>Let people find what I share</span></label>
       <p class="hint">Others can then see your address for what you share, and PUDN asks your router to let them in.</p>
       <label class="check"><input type="checkbox" id="set-place"><span>Leave out where photos and films were taken</span></label>
       <p class="hint">This is for what you share from now on. Your own files are not changed.</p>
+      <label class="check"><input type="checkbox" id="set-sign"><span>Sign what I share</span></label>
+      <p class="hint">Others can then tell that things come from the same person. Everything you sign carries the same key.</p>
+      <h3>Network</h3>
       <label class="field"><span>Relay or entry point, to meet people outside this network</span><input type="text" id="set-relay" placeholder="relay.example.com:9000" spellcheck="false"></label>
       <p class="hint" id="network-state"></p>
       <p class="hint">Changes to finding people and to the relay apply the next time PUDN opens.</p>
@@ -102,12 +229,12 @@
     </form>
   </dialog>
 
-  <dialog class="panel" id="keys-panel" aria-labelledby="keys-title">
+  <dialog class="panel" tabindex="-1" id="keys-panel" aria-labelledby="keys-title">
     <h2 id="keys-title">Keyboard shortcuts</h2>
     <dl class="keys" id="keys"></dl>
   </dialog>
 
-  <dialog class="panel ask" id="ask-panel" aria-labelledby="ask-title">
+  <dialog class="panel ask" tabindex="-1" id="ask-panel" aria-labelledby="ask-title">
     <h2 id="ask-title"></h2>
     <p id="ask-text"></p>
     <div class="pair finish" id="ask-actions"></div>

@@ -4,24 +4,49 @@
 /* Starts the page and connects its parts. */
 
 import { call, frame, listen, reasonOf } from './bridge.js';
-import { bytes, networkText, rootOf } from './format.js';
-import { follow, glow, itemOf, onPlay, onWatch, refresh, turnAll } from './library.js';
+import { openChannels, publishItem } from './channels.js';
+import * as choosing from './choose.js';
+import * as details from './details.js';
+import { clearFinder, find, show } from './finder.js';
+import { rootOf } from './format.js';
+import { chooseAll, chooseNone, chosenItems, connect, follow, glow, itemOf, refresh, removeMany, turnAll } from './library.js';
+import * as notices from './notices.js';
+import { openPeople, sendItems, start as startPeople } from './people.js';
 import { byId, closeMenu, isMenuOpen, make, say, setIcon } from './pieces.js';
 import * as player from './player.js';
+import * as settings from './settings.js';
 import * as tools from './tools.js';
+import { kindOfLink } from './view.js';
 
 const POLL_MILLIS = 600;
 const VOLUME_STEP = 0.05;
-const MEGABYTE = 1_000_000;
 const LINK = /pudn:\/\/\S+/;
 let forward = null;
 
-const isTyping = () => document.activeElement?.matches('input:not([type="range"], [type="checkbox"])');
+const isTyping = () => document.activeElement?.matches('input:not([type="range"], [type="checkbox"]), select');
 const isAsking = () => Boolean(document.querySelector('dialog[open]'));
 
+/* A new download whose files are to be chosen first is asked about */
+function askAbout(items) {
+  if (settings.preferences()?.chooseFirst) choosing.chooseFor(items.filter((item) => item?.downloaded && item.doneBytes === 0).map((item) => item.id));
+}
+
+/* What a link leads to says who takes care of it */
+const OPENERS = {
+  person: (link) => openPeople(null, link),
+  channel: (link) => openChannels(link),
+};
+
 async function add(text) {
+  const open = OPENERS[kindOfLink(text)];
+  if (open) {
+    byId('add-panel').close();
+    open(text);
+    return null;
+  }
   const item = await call('add', { text });
   await refresh();
+  askAbout([item]);
   return item;
 }
 
@@ -34,6 +59,8 @@ async function poll() {
   try {
     await refresh();
     player.itemsChanged();
+    details.itemsChanged();
+    choosing.itemsChanged();
   } catch (problem) {
     say(reasonOf(problem), true);
     await new Promise((resolve) => { setTimeout(resolve, 4000); });
@@ -47,12 +74,12 @@ function paintHistory() {
   byId('go-forward').disabled = tools.isOpen() || player.isOpen() || !forward || !itemOf(forward.item.id);
 }
 
-onPlay((item, file) => {
+function play(item, file) {
   follow(item.id);
   player.play(item, file);
   glow(item);
   paintHistory();
-});
+}
 
 /* The tools lie over whatever was open, so leaving them shows it again */
 function openTools(item = player.playing()) {
@@ -67,7 +94,19 @@ function goBack() {
   else player.leave();
 }
 
-onWatch(openTools);
+connect({
+  play,
+  watch: openTools,
+  details: details.openDetails,
+  send: sendItems,
+  publish: publishItem,
+  finished: notices.finished,
+  painted(totals) {
+    show(totals);
+    if (totals) notices.count(totals);
+  },
+});
+settings.onChange(() => show(null));
 tools.onLeave(paintHistory);
 
 player.onLeave((last) => {
@@ -109,47 +148,6 @@ function choose(dialog) {
   call('choose', { dialog }).catch((problem) => say(reasonOf(problem), true));
 }
 
-const limitText = (rate) => (rate > 0 ? String(rate / MEGABYTE) : '');
-const limitOf = (id) => Math.round((Number(byId(id).value) || 0) * MEGABYTE);
-
-/* The end of a path says which folder it is, so that is the part in view */
-function showFolder(path) {
-  const field = byId('set-folder');
-  field.value = path;
-  requestAnimationFrame(() => { field.scrollLeft = field.scrollWidth; });
-}
-
-async function openSettings() {
-  const saved = await call('preferences');
-  byId('set-down').value = limitText(saved.downloadLimit);
-  byId('set-up').value = limitText(saved.uploadLimit);
-  byId('set-announce').checked = saved.announce;
-  byId('set-place').checked = saved.leaveOutPlace;
-  byId('set-relay').value = saved.relay;
-  byId('settings-fault').textContent = '';
-  byId('network-state').textContent = await call('network').then(networkText, () => '');
-  if (!byId('settings-panel').open) byId('settings-panel').showModal();
-  showFolder(saved.downloadDir);
-}
-
-byId('settings-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  try {
-    const saved = await call('setPreferences', {
-      downloadDir: byId('set-folder').value,
-      downloadLimit: limitOf('set-down'),
-      uploadLimit: limitOf('set-up'),
-      announce: byId('set-announce').checked,
-      leaveOutPlace: byId('set-place').checked,
-      relay: byId('set-relay').value.trim(),
-    });
-    byId('settings-panel').close();
-    say(saved.downloadLimit > 0 ? `Saved. Downloads stay under ${bytes(saved.downloadLimit)}/s.` : 'Settings saved');
-  } catch (problem) {
-    byId('settings-fault').textContent = reasonOf(problem);
-  }
-});
-
 let floating = false;
 async function toggleFloat() {
   floating = !floating;
@@ -158,6 +156,7 @@ async function toggleFloat() {
 }
 
 const KEY_HELP = [
+  ['⌘ click', 'Choose items one by one'], ['⇧ click', 'Choose everything in between'], ['⌘ A', 'Choose everything'], ['Delete', 'Remove what is chosen'],
   ['Space', 'Play or pause'], ['← →', 'Back or forward 5 seconds'], ['J L', 'Back or forward 10 seconds'], ['↑ ↓', 'Volume'],
   ['M', 'Mute'], ['F', 'Full screen'], ['C', 'Subtitles'], ['N P', 'Next or previous file'], ['< >', 'Slower or faster'], ['Esc', 'Back to the library'],
 ];
@@ -169,11 +168,19 @@ function openKeys() {
 
 /* What the program tells the page */
 
-listen('added', ({ ids, problems }) => {
+async function added({ ids, problems, links }) {
   for (const problem of problems) say(problem, true);
-  if (ids.length > 0) refresh();
-});
-listen('folder', showFolder);
+  if (ids.length > 0) {
+    await refresh();
+    askAbout(ids.map(itemOf));
+  }
+  for (const link of links) await add(link);
+}
+listen('added', added);
+
+/* What the system or another copy of the app left is taken once the page can say so */
+const collect = () => call('collect').then(added, (problem) => say(reasonOf(problem), true));
+listen('waiting', collect);
 listen('pudu:window-state', (state) => player.fullscreenChanged(Boolean(state.fullscreen)));
 listen('pudu:drop', ({ phase, paths }) => {
   const over = phase === 'enter' || phase === 'over';
@@ -190,7 +197,16 @@ const MENU = {
   'paste-link': () => openAdd(),
   'share-files': () => choose('files'),
   'share-folder': () => choose('folder'),
-  settings: () => openSettings(),
+  settings: () => settings.openSettings(),
+  people: () => !isAsking() && openPeople(),
+  channels: () => !isAsking() && openChannels(),
+  find: () => !player.isOpen() && !tools.isOpen() && !isAsking() && find(),
+  details: () => {
+    const item = player.isOpen() ? player.playing() : chosenItems()[0];
+    if (item && !isAsking()) details.openDetails(item);
+    else if (!item) say('Choose an item first.');
+  },
+  slow: () => settings.turnSlow(),
   fullscreen: () => player.setFullscreen(!document.body.classList.contains('no-lights')),
   back: () => goBack(),
   forward: () => goForward(),
@@ -232,6 +248,12 @@ const PLAYER_KEYS = {
   Backspace: player.leave,
 };
 
+const LIBRARY_KEYS = {
+  Escape: () => chooseNone() || clearFinder(),
+  Delete: () => chosenItems().length > 0 && removeMany(chosenItems()),
+  Backspace: () => chosenItems().length > 0 && removeMany(chosenItems()),
+};
+
 addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && isMenuOpen()) {
     closeMenu();
@@ -240,6 +262,17 @@ addEventListener('keydown', (event) => {
   }
   if (event.key === 'Escape' && tools.isOpen() && !isAsking()) {
     tools.leave();
+    event.preventDefault();
+    return;
+  }
+  const inLibrary = !player.isOpen() && !tools.isOpen() && !isAsking() && !isTyping();
+  if (inLibrary && event.key === 'a' && (event.metaKey || event.ctrlKey)) {
+    chooseAll();
+    event.preventDefault();
+    return;
+  }
+  if (inLibrary && LIBRARY_KEYS[event.key]) {
+    LIBRARY_KEYS[event.key]();
     event.preventDefault();
     return;
   }
@@ -257,7 +290,7 @@ addEventListener('paste', (event) => {
   const text = event.clipboardData.getData('text/plain').trim();
   const link = text.match(LINK)?.[0];
   if (link) {
-    add(link).then(() => say('Added to your library'), (problem) => say(reasonOf(problem), true));
+    add(link).then((item) => item && say('Added to your library'), (problem) => say(reasonOf(problem), true));
   } else if (text) {
     openAdd(text.slice(0, 200));
     byId('add-fault').textContent = 'A PUDN link starts with pudn://';
@@ -270,17 +303,21 @@ for (const name of ['dragover', 'drop']) addEventListener(name, (event) => event
 setIcon(byId('go-back'), 'back');
 setIcon(byId('go-forward'), 'forward');
 setIcon(byId('open-settings'), 'settings');
+setIcon(byId('open-people'), 'send');
+setIcon(byId('open-channels'), 'channel');
 setIcon(byId('open-add'), 'plus');
 byId('go-back').addEventListener('click', goBack);
 byId('go-forward').addEventListener('click', goForward);
 byId('open-add').addEventListener('click', () => openAdd());
-byId('open-settings').addEventListener('click', openSettings);
+byId('open-settings').addEventListener('click', settings.openSettings);
+byId('open-people').addEventListener('click', () => openPeople());
+byId('open-channels').addEventListener('click', () => openChannels());
 byId('drop').addEventListener('click', () => openAdd());
 byId('share-files').addEventListener('click', () => choose('files'));
 byId('share-folder').addEventListener('click', () => choose('folder'));
-byId('pick-folder').addEventListener('click', () => choose('downloads'));
-byId('settings-cancel').addEventListener('click', () => byId('settings-panel').close());
 if (!navigator.platform.startsWith('Mac')) document.body.classList.add('no-lights');
 player.setUp();
 frame.state().catch(() => {});
+settings.load().catch((problem) => say(reasonOf(problem), true)).then(collect);
+startPeople();
 poll();

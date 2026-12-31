@@ -4,26 +4,34 @@
 /* The library: one wide row for each item. Only the rows near what can be seen are on the page. */
 
 import { call, copy, reasonOf } from './bridge.js';
+import { priorityButton } from './files.js';
 import { baseName, bytes, facts, inViewingOrder, linkNote, playlist, share, tone } from './format.js';
 import { icon } from './icons.js';
-import { ask, byId, iconButton, make, menuFrom, openMenu, say, setIcon } from './pieces.js';
+import { ask, askText, byId, iconButton, make, menuFrom, openMenu, say, setIcon } from './pieces.js';
 import { find, forget, pictureOf } from './posters.js';
 import { span } from './span.js';
+import { arranged, between, FIRST_VIEW, isLively, totals } from './view.js';
 
 const STOPPED = new Set(['paused', 'error']);
 const OVER_PIXELS = 600;            /* Rows this far outside the window are on the page too */
 const FILES_AT_ONCE = 200;
 const FILES_KEPT = 50;              /* A longer list is asked for again when its row comes back */
 const REST_FACTOR = 8;              /* A list that took long to get is asked for less often */
+const SETTLE_MILLIS = 3000;         /* Rows trade places by speed or progress no more often than this */
 const list = byId('rows');
 const scroller = byId('library');
 const rows = new Map();
 const open = new Set();
-let order = [];                     /* Newest first */
+const chosen = new Set();           /* Ids of the items that are acted on together */
+let anchor = '';                    /* Where a choice of many begins */
+let view = { ...FIRST_VIEW };
+let restless = false;
+let settled = 0;
+let order = [];                     /* As the view arranges them */
 let shown = [];
 let size = null;
-let play = () => {};
-let watch = () => {};
+/* What other screens do, given by the page that connects them */
+const does = { play() {}, watch() {}, details() {}, send() {}, publish() {}, painted() {}, finished() {} };
 let watched = '';
 
 export const itemOf = (id) => rows.get(id)?.item ?? null;
@@ -34,8 +42,10 @@ export function follow(id) {
   watched = id;
   if (row && row.files.length === 0 && wantsFiles(row)) refreshFiles(row);
 }
-export function onPlay(handler) { play = handler; }
-export function onWatch(handler) { watch = handler; }
+export const connect = (handlers) => Object.assign(does, handlers);
+export const currentView = () => view;
+export const chosenItems = () => order.filter((row) => chosen.has(row.item.id)).map((row) => row.item);
+const everyItem = () => [...rows.values()].map((row) => row.item);
 
 async function attempt(work, done = '') {
   try {
@@ -59,31 +69,136 @@ async function removeItem(item) {
   if (answer) attempt(() => call('remove', { id: item.id, deleteData: answer === 'delete' }));
 }
 
+export async function removeMany(items) {
+  if (items.length === 1) return removeItem(items[0]);
+  const choices = [{ label: 'Remove', value: 'keep' }];
+  if (items.some((item) => item.downloaded)) choices.push({ label: 'Remove and delete downloads', value: 'delete', danger: true });
+  const answer = await ask(`Remove ${items.length} items?`, 'Files that you shared from this computer always stay where they are.', choices);
+  if (answer) await each(items, (item) => call('remove', { id: item.id, deleteData: answer === 'delete' && item.downloaded }));
+  return undefined;
+}
+
+/* One after another; what goes wrong is said once for each sentence */
+async function each(items, work) {
+  const problems = new Set();
+  for (const item of items) await work(item).catch((problem) => problems.add(reasonOf(problem)));
+  for (const problem of problems) say(problem, true);
+}
+
+const wish = (items, name) => each(items, (item) => call('wish', { id: item.id, wish: name }));
+
+async function labelMany(items) {
+  const now = items.every((item) => item.label === items[0].label) ? items[0].label : '';
+  const label = await askText('Label', 'Items with the same label can be shown together. Leave it empty for none.', { value: now, known: [...totals(everyItem()).labels.keys()], most: 60 });
+  if (label !== null) await each(items, (item) => call('label', { id: item.id, text: label }));
+}
+
+const isArriving = (item) => item.downloaded && share(item) < 1;
+
+function orderEntries(items) {
+  return [['First', 'first', 'high'], ['Earlier', 'earlier', 'high'], ['Later', 'later', 'low'], ['Last', 'last', 'low']].map(([label, name, picture]) => ({
+    label,
+    icon: picture,
+    /* Several keep the order they have among them */
+    run: () => wish(name === 'first' || name === 'later' ? [...items].sort((a, b) => b.turn - a.turn) : [...items].sort((a, b) => a.turn - b.turn), name),
+  }));
+}
+
+/* What can be done with one item or with many of them */
+function commonEntries(items, reopen) {
+  const arriving = items.filter(isArriving);
+  const downloads = items.filter((item) => item.downloaded);
+  const known = items.filter((item) => item.blockCount > 0);
+  return [
+    arriving.length > 0 && { label: 'Start now', icon: 'bolt', run: () => wish(arriving, 'start') },
+    arriving.length > 0 && { label: 'Download order…', icon: 'sort', run: () => reopen(orderEntries(arriving)) },
+    { label: 'Label…', icon: 'tag', run: () => labelMany(items) },
+    downloads.length > 0 && { label: 'Move files…', icon: 'folder', run: () => attempt(() => call('moveTo', { ids: downloads.map((item) => item.id) })) },
+    known.length > 0 && { label: 'Check files', icon: 'verify', run: () => wish(known, 'check') },
+  ];
+}
+
+const present = (entries) => entries.filter((entry) => entry !== undefined && entry !== '' && entry !== false);
+/* A second menu takes the place of the first */
+const reopener = () => {
+  const { left, top } = byId('menu').style;
+  return (entries) => openMenu(entries, parseFloat(left), parseFloat(top));
+};
+
+export function entriesForMany(items) {
+  if (items.length === 1) return entriesFor(items[0]);
+  return present([
+    { label: 'Resume', icon: 'play', run: () => turnMany(items, true) },
+    { label: 'Pause', icon: 'pause', run: () => turnMany(items, false) },
+    { label: 'Copy links', icon: 'link', run: () => attempt(() => copy(items.map((item) => item.link).filter(Boolean).join('\n')), 'Links copied') },
+    { label: 'Send to somebody…', icon: 'send', run: () => does.send(items) },
+    null,
+    ...commonEntries(items, (entries) => reopener()(entries)),
+    null,
+    { label: `Remove ${items.length} items…`, icon: 'trash', danger: true, run: () => removeMany(items) },
+  ]);
+}
+
 function entriesFor(item) {
   const target = { id: item.id };
   const paused = item.state === 'paused';
-  return [
+  const known = item.blockCount > 0;
+  return present([
+    { label: 'Details', icon: 'info', run: () => does.details(item) },
     item.link && { label: 'Copy link', icon: 'link', run: () => copyLink(item) },
+    known && { label: 'Send to somebody…', icon: 'send', run: () => does.send([item]) },
+    known && { label: 'Publish in a channel…', icon: 'channel', run: () => does.publish(item, reopener()) },
     item.link && { label: 'Save .pudn file…', icon: 'file', run: () => attempt(() => call('saveDescriptor', target)) },
-    { label: 'Watch blocks', icon: 'pulse', run: () => watch(item) },
     { label: 'Show in folder', icon: 'folder', run: () => attempt(() => call('reveal', target)) },
     null,
     item.state === 'error'
       ? { label: 'Try again', icon: 'retry', run: () => attempt(() => call('resume', target)) }
       : { label: paused ? 'Resume' : 'Pause', icon: paused ? 'play' : 'pause', run: () => attempt(() => call(paused ? 'resume' : 'pause', target)) },
+    ...commonEntries([item], (entries) => reopener()(entries)),
+    { label: 'Watch blocks', icon: 'pulse', run: () => does.watch(item) },
+    null,
+    { label: chosen.has(item.id) ? 'Take out of choice' : 'Choose', icon: 'check', run: () => choose(item.id, 'toggle') },
     { label: item.downloaded ? 'Remove…' : 'Stop sharing…', icon: 'trash', danger: true, run: () => removeItem(item) },
-  ].filter((entry) => entry !== undefined && entry !== '' && entry !== false);
+  ]);
+}
+
+/* Choosing: one more or one less, or everything from the last one to this one */
+function choose(id, way) {
+  const ids = order.map((row) => row.item.id);
+  if (way === 'range' && anchor) for (const other of between(ids, anchor, id)) chosen.add(other);
+  else if (!chosen.delete(id)) chosen.add(id);
+  if (way !== 'range') anchor = id;
+  repaintChosen();
+}
+
+export function chooseAll() {
+  for (const row of order) chosen.add(row.item.id);
+  repaintChosen();
+}
+
+export function chooseNone() {
+  if (chosen.size === 0) return false;
+  chosen.clear();
+  repaintChosen();
+  return true;
+}
+
+function repaintChosen() {
+  for (const row of shown) row.view?.root.classList.toggle('chosen', chosen.has(row.item.id));
+  does.painted(null);
 }
 
 /* The box says whether the item may move data; an error unchecks it until it is tried again */
 export const isOn = (item) => !STOPPED.has(item.state);
 export const turn = (item, on) => call(on ? 'resume' : 'pause', { id: item.id });
 
-export async function turnAll(on) {
-  const wanted = order.map((row) => row.item).filter((item) => isOn(item) !== on);
-  for (const item of wanted) await attempt(() => turn(item, on));
+export async function turnMany(items, on) {
+  const wanted = items.filter((item) => isOn(item) !== on);
+  await each(wanted, (item) => turn(item, on));
   if (wanted.length === 0) say(on ? 'Everything is already on.' : 'Everything is already paused.');
 }
+
+export const turnAll = (on) => turnMany(everyItem(), on);
 
 const entryOf = (item) => ({ item, files: [], filesSeen: '', stale: false, restUntil: 0, asking: false, at: 0, extra: 0, fileCount: FILES_AT_ONCE, view: null });
 
@@ -98,6 +213,7 @@ function build(row) {
   const word = make('span', 'word');
   const meter = make('span', 'meter');
   const details = make('span', 'details');
+  const label = make('span', 'tag');
   const acts = make('div', 'acts');
   const link = iconButton('link', 'Copy link', 'act');
   const more = iconButton('more', 'More', 'act');
@@ -109,7 +225,7 @@ function build(row) {
   meter.append(make('i'));
   more.setAttribute('aria-haspopup', 'menu');
   handle.type = 'button';
-  line.append(power, word, meter, details);
+  line.append(power, word, meter, details, label);
   words.append(name, line);
   acts.append(link, more, start, close);
   face.append(words, acts);
@@ -126,18 +242,21 @@ function build(row) {
   power.addEventListener('change', () => attempt(() => turn(row.item, power.checked)));
   link.addEventListener('click', () => copyLink(row.item));
   more.addEventListener('click', () => menuFrom(more, entriesFor(row.item)));
-  start.addEventListener('click', () => play(row.item, playlist(row.files)[0]));
+  start.addEventListener('click', () => does.play(row.item, playlist(row.files)[0]));
   close.addEventListener('click', () => removeItem(row.item));
   handle.addEventListener('click', expand);
   root.addEventListener('contextmenu', (event) => {
     event.preventDefault();
-    openMenu(entriesFor(row.item), event.clientX, event.clientY);
+    openMenu(chosen.has(row.item.id) ? entriesForMany(chosenItems()) : entriesFor(row.item), event.clientX, event.clientY);
   });
   face.addEventListener('click', (event) => {
-    if (!event.target.closest('button, input')) expand();
+    if (event.target.closest('button, input')) return;
+    if (event.shiftKey) choose(row.item.id, 'range');
+    else if (event.metaKey || event.ctrlKey || chosen.size > 0) choose(row.item.id, 'toggle');
+    else expand();
   });
   root.addEventListener('pointerenter', () => glow(row.item));
-  return { root, face, art, name, power, word, meter, details, link, more, start, close, files, handle, lines: new Map() };
+  return { root, face, art, name, power, word, meter, details, label, link, more, start, close, files, handle, lines: new Map() };
 }
 
 export function glow(item) {
@@ -153,7 +272,7 @@ function fileLine(row, file) {
   const media = ['video', 'audio', 'image'].includes(file.kind);
   const done = file.doneBytes >= file.length;
   const open = iconButton(media ? 'play' : 'open', `${media ? 'Play' : 'Open'} ${baseName(file.path)}`);
-  const run = () => (media ? play(row.item, file) : attempt(() => call('openFile', { id: item.id, index: file.index })));
+  const run = () => (media ? does.play(row.item, file) : attempt(() => call('openFile', { id: item.id, index: file.index })));
   open.disabled = (!media && !done) || !file.selected;
   open.addEventListener('click', run);
   const label = make('span', 'label', file.path);
@@ -167,19 +286,8 @@ function fileLine(row, file) {
     line.append(meter);
   }
   line.append(make('span', 'size', bytes(file.length)));
-  if (item.downloaded && row.files.length > 1) line.append(chooser(row, file));
+  if (item.downloaded && row.files.length > 1 && file.doneBytes < file.length) line.append(priorityButton(item.id, file, row.files, () => refreshFiles(row)));
   return line;
-}
-
-/* Leaves a file out of the download, or takes it back in */
-function chooser(row, file) {
-  const button = iconButton(file.selected ? 'close' : 'plus', `${file.selected ? 'Skip' : 'Download'} ${baseName(file.path)}`);
-  button.addEventListener('click', () => {
-    const wanted = row.files.filter((other) => (other.index === file.index ? !file.selected : other.selected)).map((other) => other.index);
-    if (wanted.length === 0) say('Keep at least one file, or remove the item.');
-    else attempt(() => call('select', { id: row.item.id, indexes: wanted.length === row.files.length ? [] : wanted }));
-  });
-  return button;
 }
 
 function paintLine({ item, view }) {
@@ -232,6 +340,9 @@ function paint(row) {
   const picture = pictureOf(item);
   view.name.textContent = item.name || 'Getting details';
   view.name.title = item.name;
+  view.label.textContent = item.label;
+  view.label.hidden = !item.label;
+  view.root.classList.toggle('chosen', chosen.has(item.id));
   paintLine(row);
   view.art.style.setProperty('--tone', tone(item.objectId));
   view.art.style.backgroundImage = picture ? `url("${picture}")` : '';
@@ -313,6 +424,7 @@ export function arrange(again = true) {
   const { height, gap, columns } = measure();
   const extras = new Map();
   for (const row of open) {
+    if (row.at < 0) continue;
     if (row.view) row.extra = Math.max(0, row.view.root.offsetHeight - height);
     const line = Math.floor(row.at / columns);
     extras.set(line, Math.max(extras.get(line) ?? 0, row.extra));
@@ -349,14 +461,34 @@ function drop(id) {
   if (!row) return;
   if (row.view) take(row);
   open.delete(row);
+  chosen.delete(id);
   rows.delete(id);
   order = order.filter((other) => other !== row);
+}
+
+/* Puts the rows in the order of the view, and leaves those out that it does not hold */
+function reorder() {
+  for (const row of rows.values()) row.at = -1;
+  order = arranged(everyItem(), view).map((item) => rows.get(item.id));
+  order.forEach((row, at) => { row.at = at; });
+  for (const id of chosen) if (rows.get(id).at < 0) chosen.delete(id);
+  restless = false;
+  settled = Date.now() + SETTLE_MILLIS;
+  byId('nothing').hidden = order.length > 0 || rows.size === 0;
+  arrange();
+}
+
+export function setView(some) {
+  view = { ...view, ...some };
+  scroller.scrollTop = 0;
+  reorder();
 }
 
 /* A row whose state is new has other files ready; an open one shows how far each is */
 function renew(row, item) {
   const before = row.item;
   row.item = item;
+  if (before.finishedAt === 0 && item.finishedAt > 0 && item.downloaded) does.finished(item);
   paint(row);
   const other = before.state !== item.state || before.blockCount !== item.blockCount;
   if (wantsFiles(row) && (row.files.length === 0 || other || isFollowed(row))) refreshFiles(row);
@@ -387,6 +519,7 @@ async function catchUp() {
       const row = rows.get(item.id);
       if (row) renew(row, item);
       else rows.set(item.id, entryOf(item));
+      restless ||= Boolean(row) && isLively(view);
       moved ||= !row;
     }
     Object.assign(known, { at: update.at, epoch: update.epoch });
@@ -396,11 +529,8 @@ async function catchUp() {
     known.arriving = null;
     moved = true;
   }
-  if (moved) {
-    order = [...rows.values()].sort((a, b) => b.item.number - a.item.number);
-    order.forEach((row, at) => { row.at = at; });
-    arrange();
-  }
+  if (moved || (restless && Date.now() >= settled)) reorder();
+  does.painted(totals(everyItem()));
   const live = new Set(shown.filter((row) => row.view));
   if (rows.has(watched)) live.add(rows.get(watched));
   for (const row of live) {

@@ -41,7 +41,7 @@ test('a shared photo says what others learn about its place', () => {
 });
 
 test('every state has words, and an unknown one does not break the row', () => {
-  for (const state of ['queued', 'hashing', 'resolving', 'downloading', 'verifying', 'seeding', 'partial', 'paused']) assert.ok(format.facts(item(state)).word, state);
+  for (const state of ['queued', 'hashing', 'resolving', 'downloading', 'verifying', 'seeding', 'partial', 'moving', 'paused']) assert.ok(format.facts(item(state)).word, state);
   assert.equal(format.facts(item('later')).word, '');
 });
 
