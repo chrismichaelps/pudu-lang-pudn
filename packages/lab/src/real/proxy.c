@@ -178,13 +178,10 @@ static void *carry(void *arg) {
       }
     }
 
-    if (f[0].events == 0 && f[1].events == 0) {
-      lab_sleep_us(wait > 0u ? wait : 1u);
-    } else {
-      f[0].fd = f[0].events != 0 ? here : -1;
-      f[1].fd = f[1].events != 0 ? there : -1;
-      (void)poll(f, 2u, (int)((wait + 999u) / 1000u));
-    }
+    /* With no descriptor left this only waits, and it ends closer to its time than a sleep does */
+    f[0].fd = f[0].events != 0 ? here : -1;
+    f[1].fd = f[1].events != 0 ? there : -1;
+    (void)poll(f, 2u, (int)((wait + 999u) / 1000u));
 
     now = lab_now_us();
 
