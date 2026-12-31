@@ -10,7 +10,7 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 
 ## Responsibilities
 
-- One local session per user holds up to 512 objects, one peer port (47700 by default), one loopback HTTP gateway (47780), and a relay port (47790).
+- One local session per user holds up to 16384 objects, one peer port (47700 by default), one loopback HTTP gateway (47780), and a relay port (47790).
 - Share files and folders, download `pudn://` links or `.pudn` descriptors, resume after restart, choose files, set speed limits, and seek early (missing blocks at the read position are fetched first).
 - Find peers on the LAN (multicast discovery) and through the directory (UDP on the peer port; a session joins through any relay or another session's address, and keeps good nodes in its `directory` file). Open sessions with no advertised address ask the home router to open the peer port and close it at the end. Exchange encrypted peer traffic, and reach peers behind NAT through an encrypted relay that sees only encrypted frames.
 - Gateway (`native/pudn_sdk/src/gateway.c`): `/v1/...` routes need `Authorization: Bearer <token>` read from the state folder; the gateway checks `Host` and `Origin` and answers only local origins. `/stream/` addresses need no header and support ranges.
@@ -35,9 +35,13 @@ Mirror of `packages/sdk/src/` (`PudnSdk`, `PudnSdk.Session`, `PudnSdk.Relay`, `P
 - `pudn_node` holds one object per process.
 - Sessions and relays that accept outside peers listen on every interface over IPv6 and IPv4 where the host has IPv6 (`pudn_net_listen_any` in `session.c` and `relay.c`); a host without IPv6 falls back to IPv4. A local-only session listens on the loopback address through `pudn_peer_listen`.
 
+## Changes and scheduling
+
+`Session.changes(session, since, epoch)` returns the changes of a session since a report, as `Result[Changes, SdkError]`, and `changesText` returns the same answer as JSON text. The C function is `pudn_session_changes_json`. An answer names at most 500 objects, and `ObjectInfo.number` gives the order in which the session took its objects up. A session keeps new and paused objects in the state file `added.jsonl` until the next whole save of `session.json`. A relay offers at most 512 objects. Both engines choose blocks by rarest first, with a random choice among equals, and the order of the native engine is the one written in `pick_block` in `src/transfer.c`.
+
 ## Channels
 
-The engine version is ABI 9. A channel is a link that stays while what it leads to changes. Its name is an Ed25519 public key, peers meet at SHA-256 of `PUDN-CHANNEL-V1|` followed by the key, and the message `NOTE` (kind 10) carries a 16-byte mark and the best notice. Notices are signed over `PUDN-NOTICE-V1|` and come in three kinds (current, withdrawn, ended). The rules are given in the conformance specification, section Channels. The Pudu module `PudnSdk.Channels` and the JavaScript client `client.channels` expose the same actions, which the engine performs through `pudn_session_channel`. The sending of files is described in [[src/PudnSdk/Sending]].
+The engine interface is ABI 10. A channel is a link that stays while what it leads to changes. Its name is an Ed25519 public key, peers meet at SHA-256 of `PUDN-CHANNEL-V1|` followed by the key, and the message `NOTE` (kind 10) carries a 16-byte mark and the best notice. Notices are signed over `PUDN-NOTICE-V1|` and come in three kinds (current, withdrawn, ended). The rules are given in the conformance specification, section Channels. The Pudu module `PudnSdk.Channels` and the JavaScript client `client.channels` expose the same actions, which the engine performs through `pudn_session_channel`. The sending of files is described in [[src/PudnSdk/Sending]].
 
 ## Relay recovery
 

@@ -69,6 +69,8 @@ The category is one of the folders of `scenarios/`. The tier of a scenario is de
 
 `pssl scenario check` validates every file. `pssl scenario show NAME` prints one with its parts joined, and `pssl scenario new NAME` prints a file to begin from.
 
+Six scenarios were added on 2026-12-30 and all passed. Four run real programs: `real-loss-five-percent`, `real-loss-ten-percent`, `real-distant-and-uneven`, and `real-half-crash`. Two are simulated: `half-the-crowd-crashes` and `one-slow-source`. The comparison of choice orders in `one-slow-source` is simulated evidence only. The model's rarest-first rule looks at six candidates and not all, so the comparison does not yet decide whether rarest first is faster than random choice in the engine.
+
 ## Tiers
 
 The tiers are the cost of a run. Tier 1 is logical, fast, and runs on every change, on Linux with two compilers and on macOS. Tier 2 runs real programs and needs the programs built. Tier 3 adds attacks and fuzzing against them. Tier 4 holds the long experiments, the raised loads, and the full conformance suite, and it runs once a week or on request. The filter `--tier N` selects one of them.

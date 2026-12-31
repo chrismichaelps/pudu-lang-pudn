@@ -24,6 +24,10 @@ The app is signed for this computer only. To sign for other computers, set `SIGN
 - **Developer tools:** View > Developer Tools (Command-Option-I) opens the panel over the library or the player, and a player keeps playing. The menu item Watch blocks on a library row opens the panel on that object, and when something is playing the panel opens on that object. The back button, the same menu item, or Escape closes it, and a closed panel asks for nothing. The panel shows Live, Overview, Peers, Blocks, Files and Profiler, with the real traffic of the app's own engine. Save and Save without names ask for a place with the system's dialog, and Open a recording opens a recording saved anywhere, including one saved in the browser extension, since the format is the same. The panel is not a copy: `frontend/tools` holds links to the extension's panel and icons, and the bundler packs the files behind them. The page side is `frontend/js/tools.js`, and the commands are `activity` and `saveRecording` in `src/PudnDesktop/Commands.pudu`.
 - **Files from others:** PUDN opens a finished file only when it is media or a document. It never opens programs or scripts.
 
+## Library
+
+The library page draws one wide row for each item, and only the rows near the visible part are on the page, as `frontend/js/span.js` decides. File lists show 200 files at a time. The page asks the command `changes` for what has changed since its last report. Measured with the real application and 5000 items, the application took about 1.8 s of processor time to start, and about 1 to 2 % of one processor when idle.
+
 ## Develop
 
 Run these from `packages/desktop`. The engine variable `PUDN_ENGINE` names the engine library file. Build the SDK engine first with `bash packages/sdk/native/pudn_sdk/build.sh`.
@@ -44,7 +48,7 @@ PUDN_ENGINE=$PWD/../sdk/native/pudn_sdk/libpudn_sdk.dylib pudu test test
 node --test test/frontend/page.test.mjs
 ```
 
-The first command runs the Pudu tests in `test/PudnDesktop/`. The second checks the page in `test/frontend/`.
+The first command runs the Pudu tests in `test/PudnDesktop/`. The second checks the page in `test/frontend/`, including the rows of the library in `test/frontend/span.test.mjs`.
 
 ## Limits
 

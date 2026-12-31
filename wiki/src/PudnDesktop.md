@@ -15,7 +15,7 @@ The PUDN desktop app, written in Pudu on `Std.Desktop` over the SDK package (`pa
 - `PudnDesktop.Intake`: tells apart a `pudn://` link, a `.pudn` descriptor, and a local file or folder.
 - `PudnDesktop.Places`: the folders the app keeps (`PUDN_DESKTOP_HOME` moves them), saved preferences, and posters.
 - `PudnDesktop.Desk`: the open SDK session and every library action (add, pause, resume, select files, remove, open a file).
-- `PudnDesktop.Commands`: the calls the page may make, by name, and the events sent to it.
+- `PudnDesktop.Commands`: the calls the page may make, by name, and the events sent to it. The command `changes` brings the changes of the session to the page.
 - `PudnDesktop.Shell`: the window, its menu, file drop, deep links, and the page security policy.
 - `PudnDesktop.Native.Opened`: collects the files the system asks the app to open, through the native library `pudn_open` (`native/pudn_open/open_files.c`), which is bound by symbol lookup and `dlopen`.
 - Network settings: two switches, "Let people find what I share" and "Relay or entry point, to meet people outside this network". The settings panel shows the network state. Both apply at the next start.
@@ -34,6 +34,10 @@ Ordered from the bottom up:
 ## Legacy shell
 
 `src/PudnDesktop.pudu` and `src/PudnDesktop/Native/Bridge/WebView.pudu` bind the native library in `native/pudn_webview/` (`libpudn_webview`, ABI 1). Neither is imported by `Main` or by `Shell`; `Shell` imports the Pudu standard module `Std.Desktop.Webview`, which is a different thing.
+
+## Library rendering
+
+The library page draws one wide row for each item, and only the rows near the visible part are on the page, as the module `js/span.js` decides. File lists show 200 files at a time. The tests of this behaviour are in `test/frontend/span.test.mjs`. Measured with the real application and 5000 items, the application took about 1.8 s of processor time to start, and it used about 1 to 2 % of one processor when idle.
 
 ## Referenced by
 

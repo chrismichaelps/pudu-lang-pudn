@@ -49,6 +49,10 @@ The security victim `channel` has eight attacks in `src/security/channel.c`. The
 
 The laboratory is at version 1.1.0. Its validation is recorded in `packages/lab/AUDIT.md`, which states the method, the nineteen defects that were corrected, most of them with regression conditions and five checked only by running or reading the code, and the limits that remain. The network model was compared with real sockets through the proxies under 56 conditions, of which none fails after the corrections, and the three calibrated lines agree with real programs within the range 0.5 to 2.0. Process families are now accounted for and their descriptors are not inherited, and the attacks of `pssl security pudn` all failed. The review ran on macOS only. Nothing was run on Linux, and the hour-long run has not been carried out.
 
+## Swarm scenarios of 2026-12-30
+
+Six scenarios were added on 2026-12-30 and all passed. Four run real programs: `real-loss-five-percent`, `real-loss-ten-percent`, `real-distant-and-uneven` (300 ms delay, 60 ms jitter, 0.5 % loss), and `real-half-crash` (4 of 8 programs killed and restarted). Two are simulated: `half-the-crowd-crashes` (500 of 1000 peers, all finished, recovery 457 ms) and `one-slow-source` (40 peers, 16 MiB, five seeds). In the simulated `one-slow-source` the median completion times were 59.6 to 75.8 s for random choice, 60.7 to 79.1 s for the approximate rarest-first rule, and 164.9 to 294.4 s for sequential choice. The model's rarest-first rule looks at six candidates, not all, so it does not yet test the engine's rule, and the comparison of rarest first with random choice must wait for the model to apply the exact rule.
+
 ## Limits
 
 The laboratory measures what the adapters and scenarios describe. A criterion holds for the scenarios it names and the programs it runs; it does not prove the absence of defects elsewhere. Simulated results describe the model, and their agreement with real runs is a claim that each run must state.
