@@ -26,6 +26,13 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Says which command failed, and what the last transfer printed
+tell_failure() {
+  echo "  [FAIL] line $1: $2" >&2
+  if [[ -f "${WORK}/give.log" ]]; then sed 's/^/    /' "${WORK}/give.log" >&2; fi
+}
+trap 'tell_failure "${LINENO}" "${BASH_COMMAND}"' ERR
+
 make_album() {
   mkdir -p "$1/disc two"
   head -c 70000 /dev/urandom > "$1/01 first.bin"
@@ -163,6 +170,9 @@ grep -q "Ana ${OWN} (" "${WORK}/give.log"
 "${PUDN}" send "${WORK}/picked.txt" --to "Ana ${OWN}" > "${WORK}/give.log" 2>&1
 echo "  [OK] two devices of one name are told apart by their marks"
 
+# Whether a file that is not text holds these bytes
+holds() { LC_ALL=C grep -q -- "$2" "$1"; }
+
 # A photo goes without the place it was taken at, and one that cannot be checked waits for a yes
 printf '\377\330\377<a exif:GPSLatitude="18,27.5N" model="Camera">the picture\377\331' > "${WORK}/beach.jpg"
 cp "${WORK}/beach.jpg" "${WORK}/original.jpg"
@@ -170,8 +180,9 @@ printf 'GIF89a...' > "${WORK}/moving.gif"
 CODE="$("${PUDN}" receive --box --detach --yes | head -1)"
 second send "${WORK}/beach.jpg" --to "${CODE}" > "${WORK}/give.log" 2>&1
 grep -q "place 1 file was taken at is left out" "${WORK}/give.log"
-grep -q 'model="Camera"' "${WORK}/downloads/beach.jpg"
-if grep -q "18,27" "${WORK}/downloads/beach.jpg"; then exit 1; fi
+holds "${WORK}/beach.jpg" "18,27"
+holds "${WORK}/downloads/beach.jpg" 'model="Camera"'
+if holds "${WORK}/downloads/beach.jpg" "18,27"; then exit 1; fi
 cmp "${WORK}/beach.jpg" "${WORK}/original.jpg"
 if second send "${WORK}/moving.gif" --to "${CODE}" --yes < /dev/null > "${WORK}/give.log" 2>&1; then exit 1; fi
 grep -q "moving.gif may tell" "${WORK}/give.log"
