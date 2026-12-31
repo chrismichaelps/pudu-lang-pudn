@@ -2,17 +2,19 @@
 
 ## Summary
 
-This audit reviews `pssl`, the laboratory for the peer protocol of PUDN, at version 1.1.0 (the previous version was 1.0.0). The review ran on one computer: macOS 27.2 on arm64, with 8 processors and 8 GiB of memory. Nothing in this review ran on Linux. The Linux code that runs process families and walls is compiled and tested only by continuous integration, and the runs for these changes have not yet taken place.
+This audit reviews `pssl`, the laboratory for the peer protocol of PUDN, at version 1.1.0 (the previous version was 1.0.0). The review ran on one computer: macOS 27.2 on arm64, with 8 processors and 8 GiB of memory. Nothing in this review ran on Linux. The Linux runs that followed are described in the update at the end of this summary.
 
 The laboratory found, and this review corrected, nineteen defects in its own model, accounting, reporting, and process handling. Most of the corrections have a regression condition in `test/calibration_test.c` or `test/self_test.c`. Five have none of their own and were checked only by running or reading the code: the mean latency without lost messages, datagrams sharing a line, the recount in the accounting check, the commit found in separate checkouts and packed references, and the note on participants that did not finish. The self test runs 1184 checks with no failures, under the plain build and under the address, undefined behaviour, and thread instruments; under the instruments the socket part of the calibration is left out, because that part is held against the clock. The static analysis reports nothing after the correction of two possible null dereferences in new code.
 
-The laboratory can serve as the primary validation environment for PUDN on one macOS computer, for functional, fault, integrity, and authorization behaviour with real programs. The model may be used to explore scale and faults, but never as evidence about the engine. The laboratory is not yet evidence for Linux, for physical networks, for address translation, or for hours of real running.
+The laboratory can serve as the primary validation environment for PUDN, for functional, fault, integrity, and authorization behaviour with real programs, on macOS and on one hosted Linux machine. The model may be used to explore scale and faults, but never as evidence about the engine. The laboratory is not yet evidence for physical networks, for address translation, for a network namespace on Linux, for Linux on arm64, or for hours of real running.
+
+Update of 31 December 2026. The review described above ran on macOS, and the Linux evidence came afterwards. On 31 December 2026 the laboratory workflow passed completely at commit 58d89de, on a hosted Linux machine (Ubuntu 26.04 on x86_64) and on macOS. Tier 1 passed with clang and gcc on Linux and with clang on macOS. Tiers 2 and 3 passed on both systems, and all twenty acceptance criteria held on both, including the tests under the memory instruments, fuzzing, and real programs. Tier 4 was not run. On the Linux host, programs ran behind all of these walls: no new privileges, the system call filter, the limits of the process, and writes limited to the folder of the run through the access rules of Landlock. The self test confirmed that a file outside the folder could not be written, that the attributes of a file could not be changed, and that the limits of a process held. The other calls that the filter refuses were not tried one by one. The host refused the network namespace, so a network of its own was not exercised there, and neither were the conditions of the network set by the system. The leak detector was not installed there. Continuous integration also found three defects after the review, all now corrected: the laboratory stayed in a half made network namespace when the host refused its setup; a proxy waited with a sleep while a partition held both ways, which ended late on a slow computer; and the test of a crashing child depended on a signal handler of the instrument. The calibration now has 57 conditions instead of 56. The return after a partition is timed eleven times and judged by the median. The round trip uses 15 ms each way, and the round trip and the median under loss subtract the lateness with which the computer ends its own waits, measured beside each echo; the allowed margins did not change. Still without evidence are physical networks, address translation, hours of running with real programs, a network namespace on Linux, and Linux on arm64.
 
 ## Method
 
-The expected values of the network model were derived from the definitions of the model, independently of the code that implements them. The file `test/calibration_test.c` holds 56 conditions. They cover delay, rate, loss, bursts, order, the total time of a transfer, partitions, shared lines, and the same conditions on real sockets through the proxies. Before the corrections described in section 4, 15 of the 56 conditions failed; after them, none fails. All conditions on real sockets held from the start.
+The expected values of the network model were derived from the definitions of the model, independently of the code that implements them. The file `test/calibration_test.c` held 56 conditions at the time of the review, and it holds 57 conditions after the later changes. They cover delay, rate, loss, bursts, order, the total time of a transfer, partitions, shared lines, and the same conditions on real sockets through the proxies. Before the corrections described in section 4, 15 of the 56 conditions failed; after them, none fails. All conditions on real sockets held from the start.
 
-Most defects that were confirmed were given a regression condition in the calibration test or in the self test. Five were checked only by running or reading the code, as section 12 lists. The scenarios of the laboratory were then run with real programs. The security campaign was run with the attacks of `pssl security pudn`. The scale runs used the model with no real programs. The review did not run any scenario on a Linux host. An hour-long run was made in the model only, through the scenario `an-hour-of-peers`, and none was made with real programs.
+Most defects that were confirmed were given a regression condition in the calibration test or in the self test. Five were checked only by running or reading the code, as section 12 lists. The scenarios of the laboratory were then run with real programs. The security campaign was run with the attacks of `pssl security pudn`. The scale runs used the model with no real programs. The review did not run any scenario on a Linux host; the Linux runs came later, as the update in the summary records. An hour-long run was made in the model only, through the scenario `an-hour-of-peers`, and none was made with real programs.
 
 ## 1 Implementation inventory
 
@@ -46,7 +48,7 @@ The following table lists what was checked, how, and with what result. A check m
 
 | Subject | Method | Result |
 | --- | --- | --- |
-| Network model | 56 conditions in `test/calibration_test.c` | 0 failing after the corrections; 15 failing before them |
+| Network model | 56 conditions in `test/calibration_test.c` at the review (57 later) | 0 failing after the corrections; 15 failing before them |
 | Real sockets through the proxy | the same conditions on real sockets | held from the start |
 | Laboratory's own code | `test/self_test.c`, 1184 checks | 0 failed, plain and under three instruments |
 | Static analysis | the analysis build of the laboratory | nothing reported after two corrections |
@@ -54,7 +56,7 @@ The following table lists what was checked, how, and with what result. A check m
 | Network calibration against programs | `pssl network check` | see section 5 |
 | Security attacks | `pssl security pudn`, 64 attacks | none succeeded |
 | Scale | model runs at 1000 to 100,000 peers | see section 9 |
-| Linux walls | continuous integration | not run in this review |
+| Linux walls | continuous integration | not run in this review; run on 31 December 2026 on a hosted Linux host, without a network namespace, which that host refused |
 | Hour-long run | `an-hour-of-peers`, in the model only | run in the model; not run with real programs |
 
 ## 4 Simulation correctness
@@ -125,7 +127,7 @@ These are single measurements on one computer, and they are a baseline for later
 
 ## 10 Readiness for PUDN
 
-The laboratory is ready to validate PUDN functionally on one macOS computer with real programs. All 52 scenarios passed in this review, and the Standard catalogue maps each of the fifteen subjects to the scenarios that test it. The laboratory is not ready as evidence for a Linux host, for a physical network, for address translation, or for a run lasting hours.
+The laboratory is ready to validate PUDN functionally with real programs on macOS and on one hosted Linux machine. All 52 scenarios passed in this review, and the Standard catalogue maps each of the fifteen subjects to the scenarios that test it. The laboratory is not yet evidence for a physical network, for address translation, for a network namespace on Linux, for Linux on arm64, or for a run lasting hours.
 
 ## 11 Incomplete or misleading capabilities
 
@@ -135,7 +137,7 @@ The model behaviours corrupt, substitute, and truncate share one effect; malform
 
 Loss over real proxies is a pause and not a dropped packet. The bandwidth of a proxy is per connection, not shared. Duplicates and damage made by a proxy alter the byte stream. Peers that learn of each other can bypass a proxy. The planned delay of `sim_network_latency` is used with real programs, and it is not a measured delay.
 
-The macOS walls do not limit the reading of files. The digest of an adapter that runs a script is that of its interpreter. The reports record the commit and the digests of the programs, but they do not record whether the source tree was changed. This review tested no physical network, no address translation and no Linux host.
+The macOS walls do not limit the reading of files. The digest of an adapter that runs a script is that of its interpreter. The reports record the commit and the digests of the programs, but they do not record whether the source tree was changed. This review tested no physical network, no address translation and no Linux host. The Linux runs of 31 December 2026 are recorded in the update in the summary.
 
 ## 12 Remediation plan
 
@@ -145,7 +147,7 @@ The defects confirmed in this review were corrected. Most have a regression cond
 
 The following tasks are proposed in order of priority.
 
-1. Run all scenarios on a Linux host, including the Linux walls.
+1. Obtain a host that permits a network namespace, so that the Linux walls can be tested with a network of their own, and run tier 4, which has not been run on Linux.
 2. Write tests for the five corrections that have none of their own, listed in section 12.
 3. Contain programs on Linux with a boundary of the system, such as a namespace for process numbers or a control group, so that containment does not depend on observation.
 4. Run an hour of real programs.
@@ -186,7 +188,7 @@ The timeouts and assertions of each scenario are those written in its file in `s
 
 On architecture, the layers depend only downwards and the build enforces it, so there is no cycle, and a failure can be traced to a layer and to the layers beneath it. The laboratory links no PUDN code and tests the engine only through the programs and adapters.
 
-On simulation, the model's definitions were turned into expected values independently of the code, and 56 conditions check them. Nineteen defects were found and corrected; most have regression conditions, and five were checked only by running or reading the code. The model's behaviour names still mislead, and section 11 records this.
+On simulation, the model's definitions were turned into expected values independently of the code, and 56 conditions at the review, and 57 after the later changes, check them. Nineteen defects were found and corrected; most have regression conditions, and five were checked only by running or reading the code. The model's behaviour names still mislead, and section 11 records this.
 
 On the network, the model agrees with real proxies within 0.5 to 2.0 for three lines, measured once each. The proxies differ from a real network in the ways listed in section 11, so the model and the proxies are calibrated only for the conditions tested.
 
@@ -202,6 +204,6 @@ On scale, the model handled 100,000 peers in 1.64 s with 157 MiB, and it refuses
 
 On reproducibility, the same seed, scenario, and build give the same trace, and a failed run is replayed from its bundle with the same events. The digests of the trace and the programs are recorded.
 
-On scientific validity, the laboratory produces evidence for the functional, fault, integrity, and authorization behaviour of the programs on this computer. It does not produce evidence of hours of running with real programs, of Linux, of physical networks, or of address translation.
+On scientific validity, the laboratory produces evidence for the functional, fault, integrity, and authorization behaviour of the programs on this computer. It does not produce evidence of hours of running with real programs, of Linux on arm64, of physical networks, of address translation, or of a network namespace on Linux.
 
-On operational safety, the programs run behind walls that are partial on macOS and on Linux. The attacks tried all failed. The macOS wall does not limit the reading of files, and this is a known limit.
+On operational safety, the programs run behind walls that are partial on macOS and on Linux, where the walls were run on a hosted machine on 31 December 2026 without a network namespace. The attacks tried all failed. The macOS wall does not limit the reading of files, and this is a known limit.
