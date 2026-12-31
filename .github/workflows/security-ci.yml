@@ -182,7 +182,7 @@ jobs:
         run: bash packages/conformance/run.sh
 
       - name: Check the desktop app's page
-        run: node --test packages/desktop/test/frontend/page.test.mjs
+        run: node --test packages/desktop/test/frontend/*.test.mjs
 
       - name: Check how the website answers for its film
         run: node --test website/test/edge/film.test.mjs
