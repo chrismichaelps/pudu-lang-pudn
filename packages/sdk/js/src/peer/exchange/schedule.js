@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Chris M. Perez Santiago
 
+import { Choice } from './choice.js';
+
 const LATE_MS = 5000;
 
-/** Decides which block to ask for next: first what a reader waits for, then the rest in order. */
+/** Decides which block to ask for next: first what a reader waits for, then what the fewest sources hold. */
 export class Schedule {
   #count;
   #held;
   #urgent = new Map();
   #asked = new Map();
-  #from = 0;
+  #choice;
+  #chance;
   #everything = false;
 
-  constructor(count, held) {
+  constructor(count, held, chance = Math.random) {
     this.#count = count;
     this.#held = held;
+    this.#chance = chance;
+    this.#choice = new Choice(count);
+    for (let index = 0; index < count; index++) if (held.has(index)) this.#choice.take(index);
   }
 
   want(index) { this.#urgent.set(index, (this.#urgent.get(index) ?? 0) + 1); }
@@ -24,6 +30,11 @@ export class Schedule {
     if (left > 0) this.#urgent.set(index, left);
     else this.#urgent.delete(index);
   }
+
+  /** Says which blocks a source holds, again whenever that changed. */
+  meet(source, has) { this.#choice.counts(source, has); }
+
+  part(source) { this.#choice.forgets(source); }
 
   wantAll() { this.#everything = true; }
 
@@ -39,8 +50,9 @@ export class Schedule {
       if (has(index) && this.#isFree(index, source, now)) return this.#take(index, source, now);
     }
     if (this.#everything) {
-      while (this.#from < this.#count && this.#held.has(this.#from)) this.#from += 1;
-      for (let index = this.#from; index < this.#count; index++) {
+      const rarest = this.#choice.rarest(has, this.#chance());
+      if (rarest >= 0) return this.#take(rarest, source, now);
+      for (const index of this.#asked.keys()) {
         if (has(index) && this.#isFree(index, source, now)) return this.#take(index, source, now);
       }
     }
@@ -50,6 +62,7 @@ export class Schedule {
   #take(index, source, now) {
     if (!this.#asked.has(index)) this.#asked.set(index, new Map());
     this.#asked.get(index).set(source, now);
+    this.#choice.take(index);
     return index;
   }
 
@@ -57,7 +70,9 @@ export class Schedule {
   release(index, source) {
     const asked = this.#asked.get(index);
     asked?.delete(source);
-    if (asked?.size === 0) this.#asked.delete(index);
+    if (asked?.size !== 0) return;
+    this.#asked.delete(index);
+    if (!this.#held.has(index)) this.#choice.put(index);
   }
 
   get isIdle() { return this.#urgent.size === 0 && !(this.#everything && this.#held.size < this.#count); }

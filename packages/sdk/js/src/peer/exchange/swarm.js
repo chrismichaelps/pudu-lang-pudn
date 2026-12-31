@@ -117,10 +117,12 @@ export class Swarm extends Emitter {
       for (const other of others) this.#learn('peer', other);
       this.#report?.('connect', { source: number, others: others.length, has: this.#countOf(has) });
       this.emit('connect', { kind, address });
+      this.#schedule.meet(source, has);
       await this.#pull(source, has, number, { patience: visit.patience, mayIdle: kind !== 'relay' });
     } finally {
       visit.isSelf = await source?.isSelf?.() ?? false;
       this.#active.delete(place);
+      this.#schedule?.part(source);
       source?.close();
       this.#changed();
     }
@@ -181,6 +183,7 @@ export class Swarm extends Emitter {
       /* A peer that is downloading too has more every moment. One with nothing new is asked less and less often */
       if (isShort && performance.now() - looked >= wait) {
         has = await source.map(this.descriptor);
+        this.#schedule.meet(source, has);
         looked = performance.now();
         wait = Math.min(wait * 2, LOOK_AGAIN_MS);
       }
