@@ -126,9 +126,10 @@ export async function makeWorld(size = 6_000_000) {
   </script><iframe src="/extension/panel/index.html?in=app" width="900" height="600"></iframe>`;
   /* The page of the desktop app itself, with a program behind it that only answers */
   const told = `<script>
-    const items = [1, 2].map((n) => ({ id: 'i' + n, objectId: 'pudn:obj:v1:sha256-v1:root' + n, state: 'downloading', name: 'object ' + n, link: 'pudn://v1/x', error: '', signed: false, downloaded: true,
-      totalBytes: 20, doneBytes: 10, blockCount: 2, doneBlocks: 1, fileCount: 1, peers: 1, downloadRate: 0, uploadRate: 0 }));
-    const answers = { library: () => ({ items, problem: '' }), files: () => [], poster: () => '', activity: ({ since }) => told(since) };
+    const objects = [1, 2].map((n) => ({ id: 'i' + n, number: n, objectId: 'pudn:obj:v1:sha256-v1:root' + n, state: 'downloading', name: 'object ' + n, link: 'pudn://v1/x', error: '', signed: false, downloaded: true,
+      totalBytes: 20, doneBytes: 10, blockCount: 2, doneBlocks: 1, fileCount: 1, peersActive: 1, downloadRate: 0, uploadRate: 0 }));
+    const changes = ({ since }) => ({ changes: JSON.stringify({ epoch: 'e', at: 1, fresh: since === 0, more: false, removed: [], objects: since === 0 ? objects : [] }), problem: '' });
+    const answers = { changes, files: () => [], poster: () => '', activity: ({ since }) => told(since) };
     window.heard = {};
     window.__pudu = { invoke: async (name, args) => answers[name]?.(args) ?? null, listen: (name, handler) => { heard[name] = handler; }, os: { writeClipboard: async () => {} }, window: { state: async () => ({}) } };
   </script>`;
