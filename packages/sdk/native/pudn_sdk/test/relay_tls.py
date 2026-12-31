@@ -149,6 +149,8 @@ class Relay:
         self.process = subprocess.Popen([command, "relay", "--port", "443", "--no-discovery", "--status-port", "0", *options], stdout=subprocess.PIPE, text=True)
         started = self.process.stdout.readline()
         if not started:
+            if shutil.which("ss"):
+                subprocess.run(["ss", "-tanp", "sport = :443"], check=False)
             sys.exit("Port 443 is not free to use. Run as root, or lower net.ipv4.ip_unprivileged_port_start.")
         self.status_at = self.process.stdout.readline().split()[-1]
 

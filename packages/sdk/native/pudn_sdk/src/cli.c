@@ -744,8 +744,11 @@ static int cmd_relay(const cli_args *a) {
   pudn_relay *relay = NULL;
   pudn_reach reach = a->no_discovery ? PUDN_REACH_QUIET : a->local_only ? PUDN_REACH_THIS_MACHINE : PUDN_REACH_OPEN;
   const char *directory = a->directory != NULL ? a->directory : getenv("PUDN_DIRECTORY");
+  errno = 0;
   if (pudn_relay_open(port_or(a->port, PUDN_SDK_DEFAULT_RELAY_PORT), reach, directory, &relay) != PUDN_SDK_OK) {
-    return fail("The relay port is already in use.");
+    char why[160];
+    snprintf(why, sizeof(why), "The relay port cannot be opened: %.100s.", errno != 0 ? strerror(errno) : "no reason given");
+    return fail(why);
   }
   if ((a->certificate != NULL || a->key != NULL) && pudn_relay_secure(relay, a->certificate, a->key) != PUDN_SDK_OK) {
     pudn_relay_close(relay);
