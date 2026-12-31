@@ -106,7 +106,7 @@ reproduction() {
 }
 
 interoperability() { passes "${PSSL}" conformance model pudn pudn-node reference-peer --only transfer && passes "${PSSL}" conformance --only serialization; }
-itself() { TIER=0 bash "${HERE}/run.sh" plain > "${WORK}.out" 2>&1; }
+itself() { passes env TIER=0 bash "${HERE}/run.sh" plain; }
 
 evidence() {
   run_quiet one-to-one && grep -q 'No socket was opened' "$(last_run one-to-one)/report.txt" || return 1
