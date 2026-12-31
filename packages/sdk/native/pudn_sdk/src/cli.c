@@ -54,6 +54,9 @@ static const cli_flag FLAGS[] = {
   { "--web", offsetof(cli_args, web), 1 }, { "--certificate", offsetof(cli_args, certificate), 1 },
   { "--key", offsetof(cli_args, key), 1 }, { "--rate", offsetof(cli_args, rate), 1 },
   { "--rate-per-host", offsetof(cli_args, host_rate), 1 }, { "--connections-per-host", offsetof(cli_args, host_connections), 1 },
+  { "--ratio", offsetof(cli_args, ratio), 1 }, { "--seconds", offsetof(cli_args, seconds), 1 },
+  { "--most", offsetof(cli_args, most), 1 }, { "--patience", offsetof(cli_args, patience), 1 },
+  { "--usual", offsetof(cli_args, usual), 0 }, { "--hold", offsetof(cli_args, hold), 0 },
   { "--drain", offsetof(cli_args, drain), 1 }, { "--status-port", offsetof(cli_args, status_port), 1 },
   { "--json", offsetof(cli_args, json), 0 }, { "--sign", offsetof(cli_args, sign), 0 },
   { "--paused", offsetof(cli_args, paused), 0 }, { "--detach", offsetof(cli_args, detach), 0 },
@@ -357,6 +360,9 @@ static int add_source(const cli_args *a, int sharing, char **id) {
   pudn_buf_printf(&body, "{\"%s\":", kind);
   pudn_buf_json(&body, value);
   pudn_buf_printf(&body, ",\"sign\":%s,\"paused\":%s", a->sign ? "true" : "false", a->paused ? "true" : "false");
+  if (a->hold) {
+    pudn_buf_text(&body, ",\"hold\":true");
+  }
   if (a->name != NULL) {
     pudn_buf_text(&body, ",\"name\":");
     pudn_buf_json(&body, a->name);
@@ -432,7 +438,7 @@ static int cmd_get(const cli_args *a) {
     text = NULL;
     rc = rc == 0 ? post_files(id, a->files) : rc;
   }
-  if (rc == 0 && (a->detach || a->paused)) {
+  if (rc == 0 && (a->detach || a->paused || a->hold)) {
     printf("%s\n", id);
   } else if (rc == 0) {
     rc = follow(id, UNTIL_COMPLETE, &text);
@@ -520,22 +526,13 @@ static int object_call(const cli_args *a, const char *method, const char *tail, 
 
 static int cmd_info(const cli_args *a) { return object_call(a, "GET", "", 1); }
 static int cmd_files(const cli_args *a) { return object_call(a, "GET", "/files", 1); }
+static int cmd_details(const cli_args *a) { return object_call(a, "GET", "/details", 1); }
 static int cmd_pause(const cli_args *a) { return object_call(a, "POST", "/pause", 0); }
 static int cmd_resume(const cli_args *a) { return object_call(a, "POST", "/resume", 0); }
 static int cmd_remove(const cli_args *a) { return object_call(a, "DELETE", a->delete_data ? "?data=1" : "", 0); }
 
 static int cmd_select(const cli_args *a) {
   return is_id(a->operands[0]) ? post_files(a->operands[0], a->files != NULL ? a->files : "") : fail("Expected an object id.");
-}
-
-static int cmd_limit(const cli_args *a) {
-  char body[128];
-  char *text = NULL;
-  snprintf(body, sizeof(body), "{\"download\":%llu,\"upload\":%llu}", a->down != NULL ? strtoull(a->down, NULL, 10) : 0ull,
-           a->up != NULL ? strtoull(a->up, NULL, 10) : 0ull);
-  int rc = request("POST", "/limits", body, &text);
-  free(text);
-  return rc;
 }
 
 /* The process of the daemon as it wrote it down, 0 when there is none */
@@ -792,7 +789,7 @@ typedef struct {
 
 static const cli_command COMMANDS[] = {
   { "share", 1, cmd_share, "share <file-or-folder> [--name N] [--sign] [--web URL]", "Share it and print its link" },
-  { "get", 1, cmd_get, "get <link|file.pudn> [--to DIR] [--files 0,2] [--detach]", "Download, then keep seeding" },
+  { "get", 1, cmd_get, "get <link|file.pudn> [--to DIR] [--files 0,2] [--detach] [--hold]", "Download, then keep seeding" },
   { "play", 1, cmd_play, "play <link|file.pudn|id> [--print]", "Watch while it downloads" },
   { "list", 0, cmd_list, "list [--json]", "Show every object" },
   { "info", 1, cmd_info, "info <id>", "Show one object as JSON" },
@@ -801,7 +798,16 @@ static const cli_command COMMANDS[] = {
   { "pause", 1, cmd_pause, "pause <id>", "Stop transferring" },
   { "resume", 1, cmd_resume, "resume <id>", "Continue, or retry after an error" },
   { "remove", 1, cmd_remove, "remove <id> [--delete]", "Forget it; --delete also deletes a finished download" },
-  { "limit", 0, cmd_limit, "limit [--down BYTES] [--up BYTES]", "Cap the speed per second; no value means none" },
+  { "limit", 0, cmd_limit, "limit [id] [--down BYTES] [--up BYTES]", "Cap the speed per second, of one object or of all; no value means none" },
+  { "priority", 1, cmd_priority, "priority <id> --to skip|low|normal|high [--files 0,2]", "Say which files matter more" },
+  { "turn", 1, cmd_turn, "turn <id> --to first|earlier|later|last", "Change its place in the line of downloads" },
+  { "start", 1, cmd_start, "start <id>", "Download it now, whatever waits" },
+  { "queue", 0, cmd_queue, "queue [--most N] [--patience SECONDS]", "How many download at once, until the daemon stops" },
+  { "goal", 0, cmd_goal, "goal [id] [--ratio PERCENT] [--seconds N] [--usual]", "Share a finished download this much, then pause it" },
+  { "check", 1, cmd_check, "check <id>", "Read all of it again and fetch what is damaged" },
+  { "move", 1, cmd_move, "move <id> --to DIR", "Take its files to another folder" },
+  { "label", 1, cmd_label, "label <id> [--name TEXT]", "Give it a label; none takes it away" },
+  { "details", 1, cmd_details, "details <id>", "Show its sources and what is here as JSON" },
   { "send", 0, cmd_send, "send <file-or-folder>... [--to CODE|LINK|DEVICE|CONTACT] [--note TEXT]\n        [--remember] [--confirm] [--detach] [--keep-place]", "Give it to somebody; the place a photo was taken at is left out" },
   { "receive", 0, cmd_receive, "receive [CODE|LINK] [--to DIR] [--remember] [--yes] [--box]", "Take what somebody gives; --box stays open for many" },
   { "circle", 0, cmd_circle, "circle [CODE|LINK] [--to DIR] [--yes] [--detach]", "See your devices and be seen by them, wherever they are" },

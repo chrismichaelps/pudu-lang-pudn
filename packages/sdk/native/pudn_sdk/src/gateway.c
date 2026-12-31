@@ -91,13 +91,19 @@ void sdk_object_put(pudn_buf *buf, sdk_object *o) {
   put_text(buf, "streamUrl", url.data != NULL ? url.data : "");
   put_text(buf, "error", i.error);
   put_text(buf, "publisherKey", i.publisher_key);
+  put_text(buf, "label", i.label);
   pudn_buf_printf(buf, ",\"signed\":%s,\"downloaded\":%s,\"totalBytes\":%llu,\"doneBytes\":%llu,\"blockCount\":%u,\"doneBlocks\":%u,"
                        "\"fileCount\":%u,\"peersKnown\":%u,\"peersActive\":%u,\"downloadRate\":%llu,\"uploadRate\":%llu,\"uploadedBytes\":%llu,"
-                       "\"location\":\"%s\",\"cleanedFiles\":%u,\"uncheckedFiles\":%u}",
+                       "\"location\":\"%s\",\"cleanedFiles\":%u,\"uncheckedFiles\":%u",
                   i.is_signed ? "true" : "false", o->owned ? "true" : "false", (unsigned long long)i.total_bytes,
                   (unsigned long long)i.done_bytes, i.block_count, i.done_blocks, i.file_count, i.peers_known, i.peers_active,
                   (unsigned long long)i.down_rate, (unsigned long long)i.up_rate, (unsigned long long)i.uploaded_bytes,
                   sdk_location_name(i.location), i.cleaned_files, i.unchecked_files);
+  pudn_buf_printf(buf, ",\"turn\":%lld,\"addedAt\":%lld,\"finishedAt\":%lld,\"checkedBytes\":%llu,\"downloadLimit\":%llu,\"uploadLimit\":%llu,"
+                       "\"ownGoal\":%s,\"goalRatio\":%u,\"goalSeconds\":%llu,\"goalMet\":%s}",
+                  (long long)i.turn, (long long)i.added_at, (long long)i.finished_at, (unsigned long long)i.checked_bytes,
+                  (unsigned long long)i.download_limit, (unsigned long long)i.upload_limit, i.has_goal ? "true" : "false",
+                  i.goal_ratio, (unsigned long long)i.goal_seconds, i.goal_met ? "true" : "false");
   pudn_buf_free(&link);
   pudn_buf_free(&url);
   free(path);
@@ -138,8 +144,9 @@ int32_t pudn_session_object_json(pudn_session *s, const char *id, char **out) {
 }
 
 /* How much of one file is here, and whether it was asked for */
-static void measure_file(sdk_object *o, const pudn_bundle_file *f, uint64_t *done, int *selected) {
+static void measure_file(sdk_object *o, uint32_t file, uint64_t *done, int *selected) {
   const pudn_descriptor *d = o->desc;
+  const pudn_bundle_file *f = &d->files[file];
   *done = 0u;
   *selected = 1;
   if (f->length == 0u) {
@@ -151,7 +158,7 @@ static void measure_file(sdk_object *o, const pudn_bundle_file *f, uint64_t *don
     uint64_t from = d->offsets[b] > f->offset ? d->offsets[b] : f->offset;
     uint64_t to = d->offsets[b + 1u] < end ? d->offsets[b + 1u] : end;
     *done += o->have[b] ? to - from : 0u;
-    *selected &= o->want[b];
+    *selected &= o->want[b] != WANT_NOT;
   }
   pthread_mutex_unlock(&o->lock);
 }
@@ -172,11 +179,12 @@ int32_t pudn_session_files_json(pudn_session *s, const char *id, char **out) {
     const pudn_bundle_file *f = &o->desc->files[i];
     uint64_t done = 0u;
     int selected = 1;
-    measure_file(o, f, &done, &selected);
+    measure_file(o, i, &done, &selected);
     pudn_buf_printf(&buf, "%s{\"index\":%u", i > 0u ? "," : "", i);
     put_text(&buf, "path", f->rel_path);
     put_text(&buf, "mimeType", f->mime_type);
     put_text(&buf, "kind", pudn_media_kind_name(f->kind));
+    put_text(&buf, "priority", sdk_want_name(o->ranks[i]));
     pudn_buf_printf(&buf, ",\"offset\":%llu,\"length\":%llu,\"doneBytes\":%llu,\"selected\":%s,\"playable\":%s,\"streamUrl\":\"%s",
                     (unsigned long long)f->offset, (unsigned long long)f->length, (unsigned long long)done,
                     selected ? "true" : "false", f->browser_playable ? "true" : "false", url);
@@ -232,7 +240,8 @@ static int32_t post_objects(http_call *c) {
     (void)pudn_json_u64(doc, root, "blockSize", &block_size);
     pudn_add_options options = {
       pudn_json_str(doc, root, "name"), block_size <= PUDN_PLAYER_MAX_BLOCK_BYTES ? (uint32_t)block_size : UINT32_MAX,
-      pudn_json_bool(doc, root, "sign", 0), pudn_json_str(doc, root, "downloadDir"), pudn_json_bool(doc, root, "paused", 0),
+      pudn_json_bool(doc, root, "sign", 0), pudn_json_str(doc, root, "downloadDir"),
+      pudn_json_bool(doc, root, "hold", 0) ? PUDN_ADD_HELD : pudn_json_bool(doc, root, "paused", 0) ? PUDN_ADD_PAUSED : PUDN_ADD_STARTED,
       sdk_location_asked(doc, root)
     };
     for (size_t i = 0u; i < sizeof(SOURCE_KINDS) / sizeof(SOURCE_KINDS[0]); ++i) {
@@ -327,6 +336,12 @@ static int32_t post_select(http_call *c) {
   return reply_code(c, ok ? pudn_session_select(c->session, c->object->id, files, count) : PUDN_SDK_ERR_ARG);
 }
 
+static int32_t get_details(http_call *c) {
+  char *text = NULL;
+  int32_t rc = pudn_session_details_json(c->session, c->object->id, &text);
+  return reply_owned(c, rc, 200, JSON_TYPE, text);
+}
+
 static int32_t get_drops(http_call *c) {
   char *text = NULL;
   int32_t rc = pudn_session_drops_json(c->session, &text);
@@ -342,6 +357,12 @@ static int32_t get_channels(http_call *c) {
 static int32_t post_channel(http_call *c, const char *action) {
   char *text = NULL;
   int32_t rc = c->req->body != NULL ? pudn_session_channel(c->session, action, c->req->body, &text) : PUDN_SDK_ERR_ARG;
+  return reply_owned(c, rc, 200, JSON_TYPE, text);
+}
+
+static int32_t post_manage(http_call *c, const char *action) {
+  char *text = NULL;
+  int32_t rc = c->req->body != NULL ? pudn_session_manage(c->session, action, c->req->body, &text) : PUDN_SDK_ERR_ARG;
   return reply_owned(c, rc, 200, JSON_TYPE, text);
 }
 
@@ -415,6 +436,7 @@ static const route SESSION_ROUTES[] = {
 
 static const route OBJECT_ROUTES[] = {
   { "GET", "", get_object }, { "DELETE", "", delete_object }, { "GET", "/files", get_files },
+  { "GET", "/details", get_details },
   { "GET", "/descriptor", get_descriptor }, { "POST", "/pause", post_pause }, { "POST", "/resume", post_resume },
   { "POST", "/peers", post_peers }, { "POST", "/sources", post_sources }, { "POST", "/select", post_select }
 };
@@ -479,7 +501,7 @@ static int32_t serve_control(http_call *c, const char *path) {
   static const struct {
     const char *path;
     int32_t (*post)(http_call *c, const char *action);
-  } LISTS[] = { { "/drops/", post_drop }, { "/channels/", post_channel } };
+  } LISTS[] = { { "/drops/", post_drop }, { "/channels/", post_channel }, { "/manage/", post_manage } };
   if (!is_authorized(c)) {
     return pudn_http_respond_error(c->req, 401);
   }

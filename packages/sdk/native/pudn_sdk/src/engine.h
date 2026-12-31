@@ -3,9 +3,9 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Private types of the session engine. Layers, lowest first: storage, router,
- * tls, web, directory, rank, object, activity, websocket, tunnel, relay, invite, notice, drop, talk, channel, peer (wire),
- * courier, finder, transfer, persist, gateway, session. Each file calls only down, but every one may note an activity.
- * Lock order: drop lock or channels lock, activity lock, session lock, then object lock. None but the activity lock is held
+ * tls, web, directory, rank, queue, object, activity, websocket, tunnel, relay, invite, notice, drop, talk, channel, peer (wire),
+ * courier, finder, transfer, persist, gateway, session, manage. Each file calls only down, but every one may note an activity.
+ * Lock order: drop lock or channels lock, activity lock, queue lock, session lock, then object lock. None but the activity lock is held
  * during I/O on a socket.
  */
 #ifndef PUDN_SDK_ENGINE_H
@@ -24,13 +24,14 @@
 #include "pudn_http.h"
 #include "pudn_net.h"
 #include "pudn_sdk.h"
+#include "queue.h"
 #include "rank.h"
 #include "router.h"
 #include "web.h"
 
 #define SDK_MAX_PEERS 64u           /* Known peers per object */
 #define SDK_MAX_WORKERS 16u         /* Connections per download */
-#define SDK_MAX_RUNNING 24u         /* Objects hashing or downloading at once */
+#define SDK_MAX_RUNNING 24u         /* Objects being read or checked at once. The queue counts downloads. */
 #define SDK_MAX_HTTP 64u
 #define SDK_MAX_RELAYS 8u          /* Our own first, then those lent for single objects */
 #define SDK_TICK_MS 250
@@ -52,6 +53,7 @@ typedef struct {
   uint32_t number;                  /* Counted from 1 within the object, never given twice */
   uint64_t retry_at;
   uint64_t gave_at;                 /* When it last gave a block, 0 for never */
+  uint64_t gave_bytes;
   sdk_rank rank;                    /* Seated while a download is connected to it */
 } sdk_peer;
 
@@ -62,6 +64,15 @@ typedef struct {
 
 /* A place where people meet is found as an object is, and holds nothing itself */
 typedef enum { PLACE_NONE = 0, PLACE_OURS = 1, PLACE_THEIRS = 2, PLACE_SHARED = 3 } place_kind; /* Shared: we wait there and look for others too */
+
+/* What a person thinks of a file, and of a block the most of those it belongs to */
+typedef enum { WANT_NOT = 0, WANT_LATE = 1, WANT_USUAL = 2, WANT_EARLY = 3 } sdk_want;
+
+/* When a finished download stops being shared. 0 is no goal */
+typedef struct {
+  uint32_t ratio;                   /* Percent of its size that was given to others */
+  uint64_t seconds;
+} sdk_goal;
 
 typedef struct sdk_drops sdk_drops;
 typedef struct sdk_channels sdk_channels;
@@ -77,6 +88,10 @@ typedef struct sdk_object {
   pthread_cond_t changed;
   int32_t state;
   int paused;
+  int hold;                         /* Pause once it is known what it holds */
+  int yields;                       /* The runner is to stop and to stand in line again */
+  int checks;                       /* Every block is to be read again */
+  char *moves_to;                   /* The folder its files are to go to, or NULL */
   int removed;
   place_kind place;                 /* What it is never changes, only theirs becomes shared */
   uint32_t lent;                    /* One bit for every relay it may be met at besides our own */
@@ -107,11 +122,23 @@ typedef struct sdk_object {
   uint8_t *have;
   uint8_t *in_flight;               /* How many workers asked for each block */
   uint64_t *asked_at;               /* When each block was last asked for */
-  uint8_t *want;                    /* 0 for blocks only unselected files use */
+  uint8_t *want;                    /* A sdk_want for each block */
+  uint8_t *ranks;                   /* And for each file */
   sdk_choice *choice;               /* Follows have, want and in_flight, see sdk_object_sort */
   uint32_t done_blocks;
   uint64_t done_bytes;
-  uint64_t hashed_bytes;
+  uint64_t hashed_bytes;            /* Read so far while hashing or checking */
+
+  sdk_turn turn;                    /* Guarded by the queue */
+  char label[64];
+  int64_t added_at;                 /* In seconds since 1970, 0 when not known */
+  int64_t finished_at;
+  uint64_t shared_ms;
+  sdk_goal goal;                    /* Used when has_goal is set, otherwise that of the session */
+  int has_goal;
+  int goal_met;                     /* It is not asked again after a person let it go on */
+  uint64_t limit[2];                /* As in the session, and guarded by its pace_lock */
+  uint64_t pace_next[2];
 
   sdk_peer *peers;                  /* Moves when it grows, so nobody keeps a pointer into it without the lock */
   uint32_t peer_room;
@@ -166,6 +193,8 @@ struct pudn_session {
   sdk_channels *channels;
   uint32_t threads;                 /* Detached threads still running */
   uint32_t running;                 /* Objects holding a run slot */
+  sdk_queue queue;
+  sdk_goal goal;                    /* For downloads without one of their own, guarded by pace_lock */
   _Atomic int stopping;
   _Atomic int stop_requested;
   _Atomic int dirty;
@@ -225,6 +254,8 @@ int32_t sdk_storage_prepare(const pudn_descriptor *desc, const char *root);
 int32_t sdk_storage_check(const pudn_descriptor *desc, const char *root);
 int32_t sdk_storage_sync(const pudn_descriptor *desc, const char *root);
 int32_t sdk_storage_delete(const pudn_descriptor *desc, const char *root);
+/* Copies the files to a new place. Nothing stays there when it fails, or when stops returns 1. */
+int32_t sdk_storage_copy(const pudn_descriptor *desc, const char *from, const char *to, int32_t (*stops)(void *user), void *user);
 int32_t sdk_storage_reserve(const pudn_descriptor *desc, const char *folder, const char *name, char **path, char **part);
 
 /* object.c */
@@ -253,6 +284,10 @@ int sdk_object_is_ready(sdk_object *o);
 int sdk_object_is_offered(sdk_object *o);
 uint32_t sdk_object_read_ahead(const sdk_object *o);
 void sdk_object_select(sdk_object *o, const uint32_t *files, uint32_t count);
+/* The same with a sdk_want for the listed files only; none listed means all */
+void sdk_object_want(sdk_object *o, const uint32_t *files, uint32_t count, sdk_want want);
+/* Digits of a sdk_want for each file, and the blocks that are wanted, as they were kept. The first may be NULL. */
+void sdk_object_restore_wants(sdk_object *o, const char *ranks, const uint8_t *flags);
 int sdk_object_mark(sdk_object *o, uint32_t block, int have);
 /* Under the lock of the object, after have, want or in_flight of a block changed */
 void sdk_object_sort(sdk_object *o, uint32_t block);
@@ -295,7 +330,8 @@ void *sdk_peer_listen_main(void *arg);
 void *sdk_peer_discover_main(void *arg);
 int sdk_peer_attend(pudn_session *s);
 void sdk_peer_announce(pudn_session *s);
-void sdk_peer_pace(void *user, int32_t sending, size_t bytes);
+/* A pacer whose user is an object */
+void sdk_peer_pace(void *object, int32_t sending, size_t bytes);
 
 /* relay.c */
 int32_t sdk_relay_meeting_id(const char *root_hex, uint8_t out[32]);
@@ -330,6 +366,9 @@ void sdk_finder_meet(pudn_session *s, const pudn_parsed_uri *link, int told);
 
 /* transfer.c */
 void sdk_transfer_start(sdk_object *o);
+/* Reads all blocks again, or takes the files to a folder. They are done also while the object is paused. */
+void sdk_transfer_check(sdk_object *o);
+int32_t sdk_transfer_move(sdk_object *o, const char *folder);
 
 /* persist.c */
 int32_t sdk_persist_save(pudn_session *s);
@@ -340,11 +379,18 @@ int32_t sdk_persist_descriptor(sdk_object *o);
 int32_t sdk_persist_edits(const sdk_object *o);
 void sdk_persist_forget(sdk_object *o);
 
+/* manage.c */
+const char *sdk_want_name(uint8_t want);
+
 /* gateway.c */
 void *sdk_gateway_main(void *arg);
 
 /* session.c */
 int sdk_session_spawn(pudn_session *s, void *(*entry)(void *), void *arg);
 void sdk_session_thread_done(pudn_session *s);
+/* Let a paused object, or one that stopped with an error, go on */
+void sdk_session_wake(sdk_object *o);
+/* For one object, or for all of them together when it is NULL */
+void sdk_session_limit(pudn_session *s, sdk_object *o, uint64_t download, uint64_t upload);
 
 #endif /* PUDN_SDK_ENGINE_H */

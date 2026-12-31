@@ -200,6 +200,7 @@ static void test_choice(void) {
   sdk_choice *c = sdk_choice_new(BLOCKS);
   uint8_t map[BLOCKS], held[SOURCES][BLOCKS];
   choice_state states[BLOCKS];
+  choice_order orders[BLOCKS];
   uint32_t holders[BLOCKS] = { 0u };
   uint32_t block = 0u, count = 1u, random = 5u;
   CHECK(c != NULL);
@@ -207,6 +208,7 @@ static void test_choice(void) {
   memset(held, 0, sizeof(held));
   for (uint32_t i = 0u; i < BLOCKS; ++i) {
     states[i] = CHOICE_NONE;
+    orders[i] = CHOICE_USUAL;
   }
   CHECK(!sdk_choice_rarest(c, map, 0u, &block) && sdk_choice_asked(c, &count) != NULL && count == 0u);
   for (uint32_t step = 0u; step < 20000u; ++step) {
@@ -215,6 +217,9 @@ static void test_choice(void) {
     if (step % 3u == 0u) {
       states[b] = (choice_state)((random >> 24) % 3u);
       sdk_choice_set(c, b, states[b]);
+    } else if (step % 7u == 0u) {
+      orders[b] = (choice_order)((random >> 24) % SDK_CHOICE_ORDERS);
+      sdk_choice_prefer(c, b, orders[b]);
     } else {
       (held[s][b] ? sdk_choice_lose : sdk_choice_gain)(c, b);
       holders[b] += held[s][b] ? -1u : 1u;
@@ -224,6 +229,7 @@ static void test_choice(void) {
     uint32_t least = UINT32_MAX, asked = 0u;
     for (uint32_t i = 0u; i < BLOCKS; ++i) {
       uint32_t rank = holders[i] == 0u ? SDK_CHOICE_HOLDERS + 1u : holders[i] < SDK_CHOICE_HOLDERS ? holders[i] : SDK_CHOICE_HOLDERS;
+      rank += orders[i] * 100u;
       least = states[i] == CHOICE_FREE && map[i] && rank < least ? rank : least;
       asked += states[i] == CHOICE_ASKED;
       CHECK(sdk_choice_holders(c, i) == holders[i]);
@@ -232,6 +238,7 @@ static void test_choice(void) {
     CHECK(found == (least != UINT32_MAX));
     if (found) {
       uint32_t rank = holders[block] == 0u ? SDK_CHOICE_HOLDERS + 1u : holders[block] < SDK_CHOICE_HOLDERS ? holders[block] : SDK_CHOICE_HOLDERS;
+      rank += orders[block] * 100u;
       CHECK(states[block] == CHOICE_FREE && map[block] && rank == least);
     }
     const uint32_t *list = sdk_choice_asked(c, &count);

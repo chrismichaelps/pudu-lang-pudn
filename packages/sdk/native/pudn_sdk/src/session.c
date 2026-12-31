@@ -76,9 +76,27 @@ void sdk_session_thread_done(pudn_session *s) {
   pthread_mutex_unlock(&s->lock);
 }
 
+/* Whether it was shared for as long as its goal asks. The object is locked. */
+static int meets_goal(sdk_object *o, const sdk_goal *usual, uint64_t elapsed) {
+  const sdk_goal *goal = o->has_goal ? &o->goal : usual;
+  if (o->state != PUDN_STATE_SEEDING || o->paused) {
+    return 0;
+  }
+  o->shared_ms += elapsed;
+  if (o->goal_met || (!o->has_goal && !o->owned)) {
+    return 0;
+  }
+  int given = goal->ratio > 0u && o->desc->total_bytes > 0u && o->uploaded / o->desc->total_bytes * 100u + o->uploaded % o->desc->total_bytes * 100u / o->desc->total_bytes >= goal->ratio;
+  o->goal_met = given || (goal->seconds > 0u && o->shared_ms / 1000u >= goal->seconds);
+  return o->goal_met;
+}
+
 static void measure_rates(pudn_session *s, uint64_t elapsed) {
   uint32_t count = 0u;
   sdk_object **list = sdk_object_snapshot(s, &count);
+  pthread_mutex_lock(&s->pace_lock);
+  sdk_goal usual = s->goal;
+  pthread_mutex_unlock(&s->pace_lock);
   for (uint32_t i = 0u; i < count; ++i) {
     sdk_object *o = list[i];
     pthread_mutex_lock(&o->lock);
@@ -87,7 +105,11 @@ static void measure_rates(pudn_session *s, uint64_t elapsed) {
     o->up_rate = (o->up_rate + (o->uploaded - o->last_up) * 1000u / elapsed) / 2u;
     o->last_down = o->downloaded;
     o->last_up = o->uploaded;
+    int rests = meets_goal(o, &usual, elapsed);
     pthread_mutex_unlock(&o->lock);
+    if (rests) {
+      (void)pudn_session_pause(s, o->id);
+    }
   }
   sdk_object_snapshot_free(list, count);
 }
@@ -102,6 +124,7 @@ static void *housekeeping_main(void *arg) {
     uint64_t now = sdk_now_ms();
     if (now - rated >= RATE_MS) {
       measure_rates(s, now - rated);
+      sdk_queue_tick(s, now);
       rated = now;
     }
     if (!s->no_discovery && !s->local_only && now - announced >= SDK_ANNOUNCE_MS) {
@@ -215,6 +238,7 @@ static void release_session(pudn_session *s) {
   free(s->download_dir);
   sdk_changes_close(&s->changes);
   pthread_mutex_destroy(&s->pace_lock);
+  sdk_queue_close(&s->queue);
   sdk_mirror_close(&s->mirror);
   pthread_mutex_destroy(&s->own_host.lock);
   sdk_gate_destroy(&s->gate);
@@ -250,6 +274,7 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   pthread_mutex_init(&s->save_lock, NULL);
   pthread_mutex_init(&s->pace_lock, NULL);
   sdk_mirror_open(&s->mirror);
+  sdk_queue_open(&s->queue);
   pthread_mutex_init(&s->own_host.lock, NULL);
   sdk_gate_init(&s->gate);
   pthread_cond_init(&s->idle, NULL);
@@ -325,14 +350,21 @@ int32_t pudn_session_stop_requested(const pudn_session *s) {
   return atomic_load(&s->stop_requested);
 }
 
-void pudn_session_set_limits(pudn_session *s, uint64_t download, uint64_t upload) {
+static uint64_t usable_limit(uint64_t limit) { return limit > 0u && limit < MIN_LIMIT_BYTES ? MIN_LIMIT_BYTES : limit; }
+
+/* For one object, or for all of them together when it is NULL */
+void sdk_session_limit(pudn_session *s, sdk_object *o, uint64_t download, uint64_t upload) {
+  uint64_t *limit = o != NULL ? o->limit : s->limit;
+  uint64_t *next = o != NULL ? o->pace_next : s->pace_next;
   pthread_mutex_lock(&s->pace_lock);
-  s->limit[0] = download > 0u && download < MIN_LIMIT_BYTES ? MIN_LIMIT_BYTES : download;
-  s->limit[1] = upload > 0u && upload < MIN_LIMIT_BYTES ? MIN_LIMIT_BYTES : upload;
-  s->pace_next[0] = 0u;
-  s->pace_next[1] = 0u;
+  limit[0] = usable_limit(download);
+  limit[1] = usable_limit(upload);
+  next[0] = 0u;
+  next[1] = 0u;
   pthread_mutex_unlock(&s->pace_lock);
 }
+
+void pudn_session_set_limits(pudn_session *s, uint64_t download, uint64_t upload) { sdk_session_limit(s, NULL, download, upload); }
 
 /* Whether two entries stand for the same content and names */
 static int same_target(sdk_object *a, const sdk_object *b) {
@@ -346,11 +378,11 @@ static int same_target(sdk_object *a, const sdk_object *b) {
   return same;
 }
 
-/* Let a paused object, or one that stopped with an error, go on */
-static void wake_object(sdk_object *o) {
+void sdk_session_wake(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
   int idle = o->paused || o->state == PUDN_STATE_ERROR;
   o->paused = 0;
+  o->hold = 0;
   if (idle) {
     o->state = PUDN_STATE_QUEUED;
     o->error[0] = '\0';
@@ -417,7 +449,7 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
     (void)sdk_persist_add(kept);
     sdk_transfer_start(kept);
   } else if (!waits && has_failed(kept)) {
-    wake_object(kept); /* Whoever asks again wants another try, not the old error */
+    sdk_session_wake(kept); /* Whoever asks again wants another try, not the old error */
   }
   sdk_object_release(kept);
   return PUDN_SDK_OK;
@@ -436,9 +468,12 @@ static sdk_object *new_object(pudn_session *s, const pudn_add_options *options, 
     return NULL;
   }
   o->owned = owned;
-  o->paused = options->paused;
-  o->state = options->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
+  o->hold = options->paused == PUDN_ADD_HELD && owned;
+  o->paused = options->paused && !o->hold;
+  o->state = o->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
   o->sign = options->sign;
+  o->added_at = (int64_t)time(NULL);
+  sdk_queue_join(o);
   o->location = owned ? PUDN_LOCATION_KEEP : options->location;
   o->block_size = options->block_size;
   snprintf(o->name, sizeof(o->name), "%s", options->name != NULL ? options->name : "");
@@ -524,6 +559,11 @@ int32_t pudn_session_add_descriptor(pudn_session *s, const char *json, size_t le
   memcpy(copy, json, len);
   copy[len] = '\0';
   int32_t rc = sdk_object_set_descriptor(o, desc, copy, len);
+  if (o->hold) {
+    o->hold = 0; /* What it holds is known at once */
+    o->paused = 1;
+    o->state = PUDN_STATE_PAUSED;
+  }
   rc = rc == PUDN_SDK_OK ? sdk_persist_descriptor(o) : rc;
   if (rc != PUDN_SDK_OK) {
     sdk_object_free(o);
@@ -555,11 +595,15 @@ int32_t pudn_session_pause(pudn_session *s, const char *id) {
   }
   pthread_mutex_lock(&o->lock);
   o->paused = 1;
-  if (!o->runner_live) {
+  int waits = !o->runner_live;
+  if (waits) {
     o->state = PUDN_STATE_PAUSED;
   }
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
+  if (waits) {
+    sdk_queue_leave(o);
+  }
   sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
   (void)sdk_persist_add(o);
   sdk_object_release(o);
@@ -572,7 +616,7 @@ int32_t pudn_session_resume(pudn_session *s, const char *id) {
   if (o == NULL) {
     return PUDN_SDK_ERR_NOT_FOUND;
   }
-  wake_object(o);
+  sdk_session_wake(o);
   (void)sdk_persist_add(o);
   sdk_object_release(o);
   return PUDN_SDK_OK;
@@ -614,6 +658,7 @@ int32_t pudn_session_remove(pudn_session *s, const char *id, int32_t delete_data
     pthread_cond_wait(&o->changed, &o->lock);
   }
   pthread_mutex_unlock(&o->lock);
+  sdk_queue_leave(o);
   int32_t rc = PUDN_SDK_OK;
   if (o->owned && o->desc != NULL && o->part != NULL) {
     rc = sdk_storage_delete(o->desc, o->part);

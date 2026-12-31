@@ -8,7 +8,8 @@
 #include <stdlib.h>
 #include "choice.h"
 
-#define ASKED_GROUP (SDK_CHOICE_HOLDERS + 1u)
+#define ORDER_GROUPS (SDK_CHOICE_HOLDERS + 1u)
+#define ASKED_GROUP (SDK_CHOICE_ORDERS * ORDER_GROUPS)
 #define NO_GROUP (ASKED_GROUP + 1u)
 #define GROUPS (NO_GROUP + 1u)
 
@@ -19,6 +20,7 @@ struct sdk_choice {
   uint32_t *places;                 /* Where each block is in the order */
   uint32_t *holders;
   uint8_t *states;                  /* A choice_state each */
+  uint8_t *orders;                  /* A choice_order each */
 };
 
 sdk_choice *sdk_choice_new(uint32_t blocks) {
@@ -32,7 +34,8 @@ sdk_choice *sdk_choice_new(uint32_t blocks) {
   c->places = (uint32_t *)malloc(room * sizeof(*c->places));
   c->holders = (uint32_t *)calloc(room, sizeof(*c->holders));
   c->states = (uint8_t *)malloc(room);
-  if (c->order == NULL || c->places == NULL || c->holders == NULL || c->states == NULL) {
+  c->orders = (uint8_t *)malloc(room);
+  if (c->order == NULL || c->places == NULL || c->holders == NULL || c->states == NULL || c->orders == NULL) {
     sdk_choice_free(c);
     return NULL;
   }
@@ -41,6 +44,7 @@ sdk_choice *sdk_choice_new(uint32_t blocks) {
     c->order[i] = i;
     c->places[i] = i;
     c->states[i] = CHOICE_NONE;
+    c->orders[i] = CHOICE_USUAL;
   }
   return c;
 }
@@ -51,6 +55,7 @@ void sdk_choice_free(sdk_choice *c) {
     free(c->places);
     free(c->holders);
     free(c->states);
+    free(c->orders);
     free(c);
   }
 }
@@ -58,7 +63,7 @@ void sdk_choice_free(sdk_choice *c) {
 static uint32_t group_of(const sdk_choice *c, uint32_t block) {
   static const uint32_t OTHERS[] = { [CHOICE_ASKED] = ASKED_GROUP, [CHOICE_NONE] = NO_GROUP };
   uint32_t holders = c->holders[block];
-  return c->states[block] != CHOICE_FREE ? OTHERS[c->states[block]] : holders < SDK_CHOICE_HOLDERS ? holders : SDK_CHOICE_HOLDERS;
+  return c->states[block] != CHOICE_FREE ? OTHERS[c->states[block]] : c->orders[block] * ORDER_GROUPS + (holders < SDK_CHOICE_HOLDERS ? holders : SDK_CHOICE_HOLDERS);
 }
 
 static void put(sdk_choice *c, uint32_t place, uint32_t block) {
@@ -85,6 +90,12 @@ void sdk_choice_set(sdk_choice *c, uint32_t block, choice_state state) {
   move(c, block, from, group_of(c, block));
 }
 
+void sdk_choice_prefer(sdk_choice *c, uint32_t block, choice_order order) {
+  uint32_t from = group_of(c, block);
+  c->orders[block] = (uint8_t)order;
+  move(c, block, from, group_of(c, block));
+}
+
 void sdk_choice_gain(sdk_choice *c, uint32_t block) {
   uint32_t from = group_of(c, block);
   c->holders[block]++;
@@ -100,8 +111,8 @@ void sdk_choice_lose(sdk_choice *c, uint32_t block) {
 uint32_t sdk_choice_holders(const sdk_choice *c, uint32_t block) { return c->holders[block]; }
 
 int sdk_choice_rarest(const sdk_choice *c, const uint8_t *map, uint32_t random, uint32_t *block) {
-  for (uint32_t i = 1u; i <= SDK_CHOICE_HOLDERS + 1u; ++i) {
-    uint32_t group = i % (SDK_CHOICE_HOLDERS + 1u);
+  for (uint32_t i = 0u; i < ASKED_GROUP; ++i) {
+    uint32_t group = i - i % ORDER_GROUPS + (i + 1u) % ORDER_GROUPS; /* Those without a holder are the last of an order */
     uint32_t first = c->starts[group];
     uint32_t count = c->starts[group + 1u] - first;
     uint32_t at = count > 0u ? random % count : 0u;

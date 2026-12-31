@@ -36,6 +36,10 @@ typedef struct {
   const char *host_rate;
   const char *host_connections;
   const char *drain;
+  const char *ratio;
+  const char *seconds;
+  const char *most;
+  const char *patience;
   const char *status_port;
   int json;
   int sign;
@@ -59,6 +63,8 @@ typedef struct {
   int secret;
   int fetch;
   int restore;
+  int usual;
+  int hold;
 } cli_args;
 
 extern volatile sig_atomic_t g_stop;
@@ -82,6 +88,17 @@ int cmd_drops(const cli_args *a);
 int cmd_contacts(const cli_args *a);
 int cmd_name(const cli_args *a);
 int choose_location(const cli_args *a, int32_t *location);
+
+/* cli_manage.c */
+int cmd_limit(const cli_args *a);
+int cmd_goal(const cli_args *a);
+int cmd_queue(const cli_args *a);
+int cmd_check(const cli_args *a);
+int cmd_start(const cli_args *a);
+int cmd_label(const cli_args *a);
+int cmd_turn(const cli_args *a);
+int cmd_move(const cli_args *a);
+int cmd_priority(const cli_args *a);
 
 /* cli_channel.c */
 int cmd_publish(const cli_args *a);

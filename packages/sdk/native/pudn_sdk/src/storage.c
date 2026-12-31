@@ -17,6 +17,7 @@
 #include "engine.h"
 
 #define STORAGE_NAME_ATTEMPTS 1000
+#define STORAGE_COPY_BYTES (1024u * 1024u)
 #define PACE_ARREARS_US 250000u     /* Late wakes are made up for as far back as this, and no pause is */
 
 uint64_t sdk_now_ms(void) {
@@ -282,6 +283,56 @@ int32_t sdk_storage_delete(const pudn_descriptor *desc, const char *root) {
     free(path);
   }
   (void)rmdir(root);
+  return rc;
+}
+
+/* The new file is there already, at its full length */
+static int32_t copy_file(const char *from, const char *to, uint8_t *chunk, int32_t (*stops)(void *user), void *user) {
+  int in = open(from, O_RDONLY | O_CLOEXEC);
+  int out = open(to, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+  int32_t rc = in >= 0 && out >= 0 ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
+  ssize_t n = 1;
+  while (rc == PUDN_SDK_OK && n > 0) {
+    n = read(in, chunk, STORAGE_COPY_BYTES);
+    if (n < 0 && errno == EINTR) {
+      n = 1;
+      continue;
+    }
+    rc = n < 0 ? PUDN_SDK_ERR_IO : stops(user) ? PUDN_SDK_ERR_CANCELLED : PUDN_SDK_OK;
+    for (ssize_t at = 0; rc == PUDN_SDK_OK && at < n;) {
+      ssize_t put = write(out, chunk + at, (size_t)(n - at));
+      if (put < 0 && errno == EINTR) {
+        continue;
+      }
+      rc = put > 0 ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
+      at += put;
+    }
+  }
+  if (in >= 0) {
+    close(in);
+  }
+  if (out >= 0 && close(out) != 0) {
+    rc = rc == PUDN_SDK_OK ? PUDN_SDK_ERR_IO : rc;
+  }
+  return rc;
+}
+
+int32_t sdk_storage_copy(const pudn_descriptor *desc, const char *from, const char *to, int32_t (*stops)(void *user), void *user) {
+  int is_folder = root_is_folder(from);
+  uint8_t *chunk = (uint8_t *)malloc(STORAGE_COPY_BYTES);
+  int32_t rc = chunk != NULL ? for_each_file(desc, to, is_folder, create_sparse) : PUDN_SDK_ERR_OOM;
+  for (uint32_t i = 0u; rc == PUDN_SDK_OK && i < desc->file_count; ++i) {
+    char *source = file_path(from, &desc->files[i], is_folder);
+    char *target = file_path(to, &desc->files[i], is_folder);
+    rc = source != NULL && target != NULL ? copy_file(source, target, chunk, stops, user) : PUDN_SDK_ERR_OOM;
+    free(source);
+    free(target);
+  }
+  free(chunk);
+  rc = rc == PUDN_SDK_OK ? sdk_storage_sync(desc, to) : rc;
+  if (rc != PUDN_SDK_OK) {
+    (void)sdk_storage_delete(desc, to);
+  }
   return rc;
 }
 

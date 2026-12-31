@@ -58,6 +58,31 @@ done
 diff -r "${WORK}/From Node" "${WORK}/downloads/From Node"
 echo "  [OK] a session downloads from a standalone node"
 
+ID="$("${PUDN}" list | awk 'NR == 1 { print $1 }')"
+"${PUDN}" limit "${ID}" --down 500000 --up 400000
+"${PUDN}" label "${ID}" --name "Music"
+"${PUDN}" goal "${ID}" --ratio 150 --seconds 3600
+"${PUDN}" priority "${ID}" --to high --files 0
+"${PUDN}" turn "${ID}" --to first
+"${PUDN}" queue --most 5 --patience 30
+"${PUDN}" move "${ID}" --to "${WORK}/moved"
+for _ in $(seq 100); do
+  if diff -r "${WORK}/From Node" "${WORK}/moved/From Node" >/dev/null 2>&1; then break; fi
+  sleep 0.1
+done
+diff -r "${WORK}/From Node" "${WORK}/moved/From Node"
+"${PUDN}" check "${ID}"
+for want in '"label":"Music"' '"downloadLimit":500000' '"uploadLimit":400000' '"goalRatio":150' '"goalSeconds":3600'; do
+  "${PUDN}" info "${ID}" | grep -q "${want}"
+done
+"${PUDN}" files "${ID}" | grep -q '"priority":"high"'
+"${PUDN}" details "${ID}" | grep -q '"map":"'
+"${PUDN}" goal "${ID}" --usual
+"${PUDN}" info "${ID}" | grep -q '"ownGoal":false'
+if "${PUDN}" turn "${ID}" --to middle 2>/dev/null; then false; fi
+if "${PUDN}" limit "${ID}" --down fast 2>/dev/null; then false; fi
+echo "  [OK] what is decided about an object holds"
+
 LINK="$("${PUDN}" share "${WORK}/From Session" 2>/dev/null | grep -o 'pudn://[^ ]*' | head -1)"
 "${NODE_BIN}" sync --data-dir "${WORK}/sync" --peer-port 7832 --uri "${LINK}" --out "${WORK}/copy" > "${WORK}/sync.log" 2>&1
 diff -r "${WORK}/From Session" "${WORK}/copy"

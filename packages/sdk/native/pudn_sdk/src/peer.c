@@ -44,19 +44,31 @@ typedef struct {
 } inbound;
 
 /* Token bucket with no burst: each chunk books the next free moment */
-void sdk_peer_pace(void *user, int32_t sending, size_t bytes) {
-  pudn_session *s = (pudn_session *)user;
+static void pace(pudn_session *s, sdk_object *o, int32_t sending, size_t bytes) {
   int way = sending ? 1 : 0;
   uint64_t now = sdk_now_ms() * 1000u;
   uint64_t wait = 0u;
   pthread_mutex_lock(&s->pace_lock);
   uint64_t at = sdk_pace_book(&s->pace_next[way], s->limit[way], now, bytes);
+  uint64_t own = o != NULL ? sdk_pace_book(&o->pace_next[way], o->limit[way], now, bytes) : 0u;
+  at = at > own ? at : own;
   wait = at > now ? at - now : 0u;
   pthread_mutex_unlock(&s->pace_lock);
   if (wait > 0u && !atomic_load(&s->stopping)) {
     struct timespec ts = { (time_t)(wait / 1000000u), (long)(wait % 1000000u) * 1000L };
     (void)nanosleep(&ts, NULL);
   }
+}
+
+void sdk_peer_pace(void *object, int32_t sending, size_t bytes) {
+  sdk_object *o = (sdk_object *)object;
+  pace(o->session, o, sending, bytes);
+}
+
+/* What goes out counts for the object that was asked for last */
+static void pace_inbound(void *caller, int32_t sending, size_t bytes) {
+  const inbound *in = (const inbound *)caller;
+  pace(in->session, in->object, sending, bytes);
 }
 
 static void set_reply_wait(int fd) {
@@ -517,7 +529,7 @@ void sdk_peer_serve(pudn_session *s, int fd, int relayed, sdk_pass pass) {
     sdk_gate_asked(&s->gate, pass, sdk_now_ms());
     rc = relayed && sdk_mirror_meet(&s->mirror, in.conn.rx_key) ? PUDN_PLAYER_ERR_ARG : rc;
     set_reply_wait(fd);
-    pudn_net_set_pacer(sdk_peer_pace, s);
+    pudn_net_set_pacer(pace_inbound, &in);
   }
   while (rc == PUDN_PLAYER_OK && !atomic_load(&s->stopping)) {
     uint8_t kind = 0u;

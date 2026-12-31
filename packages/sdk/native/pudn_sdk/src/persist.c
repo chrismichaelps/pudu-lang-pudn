@@ -128,6 +128,76 @@ static void put_lent(pudn_buf *buf, sdk_object *o) {
   }
 }
 
+/* One digit for each file, left out while nobody chose anything */
+static void put_ranks(pudn_buf *buf, const sdk_object *o) {
+  int chosen = 0;
+  for (uint32_t i = 0u; i < o->desc->file_count; ++i) {
+    chosen |= o->ranks[i] != WANT_USUAL;
+  }
+  pudn_buf_text(buf, chosen ? ",\"ranks\":\"" : "");
+  for (uint32_t i = 0u; chosen && i < o->desc->file_count; ++i) {
+    pudn_buf_printf(buf, "%u", (unsigned)o->ranks[i]);
+  }
+  pudn_buf_text(buf, chosen ? "\"" : "");
+}
+
+/* What a person decided about it. The object is locked. */
+static void put_rules(pudn_buf *buf, sdk_object *o) {
+  pudn_buf_printf(buf, ",\"turn\":%lld,\"addedAt\":%lld,\"finishedAt\":%lld,\"sharedMs\":%llu", (long long)o->turn.turn,
+                  (long long)o->added_at, (long long)o->finished_at, (unsigned long long)o->shared_ms);
+  put_member(buf, "label", o->label);
+  put_member(buf, "movesTo", o->moves_to);
+  pudn_buf_text(buf, o->hold ? ",\"hold\":true" : "");
+  pudn_buf_text(buf, o->goal_met ? ",\"goalMet\":true" : "");
+  if (o->has_goal) {
+    pudn_buf_printf(buf, ",\"goalRatio\":%u,\"goalSeconds\":%llu", o->goal.ratio, (unsigned long long)o->goal.seconds);
+  }
+}
+
+static void put_limits(pudn_buf *buf, sdk_object *o) {
+  pthread_mutex_lock(&o->session->pace_lock);
+  if (o->limit[0] != 0u || o->limit[1] != 0u) {
+    pudn_buf_printf(buf, ",\"downloadLimit\":%llu,\"uploadLimit\":%llu", (unsigned long long)o->limit[0], (unsigned long long)o->limit[1]);
+  }
+  pthread_mutex_unlock(&o->session->pace_lock);
+}
+
+static int64_t signed_in(const pudn_json_doc *doc, const pudn_json_node *node, const char *key) {
+  const pudn_json_node *n = pudn_json_get(doc, node, key);
+  return n != NULL && n->kind == PUDN_JSON_NUMBER ? (int64_t)strtoll(n->text, NULL, 10) : 0;
+}
+
+static uint64_t count_in(const pudn_json_doc *doc, const pudn_json_node *node, const char *key) {
+  uint64_t value = 0u;
+  return pudn_json_u64(doc, node, key, &value) == PUDN_PLAYER_OK ? value : 0u;
+}
+
+static void restore_rules(sdk_object *o, const pudn_json_doc *doc, const pudn_json_node *node) {
+  const char *label = pudn_json_str(doc, node, "label");
+  const char *moves_to = pudn_json_str(doc, node, "movesTo");
+  if (pudn_json_get(doc, node, "turn") != NULL) {
+    sdk_queue_restore(o, signed_in(doc, node, "turn"));
+  } else {
+    sdk_queue_join(o);
+  }
+  o->added_at = signed_in(doc, node, "addedAt");
+  o->finished_at = signed_in(doc, node, "finishedAt");
+  o->shared_ms = count_in(doc, node, "sharedMs");
+  o->hold = pudn_json_bool(doc, node, "hold", 0);
+  o->goal_met = pudn_json_bool(doc, node, "goalMet", 0);
+  o->has_goal = pudn_json_get(doc, node, "goalRatio") != NULL;
+  o->goal.ratio = (uint32_t)count_in(doc, node, "goalRatio");
+  o->goal.seconds = count_in(doc, node, "goalSeconds");
+  o->limit[0] = count_in(doc, node, "downloadLimit");
+  o->limit[1] = count_in(doc, node, "uploadLimit");
+  sdk_text_clean(o->label, sizeof(o->label), label != NULL ? label : "", 0);
+  free(o->moves_to);
+  o->moves_to = moves_to != NULL && moves_to[0] == '/' ? sdk_strdup(moves_to) : NULL;
+}
+
+/* Whether all of it was here when its files got their names. One that has not begun has neither name nor unfinished files. */
+static int is_whole(const sdk_object *o) { return o->part == NULL && o->path != NULL; }
+
 static void put_object(pudn_buf *buf, sdk_object *o) {
   pudn_buf link = { NULL, 0u, 0u, 0 };
   pthread_mutex_lock(&o->lock);
@@ -145,14 +215,17 @@ static void put_object(pudn_buf *buf, sdk_object *o) {
   put_member(buf, "path", o->path);
   put_member(buf, "part", o->part);
   put_member(buf, "downloadDir", o->download_dir);
-  if (o->desc != NULL && o->part != NULL) {
+  if (o->desc != NULL && !is_whole(o)) {
     put_bits(buf, "have", o->have, o->desc->block_count);
     put_bits(buf, "want", o->want, o->desc->block_count);
+    put_ranks(buf, o);
   }
+  put_rules(buf, o);
   if (o->told) {
     pudn_buf_printf(buf, ",\"terms\":\"%s\"", o->terms);
   }
   pthread_mutex_unlock(&o->lock);
+  put_limits(buf, o);
   put_lent(buf, o);
   pudn_buf_text(buf, "}");
   pudn_buf_free(&link);
@@ -241,7 +314,7 @@ static char *dup_member(const pudn_json_doc *doc, const pudn_json_node *node, co
 }
 
 /* Restore the descriptor and, for an unfinished download, its progress */
-static void restore_descriptor(sdk_object *o, const char *have, const char *want) {
+static void restore_descriptor(sdk_object *o, const char *have, const char *want, const char *ranks) {
   char *path = descriptor_path(o);
   char *json = NULL;
   size_t len = 0u;
@@ -267,8 +340,8 @@ static void restore_descriptor(sdk_object *o, const char *have, const char *want
     (void)sdk_edits_load(path, o->desc->total_bytes, &o->edits);
     free(path);
   }
-  memset(flags, o->part == NULL ? 1 : 0, count);
-  if (o->part != NULL && have != NULL) {
+  memset(flags, is_whole(o) ? 1 : 0, count);
+  if (!is_whole(o) && have != NULL) {
     get_bits(have, flags, count);
   }
   for (uint32_t i = 0u; i < count; ++i) {
@@ -276,11 +349,9 @@ static void restore_descriptor(sdk_object *o, const char *have, const char *want
       sdk_object_mark(o, i, 1);
     }
   }
-  if (o->part != NULL && want != NULL) {
-    get_bits(want, o->want, count);
-    for (uint32_t i = 0u; i < count; ++i) {
-      sdk_object_sort(o, i);
-    }
+  if (!is_whole(o) && want != NULL) {
+    get_bits(want, flags, count);
+    sdk_object_restore_wants(o, ranks, flags);
   }
   free(flags);
 }
@@ -321,7 +392,7 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
     o->download_dir = sdk_strdup(s->download_dir);
   }
   if (o->link.root_hex[0] != '\0') {
-    restore_descriptor(o, pudn_json_str(doc, node, "have"), pudn_json_str(doc, node, "want"));
+    restore_descriptor(o, pudn_json_str(doc, node, "have"), pudn_json_str(doc, node, "want"), pudn_json_str(doc, node, "ranks"));
   }
   if (o->download_dir == NULL || (o->owned && o->link.root_hex[0] == '\0') || (!o->owned && o->path == NULL)) {
     sdk_object_free(o);
@@ -334,6 +405,7 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
     o->path = NULL;
     o->part = NULL;
   }
+  restore_rules(o, doc, node);
   const char *terms = pudn_json_str(doc, node, "terms");
   if (terms != NULL) {
     o->told = 1;
@@ -401,7 +473,7 @@ static int32_t load_session(pudn_session *s, const char *path) {
   return rc;
 }
 
-/* Of an object that is there already a line tells only whether it was paused. One that was cut short is left out */
+/* Of an object that is there already a line tells what a person decided since, and no progress. One that was cut short is left out */
 static void load_added(pudn_session *s, const char *path) {
   size_t len = 0u;
   char *text = read_all(path, &len);
@@ -418,6 +490,7 @@ static void load_added(pudn_session *s, const char *path) {
     if (known != NULL) {
       known->paused = pudn_json_bool(doc, node, "paused", 0);
       known->state = known->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
+      restore_rules(known, doc, node);
     } else if (id != NULL) {
       tail = list_restored(s, tail, doc, node);
     }

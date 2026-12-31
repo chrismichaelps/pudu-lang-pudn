@@ -355,6 +355,7 @@ static int32_t accept_block(const pull_job *job, uint32_t block, const uint8_t *
   for (uint32_t i = 0u; i < o->peer_count; ++i) {
     if (o->peers[i].number == job->peer->number) {
       o->peers[i].gave_at = sdk_now_ms();
+      o->peers[i].gave_bytes += len;
       sdk_rank_gave(&o->peers[i].rank, len);
       o->peers[i].failures = 0u; /* A bad line is no reason to wait longer for a source that delivers */
     }
@@ -550,7 +551,7 @@ static int32_t pull_wire(const pull_job *job) {
   pudn_secure_conn conn;
   int heard = take_ready(o, job->peer, &conn);
   int32_t rc = PUDN_SDK_OK;
-  pudn_net_set_pacer(sdk_peer_pace, o->session);
+  pudn_net_set_pacer(sdk_peer_pace, o);
   if (heard) {
     wait_at_most(job, pudn_net_wait_ms(GREETING_BYTES));
     if (sdk_peer_hear(o, &conn, job->peer->kind, job->map, o->desc->block_count) != PUDN_SDK_OK) {
@@ -658,7 +659,7 @@ static int32_t read_web_block(const pull_job *job, sdk_web *web, uint32_t block,
     wait_at_most(job, until - now < patient_ms ? (uint32_t)(until - now) : patient_ms);
     rc = sdk_web_read(web, job->data + at, left < WEB_CHUNK_BYTES ? left : WEB_CHUNK_BYTES, &got);
     *silent = rc != PUDN_SDK_OK && pudn_net_is_expired() && sdk_now_ms() < until;
-    sdk_peer_pace(o->session, 0, got);
+    sdk_peer_pace(o, 0, got);
     at += got;
   }
   if (rc != PUDN_SDK_OK) {
@@ -1051,10 +1052,18 @@ static void count_missing(sdk_object *o, uint32_t *wanted, uint32_t *all) {
   pthread_mutex_unlock(&o->lock);
 }
 
+/* Tells how far a check is, up to a block */
+static void note_checked(sdk_object *o, uint32_t block) {
+  pthread_mutex_lock(&o->lock);
+  o->hashed_bytes = o->desc->offsets[block];
+  pthread_mutex_unlock(&o->lock);
+}
+
 static uint32_t reread_all(sdk_object *o) {
   uint32_t bad = 0u;
   uint8_t *data = (uint8_t *)malloc((size_t)o->desc->max_block_bytes + 1u);
   for (uint32_t i = 0u; data != NULL && i < o->desc->block_count && !sdk_object_stopped(o); ++i) {
+    note_checked(o, i);
     if (sdk_storage_read(o->desc, o->part, NULL, i, data) != PUDN_SDK_OK) {
       sdk_object_mark(o, i, 0);
       ++bad;
@@ -1090,6 +1099,12 @@ static int32_t publish_result(sdk_object *o) {
   return rc;
 }
 
+static void note_finished(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  o->finished_at = o->finished_at == 0 ? (int64_t)time(NULL) : o->finished_at;
+  pthread_mutex_unlock(&o->lock);
+}
+
 static void download_object(sdk_object *o) {
   for (int round = 0; round < VERIFY_ROUNDS; ++round) {
     uint32_t wanted = 1u;
@@ -1123,6 +1138,7 @@ static void download_object(sdk_object *o) {
     sdk_object_set_state(o, PUDN_STATE_VERIFYING, NULL);
     if (reread_all(o) == 0u && !sdk_object_stopped(o)) {
       int32_t rc = publish_result(o);
+      note_finished(o);
       sdk_object_set_state(o, rc == PUDN_SDK_OK ? PUDN_STATE_SEEDING : PUDN_STATE_ERROR,
                            rc == PUDN_SDK_OK ? NULL : "Could not move the finished download into place.");
       return;
@@ -1148,53 +1164,249 @@ static int take_run_slot(sdk_object *o) {
   return 0;
 }
 
-static void run_object(sdk_object *o) {
-  pudn_session *s = o->session;
-  if (!take_run_slot(o)) {
-    return;
-  }
-  if (o->desc == NULL && o->owned) {
-    resolve_object(o);
-  } else if (o->desc == NULL) {
-    hash_object(o);
-  }
-  if (o->desc != NULL && !sdk_object_stopped(o)) {
-    if (o->owned && (o->part != NULL || o->path == NULL)) {
-      download_object(o);
-    } else if (sdk_storage_check(o->desc, o->path) == PUDN_SDK_OK) {
-      uint32_t wanted = 0u;
-      uint32_t all = 0u;
-      count_missing(o, &wanted, &all);
-      if (all > 0u) {
-        /* A finished download lost blocks: reopen it as an unfinished one */
-        size_t cap = strlen(o->path) + sizeof(".pudnpart");
-        char *part = (char *)malloc(cap);
-        if (part != NULL) {
-          snprintf(part, cap, "%s.pudnpart", o->path);
-          pthread_mutex_lock(&o->lock);
-          if (rename(o->path, part) == 0) {
-            o->part = part;
-            part = NULL;
-          }
-          pthread_mutex_unlock(&o->lock);
-          free(part);
-        }
-        if (o->part != NULL) {
-          download_object(o);
-        } else {
-          sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not reopen the damaged download.");
-        }
-      } else {
-        sdk_object_set_state(o, PUDN_STATE_SEEDING, NULL);
-      }
-    } else {
-      sdk_object_set_state(o, PUDN_STATE_ERROR, "The files were moved, deleted, or changed.");
-    }
-  }
-  keep_ready(o, NULL, NULL);
+static void give_run_slot(pudn_session *s) {
   pthread_mutex_lock(&s->lock);
   s->running--;
   pthread_mutex_unlock(&s->lock);
+}
+
+/* Work that is done whether the object is paused or not. The object is locked. */
+static int has_chore(const sdk_object *o) {
+  return o->desc != NULL && (o->checks || o->moves_to != NULL);
+}
+
+static int32_t is_dropped(void *object) {
+  sdk_object *o = (sdk_object *)object;
+  pthread_mutex_lock(&o->lock);
+  int dropped = o->removed || atomic_load(&o->session->stopping);
+  pthread_mutex_unlock(&o->lock);
+  return dropped;
+}
+
+/*
+ * Reads every block, also those that nobody said are there. Files of a download
+ * that are gone or changed their length are laid out again, and what they lack is
+ * fetched afterwards.
+ */
+static void check_object(sdk_object *o) {
+  const char *root = o->part != NULL ? o->part : o->path;
+  uint8_t *data = (uint8_t *)malloc((size_t)o->desc->max_block_bytes + 1u);
+  if (root == NULL || data == NULL) {
+    free(data);
+    return;
+  }
+  sdk_object_set_state(o, PUDN_STATE_VERIFYING, NULL);
+  int whole = sdk_storage_check(o->desc, root) == PUDN_SDK_OK || (o->owned && sdk_storage_prepare(o->desc, root) == PUDN_SDK_OK);
+  uint32_t bad = 0u;
+  for (uint32_t i = 0u; whole && i < o->desc->block_count && !is_dropped(o); ++i) {
+    note_checked(o, i);
+    int good = sdk_storage_read(o->desc, root, o->edits, i, data) == PUDN_SDK_OK;
+    (void)sdk_object_mark(o, i, good || !o->owned);
+    bad += good ? 0u : 1u;
+  }
+  free(data);
+  if (!whole || (bad > 0u && !o->owned)) {
+    sdk_object_set_state(o, PUDN_STATE_ERROR, "The files were moved, deleted, or changed.");
+  } else {
+    sdk_object_set_state(o, PUDN_STATE_QUEUED, NULL);
+  }
+}
+
+/* Readers find the files at the old place or at the new one, whenever they look */
+static int32_t change_place(sdk_object *o, const char *folder) {
+  char *path = NULL;
+  char *part = NULL;
+  const char *from = o->part != NULL ? o->part : o->path;
+  char *home = sdk_strdup(folder);
+  int32_t rc = home != NULL ? sdk_storage_reserve(o->desc, folder, o->desc->name, &path, &part) : PUDN_SDK_ERR_OOM;
+  if (rc != PUDN_SDK_OK) {
+    free(home);
+    return rc;
+  }
+  const char *to = o->part != NULL ? part : path;
+  pthread_mutex_lock(&o->lock);
+  int moved = rename(from, to) == 0;
+  int far = !moved && errno == EXDEV;
+  pthread_mutex_unlock(&o->lock);
+  rc = moved ? PUDN_SDK_OK : far ? sdk_storage_copy(o->desc, from, to, is_dropped, o) : PUDN_SDK_ERR_IO;
+  if (rc != PUDN_SDK_OK) {
+    free(home);
+    free(path);
+    free(part);
+    return rc;
+  }
+  pthread_mutex_lock(&o->lock);
+  char *old_path = o->path;
+  char *old_part = o->part;
+  free(o->download_dir);
+  o->download_dir = home;
+  o->path = path;
+  o->part = old_part != NULL ? part : NULL;
+  pthread_mutex_unlock(&o->lock);
+  rc = sdk_persist_save(o->session);
+  if (far && rc == PUDN_SDK_OK) {
+    (void)sdk_storage_delete(o->desc, old_part != NULL ? old_part : old_path);
+  }
+  if (old_part == NULL) {
+    free(part);
+  }
+  free(old_path);
+  free(old_part);
+  return PUDN_SDK_OK;
+}
+
+static void move_object(sdk_object *o, const char *folder) {
+  sdk_object_set_state(o, PUDN_STATE_MOVING, NULL);
+  int32_t rc = change_place(o, folder);
+  if (rc == PUDN_SDK_OK || rc == PUDN_SDK_ERR_CANCELLED) {
+    sdk_object_set_state(o, PUDN_STATE_QUEUED, NULL);
+  } else {
+    sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not move the files. They are where they were.");
+  }
+}
+
+static void do_chores(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  int checks = has_chore(o) && o->checks;
+  char *folder = has_chore(o) ? o->moves_to : NULL;
+  o->checks = checks ? 0 : o->checks;
+  o->moves_to = folder != NULL ? NULL : o->moves_to;
+  pthread_mutex_unlock(&o->lock);
+  if (folder != NULL) {
+    move_object(o, folder);
+    free(folder);
+  }
+  if (checks) {
+    check_object(o);
+  }
+}
+
+void sdk_transfer_check(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  o->checks = 1;
+  o->yields = o->runner_live;
+  if (o->state == PUDN_STATE_ERROR) {
+    o->state = PUDN_STATE_QUEUED;
+    o->error[0] = '\0';
+  }
+  pthread_cond_broadcast(&o->changed);
+  pthread_mutex_unlock(&o->lock);
+  sdk_transfer_start(o);
+}
+
+/* A download that has no files yet only takes another way */
+int32_t sdk_transfer_move(sdk_object *o, const char *folder) {
+  char *copy = sdk_strdup(folder);
+  if (copy == NULL) {
+    return PUDN_SDK_ERR_OOM;
+  }
+  pthread_mutex_lock(&o->lock);
+  int placed = o->path != NULL;
+  char **slot = placed ? &o->moves_to : &o->download_dir;
+  free(*slot);
+  *slot = copy;
+  o->yields = placed && o->runner_live;
+  if (placed && o->state == PUDN_STATE_ERROR) {
+    o->state = PUDN_STATE_QUEUED;
+    o->error[0] = '\0';
+  }
+  pthread_cond_broadcast(&o->changed);
+  pthread_mutex_unlock(&o->lock);
+  if (placed) {
+    sdk_transfer_start(o);
+  }
+  return PUDN_SDK_OK;
+}
+
+static int is_unfinished(const sdk_object *o) {
+  return o->owned && (o->desc == NULL || o->part != NULL || o->path == NULL);
+}
+
+/* A finished download lost blocks, so it is an unfinished one again */
+static void reopen_download(sdk_object *o) {
+  size_t cap = strlen(o->path) + sizeof(".pudnpart");
+  char *part = (char *)malloc(cap);
+  if (part != NULL) {
+    snprintf(part, cap, "%s.pudnpart", o->path);
+    pthread_mutex_lock(&o->lock);
+    if (rename(o->path, part) == 0) {
+      o->part = part;
+      part = NULL;
+    }
+    pthread_mutex_unlock(&o->lock);
+    free(part);
+  }
+  if (o->part == NULL) {
+    sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not reopen the damaged download.");
+  }
+}
+
+/* Describes files that are shared, or makes sure that finished ones are still there */
+static void settle_object(sdk_object *o) {
+  uint32_t wanted = 0u;
+  uint32_t all = 0u;
+  if (o->desc == NULL) {
+    hash_object(o);
+    if (o->desc != NULL) {
+      note_finished(o);
+    }
+  }
+  if (o->desc == NULL || sdk_object_stopped(o)) {
+    return;
+  }
+  if (sdk_storage_check(o->desc, o->path) != PUDN_SDK_OK) {
+    sdk_object_set_state(o, PUDN_STATE_ERROR, "The files were moved, deleted, or changed.");
+    return;
+  }
+  count_missing(o, &wanted, &all);
+  if (all == 0u) {
+    sdk_object_set_state(o, PUDN_STATE_SEEDING, NULL);
+  } else {
+    reopen_download(o);
+  }
+}
+
+/* One that was to be looked at first waits for the person as soon as it is known */
+static void hold_object(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  int held = o->hold && o->desc != NULL;
+  o->paused |= held;
+  o->hold = held ? 0 : o->hold;
+  pthread_mutex_unlock(&o->lock);
+  if (held) {
+    (void)sdk_persist_add(o);
+  }
+}
+
+static void fetch_object(sdk_object *o) {
+  if (!sdk_queue_enter(o)) {
+    sdk_object_set_state(o, PUDN_STATE_QUEUED, NULL);
+    return;
+  }
+  if (o->desc == NULL) {
+    resolve_object(o);
+    hold_object(o);
+  }
+  if (o->desc != NULL && !sdk_object_stopped(o)) {
+    download_object(o);
+  }
+  sdk_queue_leave(o);
+}
+
+static void run_object(sdk_object *o) {
+  pudn_session *s = o->session;
+  do_chores(o);
+  if (!is_unfinished(o)) {
+    if (!take_run_slot(o)) {
+      return;
+    }
+    settle_object(o);
+    give_run_slot(s);
+  }
+  if (is_unfinished(o) && !sdk_object_stopped(o)) {
+    fetch_object(o);
+  }
+  keep_ready(o, NULL, NULL);
 }
 
 static void *runner_main(void *arg) {
@@ -1207,8 +1419,9 @@ static void *runner_main(void *arg) {
       nap(o, STEP_MS);
     }
     pthread_mutex_lock(&o->lock);
-    again = o->rerun && !o->paused && !o->removed && !atomic_load(&s->stopping);
+    again = (o->rerun || o->yields) && (!o->paused || has_chore(o)) && !o->removed && !atomic_load(&s->stopping);
     o->rerun = 0;
+    o->yields = 0;
     o->runner_live = again;
     if (o->paused && o->state != PUDN_STATE_ERROR) {
       o->state = PUDN_STATE_PAUSED;
@@ -1230,9 +1443,10 @@ static void *runner_main(void *arg) {
 void sdk_transfer_start(sdk_object *o) {
   sdk_object_retain(o);
   pthread_mutex_lock(&o->lock);
-  int start = !o->paused && !o->removed && !o->runner_live;
+  int start = (!o->paused || has_chore(o)) && !o->removed && !o->runner_live;
   o->rerun = o->runner_live;
   o->runner_live |= start;
+  o->yields = start ? 0 : o->yields;
   pthread_mutex_unlock(&o->lock);
   if (start && sdk_session_spawn(o->session, runner_main, o)) {
     return;

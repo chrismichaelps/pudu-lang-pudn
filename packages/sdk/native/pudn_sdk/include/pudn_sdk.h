@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 10
+#define PUDN_SDK_ABI_VERSION 11
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
 #define PUDN_SDK_MAX_OBJECTS 16384u
@@ -45,7 +45,8 @@ typedef enum {
   PUDN_STATE_SEEDING = 5,
   PUDN_STATE_PAUSED = 6,
   PUDN_STATE_ERROR = 7,
-  PUDN_STATE_PARTIAL = 8      /* Every selected file is complete, others are not */
+  PUDN_STATE_PARTIAL = 8,     /* Every selected file is complete, others are not */
+  PUDN_STATE_MOVING = 9       /* Its files are on the way to another folder */
 } pudn_object_state;
 
 typedef struct pudn_session pudn_session;
@@ -75,12 +76,22 @@ typedef struct {
   const char *directory;     /* Entry points as host:port, separated by commas, or NULL */
 } pudn_session_options;
 
+/*
+ * What a new object does. A download that is HELD finds out what it holds and
+ * then pauses, so that a person can choose its files and folder first.
+ */
+typedef enum {
+  PUDN_ADD_STARTED = 0,
+  PUDN_ADD_PAUSED = 1,
+  PUDN_ADD_HELD = 2
+} pudn_add_start;
+
 typedef struct {
   const char *name;          /* Overrides the published name */
   uint32_t block_size;       /* 0 chooses automatically */
   int32_t sign;              /* 1 signs with this session's publisher key */
   const char *download_dir;  /* NULL uses the session default */
-  int32_t paused;
+  int32_t paused;            /* A pudn_add_start */
   int32_t location;          /* A pudn_location, for a path */
 } pudn_add_options;
 
@@ -105,6 +116,17 @@ typedef struct {
   int32_t location;          /* A pudn_location */
   uint32_t cleaned_files;    /* Files that named a place, which was left out */
   uint32_t unchecked_files;  /* Files that may name one */
+  char label[64];            /* A word by which a person sorts objects */
+  int64_t turn;              /* The lowest downloads first */
+  int64_t added_at;          /* In seconds since 1970, 0 when not known */
+  int64_t finished_at;
+  uint64_t checked_bytes;    /* While verifying */
+  uint64_t download_limit;   /* Bytes per second, 0 for none of its own */
+  uint64_t upload_limit;
+  int32_t has_goal;          /* Its own goal, instead of that of the session */
+  int32_t goal_met;          /* It was shared enough and paused */
+  uint32_t goal_ratio;       /* Percent */
+  uint64_t goal_seconds;
 } pudn_object_info;
 
 typedef struct {
@@ -220,6 +242,33 @@ int32_t pudn_session_drops_json(pudn_session *session, char **out);
  */
 int32_t pudn_session_channel(pudn_session *session, const char *action, const char *request, char **out);
 int32_t pudn_session_channels_json(pudn_session *session, char **out);
+/*
+ * What a person decides about objects. The request is a JSON object that names
+ * the object by its id, except where noted, and depends on the action:
+ *
+ *   limits   download and upload in bytes per second, 0 for none
+ *   goal     ratio in percent and seconds, 0 for none: a finished download that
+ *            was shared so much, or so long, pauses. With usual true it follows
+ *            the goal of the session, which is set without an object
+ *   rank     priority "skip", "low", "normal" or "high", and files, a list of
+ *            their numbers; without it all files
+ *   turn     to "first", "earlier", "later" or "last" in the line of downloads
+ *   hurry    start now, whatever waits
+ *   check    read every block again, and fetch what is damaged or missing
+ *   move     folder, for the files of a download
+ *   label    label, empty for none
+ *   queue    of the session: most downloads at once, 0 for 24, and patience, the
+ *            seconds after which one that receives nothing lets others go first
+ *
+ * The answer is the object as pudn_session_object_json() tells it, or ok.
+ */
+int32_t pudn_session_manage(pudn_session *session, const char *action, const char *request, char **out);
+/*
+ * More about one object than the lists tell: its known sources with what each
+ * gave, how much of it is here along its length, how many whole copies the
+ * connected sources hold together, and for how long it was shared.
+ */
+int32_t pudn_session_details_json(pudn_session *session, const char *id, char **out);
 void pudn_sdk_free(void *memory);
 
 /* Set by an authorized shutdown request on the gateway */

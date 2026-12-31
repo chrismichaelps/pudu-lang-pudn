@@ -23,7 +23,7 @@ static const state_label STATE_LABELS[] = {
   { PUDN_STATE_QUEUED, "queued" }, { PUDN_STATE_HASHING, "hashing" }, { PUDN_STATE_RESOLVING, "resolving" },
   { PUDN_STATE_DOWNLOADING, "downloading" }, { PUDN_STATE_VERIFYING, "verifying" },
   { PUDN_STATE_SEEDING, "seeding" }, { PUDN_STATE_PAUSED, "paused" }, { PUDN_STATE_ERROR, "error" },
-  { PUDN_STATE_PARTIAL, "partial" }
+  { PUDN_STATE_PARTIAL, "partial" }, { PUDN_STATE_MOVING, "moving" }
 };
 
 const char *pudn_state_name(int32_t state) {
@@ -44,6 +44,7 @@ sdk_object *sdk_object_new(pudn_session *s) {
   o->session = s;
   o->work = atomic_fetch_add(&s->works, 1u) + 1u;
   o->refs = 1u;
+  o->turn.side = QUEUE_OUT;
   pthread_mutex_init(&o->lock, NULL);
   pthread_cond_init(&o->changed, NULL);
   return o;
@@ -64,6 +65,8 @@ void sdk_object_free(sdk_object *o) {
   free(o->in_flight);
   free(o->asked_at);
   free(o->want);
+  free(o->ranks);
+  free(o->moves_to);
   free(o->peers);
   sdk_choice_free(o->choice);
   pthread_cond_destroy(&o->changed);
@@ -247,14 +250,16 @@ int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *js
   uint8_t *in_flight = (uint8_t *)calloc(desc->block_count, 1u);
   uint64_t *asked_at = (uint64_t *)calloc(desc->block_count, sizeof(*asked_at));
   uint8_t *want = (uint8_t *)malloc(desc->block_count);
+  uint8_t *ranks = (uint8_t *)malloc((size_t)desc->file_count + 1u);
   sdk_choice *choice = sdk_choice_new(desc->block_count);
   pudn_parsed_uri uri;
-  if (index == NULL || have == NULL || in_flight == NULL || asked_at == NULL || want == NULL || choice == NULL || pudn_publish_link(desc, json, len, &uri) != PUDN_PLAYER_OK) {
+  if (index == NULL || have == NULL || in_flight == NULL || asked_at == NULL || want == NULL || ranks == NULL || choice == NULL || pudn_publish_link(desc, json, len, &uri) != PUDN_PLAYER_OK) {
     free(index);
     free(have);
     free(in_flight);
     free(asked_at);
     free(want);
+    free(ranks);
     sdk_choice_free(choice);
     free(json);
     pudn_descriptor_free(desc);
@@ -275,8 +280,10 @@ int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *js
   o->have = have;
   o->in_flight = in_flight;
   o->asked_at = asked_at;
-  memset(want, 1, desc->block_count);
+  memset(want, WANT_USUAL, desc->block_count);
+  memset(ranks, WANT_USUAL, desc->file_count);
   o->want = want;
+  o->ranks = ranks;
   o->choice = choice;
   o->json = json;
   o->json_len = len;
@@ -306,7 +313,7 @@ void sdk_object_set_state(sdk_object *o, int32_t state, const char *error) {
 
 int sdk_object_stopped(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
-  int stopped = o->paused || o->removed || o->state == PUDN_STATE_ERROR || atomic_load(&o->session->stopping);
+  int stopped = o->paused || o->yields || o->removed || o->state == PUDN_STATE_ERROR || atomic_load(&o->session->stopping);
   pthread_mutex_unlock(&o->lock);
   return stopped;
 }
@@ -328,6 +335,10 @@ int sdk_object_is_offered(sdk_object *o) {
 }
 
 void sdk_object_sort(sdk_object *o, uint32_t block) {
+  static const choice_order ORDERS[] = {
+    [WANT_NOT] = CHOICE_USUAL, [WANT_LATE] = CHOICE_LATE, [WANT_USUAL] = CHOICE_USUAL, [WANT_EARLY] = CHOICE_EARLY
+  };
+  sdk_choice_prefer(o->choice, block, ORDERS[o->want[block]]);
   sdk_choice_set(o->choice, block, o->have[block] || !o->want[block] ? CHOICE_NONE : o->in_flight[block] > 0u ? CHOICE_ASKED : CHOICE_FREE);
 }
 
@@ -363,26 +374,81 @@ uint32_t sdk_object_read_ahead(const sdk_object *o) {
   return blocks > SDK_READ_AHEAD_BLOCKS ? blocks : SDK_READ_AHEAD_BLOCKS;
 }
 
-/* Want exactly the blocks the listed files touch; none listed means all */
-void sdk_object_select(sdk_object *o, const uint32_t *files, uint32_t count) {
+/* A block is wanted as much as the file of it that is wanted most. The object is locked. */
+static void want_blocks(sdk_object *o) {
   const pudn_descriptor *d = o->desc;
-  pthread_mutex_lock(&o->lock);
-  memset(o->want, count == 0u ? 1 : 0, d->block_count);
-  for (uint32_t i = 0u; i < count; ++i) {
-    const pudn_bundle_file *f = &d->files[files[i]];
-    if (f->length > 0u) {
+  memset(o->want, WANT_NOT, d->block_count);
+  for (uint32_t i = 0u; i < d->file_count; ++i) {
+    const pudn_bundle_file *f = &d->files[i];
+    if (f->length > 0u && o->ranks[i] != WANT_NOT) {
       uint32_t last = pudn_descriptor_block_at(d, f->offset + f->length - 1u);
       for (uint32_t b = pudn_descriptor_block_at(d, f->offset); b <= last; ++b) {
-        o->want[b] = 1u;
+        o->want[b] = o->want[b] > o->ranks[i] ? o->want[b] : o->ranks[i];
       }
     }
   }
-  for (uint32_t b = 0u; b < d->block_count; ++b) {
+}
+
+static void sort_all(sdk_object *o) {
+  for (uint32_t b = 0u; b < o->desc->block_count; ++b) {
     sdk_object_sort(o, b);
   }
   pthread_cond_broadcast(&o->changed);
+}
+
+void sdk_object_want(sdk_object *o, const uint32_t *files, uint32_t count, sdk_want want) {
+  pthread_mutex_lock(&o->lock);
+  for (uint32_t i = 0u; i < (count > 0u ? count : o->desc->file_count); ++i) {
+    o->ranks[count > 0u ? files[i] : i] = (uint8_t)want;
+  }
+  want_blocks(o);
+  sort_all(o);
   pthread_mutex_unlock(&o->lock);
   atomic_store(&o->session->dirty, 1);
+}
+
+/* Want exactly the listed files, each as much as before; none listed means all */
+void sdk_object_select(sdk_object *o, const uint32_t *files, uint32_t count) {
+  pthread_mutex_lock(&o->lock);
+  uint32_t total = o->desc->file_count;
+  uint8_t *chosen = (uint8_t *)calloc((size_t)total + 1u, 1u);
+  for (uint32_t i = 0u; chosen != NULL && i < count; ++i) {
+    chosen[files[i]] = 1u;
+  }
+  for (uint32_t i = 0u; chosen != NULL && i < total; ++i) {
+    uint8_t rank = o->ranks[i] != WANT_NOT ? o->ranks[i] : WANT_USUAL;
+    o->ranks[i] = count == 0u || chosen[i] ? rank : WANT_NOT;
+  }
+  free(chosen);
+  want_blocks(o);
+  sort_all(o);
+  pthread_mutex_unlock(&o->lock);
+  atomic_store(&o->session->dirty, 1);
+}
+
+static int is_flagged(const pudn_descriptor *d, const pudn_bundle_file *f, const uint8_t *flags) {
+  uint32_t last = f->length > 0u ? pudn_descriptor_block_at(d, f->offset + f->length - 1u) : 0u;
+  int all = 1;
+  for (uint32_t b = f->length > 0u ? pudn_descriptor_block_at(d, f->offset) : 1u; b <= last; ++b) {
+    all = all && flags[b];
+  }
+  return all;
+}
+
+void sdk_object_restore_wants(sdk_object *o, const char *ranks, const uint8_t *flags) {
+  const pudn_descriptor *d = o->desc;
+  size_t len = ranks != NULL ? strlen(ranks) : 0u;
+  pthread_mutex_lock(&o->lock);
+  for (uint32_t i = 0u; i < d->file_count; ++i) {
+    char c = i < len ? ranks[i] : is_flagged(d, &d->files[i], flags) ? '0' + WANT_USUAL : '0';
+    o->ranks[i] = (uint8_t)(c >= '0' && c <= '0' + WANT_EARLY ? c - '0' : WANT_USUAL);
+  }
+  want_blocks(o);
+  for (uint32_t b = 0u; b < d->block_count; ++b) {
+    o->want[b] = !flags[b] ? WANT_NOT : o->want[b] != WANT_NOT ? o->want[b] : WANT_USUAL;
+  }
+  sort_all(o);
+  pthread_mutex_unlock(&o->lock);
 }
 
 int32_t sdk_object_find_block(const sdk_object *o, const char *digest, uint32_t *block) {
@@ -460,12 +526,15 @@ static int32_t await_block(sdk_object *o, uint32_t block) {
   pthread_mutex_lock(&o->lock);
   for (uint32_t i = block; i < o->desc->block_count && i <= block + sdk_object_read_ahead(o); ++i) {
     unselected |= !o->want[i]; /* Reading a file is a request for it */
-    o->want[i] = 1u;
+    o->want[i] = o->want[i] != WANT_NOT ? o->want[i] : WANT_USUAL;
     sdk_object_sort(o, i);
   }
   pthread_mutex_unlock(&o->lock);
   if (unselected) {
     sdk_transfer_start(o);
+  }
+  if (o->turn.side == QUEUE_WAITS) {
+    sdk_queue_hurry(o); /* Somebody looks at it now */
   }
   uint64_t asked = sdk_activity_clock();
   int waited = 0;
@@ -733,6 +802,7 @@ void sdk_object_info(sdk_object *o, pudn_object_info *out) {
   memcpy(out->name, o->name, sizeof(out->name));
   memcpy(out->error, o->error, sizeof(out->error));
   out->done_bytes = o->desc != NULL ? o->done_bytes : o->hashed_bytes;
+  out->checked_bytes = o->state == PUDN_STATE_VERIFYING ? o->hashed_bytes : 0u;
   out->done_blocks = o->done_blocks;
   if (o->desc != NULL) {
     out->is_signed = o->desc->is_signed;
@@ -749,7 +819,19 @@ void sdk_object_info(sdk_object *o, pudn_object_info *out) {
   out->location = o->location;
   out->cleaned_files = o->cleaned;
   out->unchecked_files = o->unchecked;
+  memcpy(out->label, o->label, sizeof(out->label));
+  out->added_at = o->added_at;
+  out->finished_at = o->finished_at;
+  out->has_goal = o->has_goal;
+  out->goal_met = o->goal_met;
+  out->goal_ratio = o->goal.ratio;
+  out->goal_seconds = o->goal.seconds;
   pthread_mutex_unlock(&o->lock);
+  out->turn = o->turn.turn;
+  pthread_mutex_lock(&o->session->pace_lock);
+  out->download_limit = o->limit[0];
+  out->upload_limit = o->limit[1];
+  pthread_mutex_unlock(&o->session->pace_lock);
 }
 
 static void add_link_peer(pudn_parsed_uri *link, const char *address) {
