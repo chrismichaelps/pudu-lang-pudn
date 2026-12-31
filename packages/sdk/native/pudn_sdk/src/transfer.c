@@ -1030,7 +1030,10 @@ static int32_t open_storage(sdk_object *o) {
   for (uint32_t i = 0u; i < o->desc->block_count; ++i) {
     sdk_object_mark(o, i, 0); /* The unfinished files are gone, so start over */
   }
-  int32_t rc = sdk_storage_reserve(o->desc, o->download_dir, o->desc->name, &path, &part);
+  pthread_mutex_lock(&o->lock);
+  char *folder = sdk_strdup(o->download_dir);
+  pthread_mutex_unlock(&o->lock);
+  int32_t rc = folder != NULL ? sdk_storage_reserve(o->desc, folder, o->desc->name, &path, &part) : PUDN_SDK_ERR_OOM;
   if (rc == PUDN_SDK_OK) {
     rc = sdk_storage_prepare(o->desc, part);
     pthread_mutex_lock(&o->lock);
@@ -1038,10 +1041,18 @@ static int32_t open_storage(sdk_object *o) {
     free(o->part);
     o->path = path;
     o->part = part;
+    if (strcmp(folder, o->download_dir) != 0 && o->moves_to == NULL) {
+      /* Another folder was chosen meanwhile, so the files go there as those of any other download do */
+      o->moves_to = o->download_dir;
+      o->download_dir = folder;
+      folder = NULL;
+      o->yields = 1;
+    }
     pthread_mutex_unlock(&o->lock);
     /* At once, or a crash would leave the files behind and begin again beside them */
     (void)sdk_persist_save(o->session);
   }
+  free(folder);
   return rc;
 }
 
@@ -1212,21 +1223,51 @@ static void check_object(sdk_object *o) {
   }
 }
 
+/* One folder may have several names, so the folders themselves are compared */
+static int is_in_folder(const char *path, const char *folder) {
+  struct stat here;
+  struct stat there;
+  char *parent = sdk_strdup(path);
+  char *slash = parent != NULL ? strrchr(parent, '/') : NULL;
+  if (slash != NULL) {
+    slash[slash == parent ? 1 : 0] = '\0';
+  }
+  int same = slash != NULL && stat(parent, &here) == 0 && stat(folder, &there) == 0 && here.st_dev == there.st_dev && here.st_ino == there.st_ino;
+  free(parent);
+  return same;
+}
+
+/* The object is locked, and what it held before is left to the caller */
+static void take_place(sdk_object *o, char *home, char *path, char *part) {
+  free(o->download_dir);
+  o->download_dir = home;
+  o->path = path;
+  o->part = part;
+}
+
 /* Readers find the files at the old place or at the new one, whenever they look */
 static int32_t change_place(sdk_object *o, const char *folder) {
+  if (is_in_folder(o->path, folder)) {
+    return PUDN_SDK_OK;
+  }
   char *path = NULL;
   char *part = NULL;
-  const char *from = o->part != NULL ? o->part : o->path;
+  char *old_path = o->path;
+  char *old_part = o->part;
+  const char *from = old_part != NULL ? old_part : old_path;
   char *home = sdk_strdup(folder);
   int32_t rc = home != NULL ? sdk_storage_reserve(o->desc, folder, o->desc->name, &path, &part) : PUDN_SDK_ERR_OOM;
   if (rc != PUDN_SDK_OK) {
     free(home);
     return rc;
   }
-  const char *to = o->part != NULL ? part : path;
+  const char *to = old_part != NULL ? part : path;
   pthread_mutex_lock(&o->lock);
   int moved = rename(from, to) == 0;
   int far = !moved && errno == EXDEV;
+  if (moved) {
+    take_place(o, home, path, old_part != NULL ? part : NULL);
+  }
   pthread_mutex_unlock(&o->lock);
   rc = moved ? PUDN_SDK_OK : far ? sdk_storage_copy(o->desc, from, to, is_dropped, o) : PUDN_SDK_ERR_IO;
   if (rc != PUDN_SDK_OK) {
@@ -1235,14 +1276,11 @@ static int32_t change_place(sdk_object *o, const char *folder) {
     free(part);
     return rc;
   }
-  pthread_mutex_lock(&o->lock);
-  char *old_path = o->path;
-  char *old_part = o->part;
-  free(o->download_dir);
-  o->download_dir = home;
-  o->path = path;
-  o->part = old_part != NULL ? part : NULL;
-  pthread_mutex_unlock(&o->lock);
+  if (far) {
+    pthread_mutex_lock(&o->lock);
+    take_place(o, home, path, old_part != NULL ? part : NULL);
+    pthread_mutex_unlock(&o->lock);
+  }
   rc = sdk_persist_save(o->session);
   if (far && rc == PUDN_SDK_OK) {
     (void)sdk_storage_delete(o->desc, old_part != NULL ? old_part : old_path);
@@ -1265,16 +1303,29 @@ static void move_object(sdk_object *o, const char *folder) {
   }
 }
 
+/* Nobody else writes to the files while they are read through or moved */
 static void do_chores(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
+  while (has_chore(o) && o->workers > 0u) {
+    o->yields = 1;
+    pthread_cond_broadcast(&o->changed);
+    pthread_mutex_unlock(&o->lock);
+    nap(o, STEP_MS);
+    pthread_mutex_lock(&o->lock);
+  }
   int checks = has_chore(o) && o->checks;
   char *folder = has_chore(o) ? o->moves_to : NULL;
   o->checks = checks ? 0 : o->checks;
   o->moves_to = folder != NULL ? NULL : o->moves_to;
+  o->yields = checks || folder != NULL ? 0 : o->yields;
+  o->moving = folder != NULL;
   pthread_mutex_unlock(&o->lock);
   if (folder != NULL) {
     move_object(o, folder);
     free(folder);
+    pthread_mutex_lock(&o->lock);
+    o->moving = 0;
+    pthread_mutex_unlock(&o->lock);
   }
   if (checks) {
     check_object(o);
@@ -1294,7 +1345,7 @@ void sdk_transfer_check(sdk_object *o) {
   sdk_transfer_start(o);
 }
 
-/* A download that has no files yet only takes another way */
+/* A download that has no files yet only takes another way. The last wish counts, also when it is to stay. */
 int32_t sdk_transfer_move(sdk_object *o, const char *folder) {
   char *copy = sdk_strdup(folder);
   if (copy == NULL) {
@@ -1302,6 +1353,11 @@ int32_t sdk_transfer_move(sdk_object *o, const char *folder) {
   }
   pthread_mutex_lock(&o->lock);
   int placed = o->path != NULL;
+  if (placed && o->moves_to == NULL && !o->moving && is_in_folder(o->path, folder)) {
+    pthread_mutex_unlock(&o->lock);
+    free(copy);
+    return PUDN_SDK_OK;
+  }
   char **slot = placed ? &o->moves_to : &o->download_dir;
   free(*slot);
   *slot = copy;

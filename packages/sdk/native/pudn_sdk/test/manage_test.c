@@ -643,6 +643,60 @@ static void test_details(void) {
   pudn_session_close(a);
 }
 
+typedef struct { pudn_session *s; const char *id; int pauses; unsigned rounds; } mover;
+
+/* Asks for one place and the other in turn, and for the second one last */
+static void *mover_main(void *arg) {
+  const mover *m = (const mover *)arg;
+  char members[2][700];
+  for (unsigned i = 0u; i < 2u; ++i) {
+    char *place = at(i == 0u ? "to/one" : "to/two");
+    snprintf(members[i], sizeof(members[i]), "\"folder\":\"%s\"", place);
+    free(place);
+  }
+  for (unsigned i = 0u; i < m->rounds * 2u; ++i) {
+    if (m->pauses) {
+      CHECK(pudn_session_pause(m->s, m->id) == PUDN_SDK_OK && pudn_session_resume(m->s, m->id) == PUDN_SDK_OK);
+    }
+    CHECK(manage(m->s, "move", m->id, members[i % 2u]) == PUDN_SDK_OK);
+    if (m->pauses) {
+      usleep(3000);
+    }
+  }
+  return NULL;
+}
+
+static int is_at(pudn_session *s, const char *id, const char *place) {
+  char *path = NULL;
+  int found = pudn_session_path(s, id, &path) == PUDN_SDK_OK && strstr(path, place) != NULL;
+  pudn_sdk_free(path);
+  return found;
+}
+
+/* The place asked for last is where the files are, whether they are about to begin or on their way */
+static void test_restless_place(void) {
+  char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES];
+  pudn_session *a = start("still", 0u);
+  char *link = share(a, "folder", seed_id);
+  pudn_session *s = start("restless", 0u);
+  pudn_add_options held = { NULL, 0u, 0, NULL, PUDN_ADD_HELD, PUDN_LOCATION_KEEP };
+  for (unsigned round = 0u; round < 8u; ++round) {
+    pthread_t hand;
+    CHECK(pudn_session_add_link(s, link, &held, id) == PUDN_SDK_OK);
+    UNTIL(is_in(s, id, PUDN_STATE_PAUSED));
+    mover m = { s, id, round % 2u == 1u, round % 2u == 1u ? 12u : 150u };
+    CHECK(pthread_create(&hand, NULL, mover_main, &m) == 0);
+    CHECK(pudn_session_resume(s, id) == PUDN_SDK_OK);
+    pthread_join(hand, NULL);
+    UNTIL(is_in(s, id, PUDN_STATE_SEEDING) && is_at(s, id, "to/two/"));
+    expect_folder(s, id);
+    CHECK(pudn_session_remove(s, id, 1) == PUDN_SDK_OK);
+  }
+  free(link);
+  pudn_session_close(s);
+  pudn_session_close(a);
+}
+
 /* Orders, moves and changes of the limit by many hands at once */
 static void *restless_main(void *arg) {
   pudn_session *s = ((void **)arg)[0];
@@ -706,7 +760,7 @@ int main(int argc, char **argv) {
     { "held over to a later session", test_held_over }, { "files that matter more", test_ranks }, { "a speed for one object", test_limits },
     { "shared for as long as wanted", test_goals }, { "damaged and missing files", test_check },
     { "files go to another folder", test_move }, { "sources, copies and what is here", test_details },
-    { "many hands at once", test_many_hands }
+    { "a place that keeps changing", test_restless_place }, { "many hands at once", test_many_hands }
   };
   if (argc != 2 && argc != 3) {
     return 2;

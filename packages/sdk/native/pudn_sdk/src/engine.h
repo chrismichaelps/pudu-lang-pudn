@@ -97,6 +97,7 @@ typedef struct sdk_object {
   uint32_t lent;                    /* One bit for every relay it may be met at besides our own */
   char terms[65];                   /* What the person here agreed to, empty when nobody was asked */
   int told;                         /* Its link came from somebody else and not from the person here */
+  int moving;                       /* The runner took a wish to move and is at it */
   int runner_live;
   int rerun;                        /* Work arrived while the runner was busy */
   char error[160];

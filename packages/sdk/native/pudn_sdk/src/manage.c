@@ -140,6 +140,24 @@ static int is_inside(const char *folder, const char *place) {
   return strncmp(folder, place, len) == 0 && (folder[len] == '/' || folder[len] == '\0');
 }
 
+/* Where the files are. They may be on their way somewhere else just now, so it looks again. */
+static int32_t find_files(sdk_object *o, char **found) {
+  *found = NULL;
+  for (unsigned i = 0u; i < 20u; ++i) {
+    char *place = sdk_object_place(o);
+    if (place == NULL) {
+      return PUDN_SDK_OK;
+    }
+    *found = realpath(place, NULL);
+    free(place);
+    if (*found != NULL) {
+      return PUDN_SDK_OK;
+    }
+    usleep(1000);
+  }
+  return PUDN_SDK_ERR_IO;
+}
+
 static int32_t start_move(const asked *a, sdk_object *o) {
   const char *folder = text_in(a, "folder");
   if (!o->owned || folder == NULL || folder[0] != '/') {
@@ -149,24 +167,15 @@ static int32_t start_move(const asked *a, sdk_object *o) {
     return PUDN_SDK_ERR_IO;
   }
   char *real = realpath(folder, NULL);
-  char *place = sdk_object_place(o);
-  int32_t rc = real != NULL ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
-  int there = 0;
-  if (rc == PUDN_SDK_OK && place != NULL) {
-    char *found = realpath(place, NULL);
-    char *slash = found != NULL ? strrchr(found, '/') : NULL;
-    rc = found == NULL ? PUDN_SDK_ERR_IO : is_inside(real, found) ? PUDN_SDK_ERR_ARG : PUDN_SDK_OK;
-    rc = rc == PUDN_SDK_OK && is_far(found, real) && !has_room(real, o->desc->total_bytes) ? PUDN_SDK_ERR_LIMIT : rc;
-    if (slash != NULL) {
-      slash[slash == found ? 1 : 0] = '\0';
-      there = strcmp(found, real) == 0;
-    }
-    free(found);
+  char *found = NULL;
+  int32_t rc = real != NULL ? find_files(o, &found) : PUDN_SDK_ERR_IO;
+  if (found != NULL) {
+    rc = is_inside(real, found) ? PUDN_SDK_ERR_ARG : is_far(found, real) && !has_room(real, o->desc->total_bytes) ? PUDN_SDK_ERR_LIMIT : PUDN_SDK_OK;
   }
-  if (rc == PUDN_SDK_OK && !there) {
+  if (rc == PUDN_SDK_OK) {
     rc = sdk_transfer_move(o, real);
   }
-  free(place);
+  free(found);
   free(real);
   return rc;
 }
