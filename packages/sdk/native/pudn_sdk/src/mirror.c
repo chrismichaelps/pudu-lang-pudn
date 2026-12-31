@@ -11,8 +11,10 @@
 static int digest_of(const uint8_t key[32], char out[65]) {
   static const char LABEL[] = "PUDN-MIRROR-V1";
   uint8_t text[sizeof(LABEL) + 32u];
+
   memcpy(text, LABEL, sizeof(LABEL));
   memcpy(text + sizeof(LABEL), key, 32u);
+
   return pudn_secure_sha256_hex(text, sizeof(text), out) == PUDN_PLAYER_OK;
 }
 
@@ -22,6 +24,7 @@ static sdk_mirror_slot *find_slot(sdk_mirror *m, const char *digest) {
       return &m->slots[i];
     }
   }
+
   return NULL;
 }
 
@@ -34,12 +37,16 @@ void sdk_mirror_close(sdk_mirror *m) { pthread_mutex_destroy(&m->lock); }
 
 int sdk_mirror_meet(sdk_mirror *m, const uint8_t key[32]) {
   char digest[65];
+
   if (!digest_of(key, digest)) {
     return 0;
   }
+
   pthread_mutex_lock(&m->lock);
+
   sdk_mirror_slot *slot = find_slot(m, digest);
   int met = slot != NULL;
+
   if (met) {
     slot->met = 1;
   } else {
@@ -47,18 +54,25 @@ int sdk_mirror_meet(sdk_mirror *m, const uint8_t key[32]) {
     memcpy(slot->digest, digest, sizeof(digest));
     slot->met = 0;
   }
+
   pthread_mutex_unlock(&m->lock);
+
   return met;
 }
 
 int sdk_mirror_met(sdk_mirror *m, const uint8_t key[32]) {
   char digest[65];
+
   if (!digest_of(key, digest)) {
     return 0;
   }
+
   pthread_mutex_lock(&m->lock);
+
   const sdk_mirror_slot *slot = find_slot(m, digest);
   int met = slot != NULL && slot->met;
+
   pthread_mutex_unlock(&m->lock);
+
   return met;
 }

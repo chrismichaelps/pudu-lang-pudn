@@ -37,11 +37,14 @@ void pudn_http_request_free(pudn_http_request *req);
 int32_t pudn_http_header(const pudn_http_request *req, const char *name, char *out, size_t cap);
 int32_t pudn_http_query(const pudn_http_request *req, const char *name, char *out, size_t cap);
 int32_t pudn_http_respond(const pudn_http_request *req, int32_t status, const char *type, const void *body, size_t len);
+
 /* Head of a response whose length is not known; the connection ends it */
 int32_t pudn_http_begin_stream(const pudn_http_request *req, const char *type);
 int32_t pudn_http_respond_error(const pudn_http_request *req, int32_t status);
+
 /* Copy verified object bytes at offset; anything short of len is a failure */
 typedef int32_t (*pudn_range_reader_fn)(void *user, uint64_t offset, size_t len, uint8_t *out);
+
 int32_t pudn_http_send_range(const pudn_http_request *req, pudn_range_reader_fn read, void *user, const pudn_bundle_file *file, int32_t attachment);
 int32_t pudn_http_send_file(const pudn_http_request *req, pudn_stream_ctx *ctx, const pudn_bundle_file *file, int32_t attachment);
 int32_t pudn_accept_should_retry(void);

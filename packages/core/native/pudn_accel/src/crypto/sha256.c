@@ -96,15 +96,18 @@ static inline uint32_t rotr32(uint32_t x, uint32_t n) {
 /* Portable ISO C11 SHA-256 compression for one 64-byte block */
 static void sha256_transform(uint32_t state[8], const uint8_t block[64]) {
   uint32_t w[64];
+
   for (int i = 0; i < 16; ++i) {
     w[i] = ((uint32_t)block[i * 4] << 24)
          | ((uint32_t)block[i * 4 + 1] << 16)
          | ((uint32_t)block[i * 4 + 2] << 8)
          | ((uint32_t)block[i * 4 + 3]);
   }
+
   for (int i = 16; i < 64; ++i) {
     uint32_t s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >> 3);
     uint32_t s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >> 10);
+
     w[i] = w[i - 16] + s0 + w[i - 7] + s1;
   }
 
@@ -147,29 +150,41 @@ void pudn_sha256_compute(const uint8_t *data, size_t len, uint8_t out[32]) {
     0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
     0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
   };
+
   /* Full 64-byte block compression */
   size_t pos = 0;
+
   while (pos + 64u <= len) {
     sha256_transform(state, data + pos);
     pos += 64u;
   }
+
   /* Merkle-Damgard 1-bit terminator and 64-bit length tail */
   uint8_t tail[128];
+
   memset(tail, 0, sizeof(tail));
+
   size_t rem = len - pos;
+
   if (rem > 0u) {
     memcpy(tail, data + pos, rem);
   }
+
   tail[rem] = 0x80u;
+
   size_t pad_len = (rem < 56u) ? 64u : 128u;
   uint64_t bit_len = (uint64_t)len * 8ULL;
+
   for (int i = 0; i < 8; ++i) {
     tail[pad_len - 1u - (size_t)i] = (uint8_t)(bit_len >> (i * 8));
   }
+
   sha256_transform(state, tail);
+
   if (pad_len == 128u) {
     sha256_transform(state, tail + 64u);
   }
+
   for (int i = 0; i < 8; ++i) {
     out[i * 4] = (uint8_t)(state[i] >> 24);
     out[i * 4 + 1] = (uint8_t)(state[i] >> 16);
@@ -197,17 +212,24 @@ int32_t pudn_accel_sha256_stage_a(int32_t byte_len) {
   if (byte_len < 0) {
     return PUDN_RC_INVALID_ARG;
   }
+
   size_t n = (size_t)byte_len;
+
   if (n > 0u && (g_pudn_stage_a == NULL || n > g_pudn_stage_a_cap)) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint8_t *out = pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, 32u);
+
   if (out == NULL) {
     return PUDN_RC_ALLOC_FAILED;
   }
+
   static const uint8_t empty_sentinel = 0;
+
   pudn_sha256_compute(n > 0u ? g_pudn_stage_a : &empty_sentinel, n, out);
   g_pudn_output_len = 32u;
+
   return PUDN_RC_OK;
 }
 
@@ -228,10 +250,13 @@ int32_t pudn_accel_sha256_stage_a(int32_t byte_len) {
  */
 int32_t pudn_accel_sha256_raw(uint8_t out[32], const uint8_t *data, size_t len) {
   static const uint8_t EMPTY[1] = {0u};
+
   if (out == NULL || (data == NULL && len > 0u)) {
     return PUDN_RC_INVALID_ARG;
   }
+
   pudn_sha256_compute(data != NULL ? data : EMPTY, len, out);
+
   return PUDN_RC_OK;
 }
 
@@ -251,9 +276,11 @@ static void begin_keyed(uint32_t state[8], const uint8_t *secret, size_t len, ui
     0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
   };
   uint8_t block[64];
+
   for (size_t i = 0; i < sizeof(block); ++i) {
     block[i] = (uint8_t)((i < len ? secret[i] : 0u) ^ pad);
   }
+
   memcpy(state, FIRST, sizeof(FIRST));
   sha256_transform(state, block);
 }
@@ -263,6 +290,7 @@ static void end_keyed(const uint32_t begun[8], const uint8_t *text, size_t len, 
   uint32_t state[8];
   uint8_t block[64] = {0u};
   size_t bits = (64u + len) * 8u;
+
   memcpy(block, text, len);
   block[len] = 0x80u;
   block[62] = (uint8_t)(bits >> 8);
@@ -294,30 +322,38 @@ int32_t pudn_accel_stretch_sha256(uint8_t out[32], const uint8_t *secret, size_t
   uint32_t inner[8];
   uint32_t outer[8];
   uint8_t turn[52] = {0u};
+
   if (out == NULL || secret == NULL || (salt == NULL && salt_len > 0u) || secret_len > 64u || salt_len > 48u || rounds == 0u) {
     return PUDN_RC_INVALID_ARG;
   }
+
   begin_keyed(inner, secret, secret_len, 0x36u);
   begin_keyed(outer, secret, secret_len, 0x5cu);
+
   if (salt_len > 0u) {
     memcpy(turn, salt, salt_len);
   }
+
   turn[salt_len + 3u] = 1u;
   end_keyed(inner, turn, salt_len + 4u, turn);
   end_keyed(outer, turn, 32u, turn);
   memcpy(out, turn, 32u);
+
   for (uint32_t i = 1u; i < rounds; ++i) {
     end_keyed(inner, turn, 32u, turn);
     end_keyed(outer, turn, 32u, turn);
+
     for (int k = 0; k < 32; ++k) {
       out[k] ^= turn[k];
     }
   }
+
   return PUDN_RC_OK;
 }
 
 static void to_lower_hex32(const uint8_t digest[32], uint8_t hex64[64]) {
   static const char HEX[17] = "0123456789abcdef";
+
   for (int i = 0; i < 32; ++i) {
     hex64[i * 2] = (uint8_t)HEX[(digest[i] >> 4) & 0x0Fu];
     hex64[i * 2 + 1] = (uint8_t)HEX[digest[i] & 0x0Fu];
@@ -346,17 +382,24 @@ int32_t pudn_accel_merkle_root_batch(int32_t leaf_count) {
   if (leaf_count < 0) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint8_t *out = pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, 32u);
+
   if (out == NULL) {
     return PUDN_RC_ALLOC_FAILED;
   }
+
   if (leaf_count == 0) {
     static const uint8_t EMPTY_TAG[] = "PUDN-EMPTY-V1";
+
     pudn_sha256_compute(EMPTY_TAG, sizeof(EMPTY_TAG) - 1u, out);
     g_pudn_output_len = 32u;
+
     return PUDN_RC_OK;
   }
+
   size_t count = (size_t)leaf_count;
+
   if (count > (PUDN_ACCEL_MAX_STAGE_BYTES / 64u)
       || g_pudn_stage_a == NULL
       || count * 64u > g_pudn_stage_a_cap) {
@@ -364,13 +407,16 @@ int32_t pudn_accel_merkle_root_batch(int32_t leaf_count) {
   }
 
   uint8_t *level = (uint8_t *)malloc(count * 64u);
+
   if (level == NULL) {
     return PUDN_RC_ALLOC_FAILED;
   }
 
   uint8_t leaf_buf[78];
+
   leaf_buf[0] = 0x00u;
   memcpy(leaf_buf + 1, "PUDN-LEAF-V1|", 13u);
+
   uint8_t digest[32];
 
   for (size_t i = 0; i < count; ++i) {
@@ -380,13 +426,16 @@ int32_t pudn_accel_merkle_root_batch(int32_t leaf_count) {
   }
 
   uint8_t node_buf[143];
+
   node_buf[0] = 0x01u;
   memcpy(node_buf + 1, "PUDN-NODE-V1|", 13u);
   node_buf[78] = (uint8_t)'|';
 
   size_t cur = count;
+
   while (cur > 1u) {
     size_t next = 0;
+
     for (size_t i = 0; i < cur; i += 2u) {
       if (i + 1u < cur) {
         /* Hash left and right sibling pair */
@@ -398,8 +447,10 @@ int32_t pudn_accel_merkle_root_batch(int32_t leaf_count) {
         /* Promote trailing odd node unchanged */
         memmove(level + next * 64u, level + i * 64u, 64u);
       }
+
       next++;
     }
+
     cur = next;
   }
 
@@ -408,9 +459,12 @@ int32_t pudn_accel_merkle_root_batch(int32_t leaf_count) {
     uint8_t lo = level[i * 2 + 1];
     uint8_t h = (hi >= 'a') ? (uint8_t)(hi - 'a' + 10u) : (uint8_t)(hi - '0');
     uint8_t l = (lo >= 'a') ? (uint8_t)(lo - 'a' + 10u) : (uint8_t)(lo - '0');
+
     out[i] = (uint8_t)((h << 4) | l);
   }
+
   free(level);
   g_pudn_output_len = 32u;
+
   return PUDN_RC_OK;
 }

@@ -67,6 +67,7 @@ static const uint8_t ED_L[32] = {
 
 static void curve_secure_wipe(void *ptr, size_t len) {
   volatile uint8_t *p = (volatile uint8_t *)ptr;
+
   while (len-- > 0u) {
     *p++ = 0u;
   }
@@ -100,16 +101,21 @@ typedef struct {
 
 static void sha512_compress(sha512_ctx *ctx, const uint8_t block[128]) {
   uint64_t w[80];
+
   for (int i = 0; i < 16; ++i) {
     w[i] = load64_be(block + i * 8);
   }
+
   for (int i = 16; i < 80; ++i) {
     uint64_t s0 = ror64(w[i - 15], 1) ^ ror64(w[i - 15], 8) ^ (w[i - 15] >> 7);
     uint64_t s1 = ror64(w[i - 2], 19) ^ ror64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+
     w[i] = w[i - 16] + s0 + w[i - 7] + s1;
   }
+
   uint64_t a = ctx->h[0], b = ctx->h[1], c = ctx->h[2], d = ctx->h[3];
   uint64_t e = ctx->h[4], f = ctx->h[5], g = ctx->h[6], hh = ctx->h[7];
+
   for (int i = 0; i < 80; ++i) {
     uint64_t S1 = ror64(e, 14) ^ ror64(e, 18) ^ ror64(e, 41);
     uint64_t ch = (e & f) ^ ((~e) & g);
@@ -117,9 +123,11 @@ static void sha512_compress(sha512_ctx *ctx, const uint8_t block[128]) {
     uint64_t S0 = ror64(a, 28) ^ ror64(a, 34) ^ ror64(a, 39);
     uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
     uint64_t t2 = S0 + maj;
+
     hh = g; g = f; f = e; e = d + t1;
     d = c; c = b; b = a; a = t1 + t2;
   }
+
   ctx->h[0] += a; ctx->h[1] += b; ctx->h[2] += c; ctx->h[3] += d;
   ctx->h[4] += e; ctx->h[5] += f; ctx->h[6] += g; ctx->h[7] += hh;
 }
@@ -135,15 +143,19 @@ static void sha512_init(sha512_ctx *ctx) {
 
 static void sha512_update(sha512_ctx *ctx, const uint8_t *data, size_t len) {
   ctx->total_len += (uint64_t)len;
+
   while (len > 0u) {
     size_t take = 128u - ctx->buf_len;
+
     if (take > len) {
       take = len;
     }
+
     memcpy(ctx->buf + ctx->buf_len, data, take);
     ctx->buf_len += take;
     data += take;
     len -= take;
+
     if (ctx->buf_len == 128u) {
       sha512_compress(ctx, ctx->buf);
       ctx->buf_len = 0u;
@@ -154,16 +166,20 @@ static void sha512_update(sha512_ctx *ctx, const uint8_t *data, size_t len) {
 static void sha512_final(sha512_ctx *ctx, uint8_t out[64]) {
   uint64_t bits_lo = ctx->total_len << 3;
   uint64_t bits_hi = ctx->total_len >> 61;
+
   ctx->buf[ctx->buf_len++] = 0x80u;
+
   if (ctx->buf_len > 112u) {
     memset(ctx->buf + ctx->buf_len, 0, 128u - ctx->buf_len);
     sha512_compress(ctx, ctx->buf);
     ctx->buf_len = 0u;
   }
+
   memset(ctx->buf + ctx->buf_len, 0, 112u - ctx->buf_len);
   store64_be(ctx->buf + 112, bits_hi);
   store64_be(ctx->buf + 120, bits_lo);
   sha512_compress(ctx, ctx->buf);
+
   for (int i = 0; i < 8; ++i) {
     store64_be(out + i * 8, ctx->h[i]);
   }
@@ -178,7 +194,9 @@ static void gf_set(gf o, const gf a) {
 static void gf_car(gf o) {
   for (int i = 0; i < 16; ++i) {
     o[i] += (1LL << 16);
+
     int64_t c = o[i] >> 16;
+
     o[(i + 1) * (i < 15)] += c - 1 + 37 * (c - 1) * (i == 15);
     o[i] -= c * 65536LL;
   }
@@ -186,8 +204,10 @@ static void gf_car(gf o) {
 
 static void gf_sel(gf p, gf q, int b) {
   int64_t c = ~(int64_t)(b - 1);
+
   for (int i = 0; i < 16; ++i) {
     int64_t t = c & (p[i] ^ q[i]);
+
     p[i] ^= t;
     q[i] ^= t;
   }
@@ -195,21 +215,28 @@ static void gf_sel(gf p, gf q, int b) {
 
 static void gf_pack(uint8_t o[32], const gf n) {
   gf m, t;
+
   gf_set(t, n);
   gf_car(t);
   gf_car(t);
   gf_car(t);
+
   for (int j = 0; j < 2; ++j) {
     m[0] = t[0] - 0xffed;
+
     for (int i = 1; i < 15; ++i) {
       m[i] = t[i] - 0xffff - ((m[i - 1] >> 16) & 1);
       m[i - 1] &= 0xffff;
     }
+
     m[15] = t[15] - 0x7fff - ((m[14] >> 16) & 1);
+
     int b = (int)((m[15] >> 16) & 1);
+
     m[14] &= 0xffff;
     gf_sel(t, m, 1 - b);
   }
+
   for (int i = 0; i < 16; ++i) {
     o[2 * i] = (uint8_t)(t[i] & 0xff);
     o[2 * i + 1] = (uint8_t)(t[i] >> 8);
@@ -220,6 +247,7 @@ static void gf_unpack(gf o, const uint8_t n[32]) {
   for (int i = 0; i < 16; ++i) {
     o[i] = (int64_t)n[2 * i] + ((int64_t)n[2 * i + 1] << 8);
   }
+
   o[15] &= 0x7fff;
 }
 
@@ -237,20 +265,25 @@ static void gf_sub(gf o, const gf a, const gf b) {
 
 static void gf_mul(gf o, const gf a, const gf b) {
   int64_t t[31];
+
   for (int i = 0; i < 31; ++i) {
     t[i] = 0;
   }
+
   for (int i = 0; i < 16; ++i) {
     for (int j = 0; j < 16; ++j) {
       t[i + j] += a[i] * b[j];
     }
   }
+
   for (int i = 0; i < 15; ++i) {
     t[i] += 38 * t[i + 16];
   }
+
   for (int i = 0; i < 16; ++i) {
     o[i] = t[i];
   }
+
   gf_car(o);
   gf_car(o);
 }
@@ -261,42 +294,56 @@ static void gf_sqr(gf o, const gf a) {
 
 static void gf_inv(gf o, const gf i) {
   gf c;
+
   gf_set(c, i);
+
   for (int a = 253; a >= 0; --a) {
     gf_sqr(c, c);
+
     if (a != 2 && a != 4) {
       gf_mul(c, c, i);
     }
   }
+
   gf_set(o, c);
 }
 
 static void gf_pow2523(gf o, const gf i) {
   gf c;
+
   gf_set(c, i);
+
   for (int a = 250; a >= 0; --a) {
     gf_sqr(c, c);
+
     if (a != 1) {
       gf_mul(c, c, i);
     }
   }
+
   gf_set(o, c);
 }
 
 static int gf_neq(const gf a, const gf b) {
   uint8_t c[32], d[32];
+
   gf_pack(c, a);
   gf_pack(d, b);
+
   uint8_t diff = 0u;
+
   for (int i = 0; i < 32; ++i) {
     diff |= (uint8_t)(c[i] ^ d[i]);
   }
+
   return diff != 0u;
 }
 
 static uint8_t gf_parity(const gf a) {
   uint8_t d[32];
+
   gf_pack(d, a);
+
   return d[0] & 1u;
 }
 
@@ -324,12 +371,15 @@ int32_t pudn_accel_x25519_raw(
   if (out_shared == NULL || scalar == NULL || point == NULL) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint8_t z[32];
+
   memcpy(z, scalar, 32u);
   z[0] &= 248u;
   z[31] = (uint8_t)((z[31] & 127u) | 64u);
 
   gf x, a, b, c, d, e, f;
+
   gf_unpack(x, point);
   gf_set(a, GF_ONE);
   gf_set(b, x);
@@ -338,6 +388,7 @@ int32_t pudn_accel_x25519_raw(
 
   for (int i = 254; i >= 0; --i) {
     int r = (z[i >> 3] >> (i & 7)) & 1;
+
     gf_sel(a, b, r);
     gf_sel(c, d, r);
     gf_add(e, a, c);
@@ -361,10 +412,12 @@ int32_t pudn_accel_x25519_raw(
     gf_sel(a, b, r);
     gf_sel(c, d, r);
   }
+
   gf_inv(c, c);
   gf_mul(a, a, c);
   gf_pack(out_shared, a);
   curve_secure_wipe(z, sizeof(z));
+
   return PUDN_RC_OK;
 }
 
@@ -388,6 +441,7 @@ int32_t pudn_accel_x25519_base_raw(uint8_t out_pub[32], const uint8_t scalar[32]
 
 static void ed_add(gf p[4], gf q[4]) {
   gf a, b, c, d, t, e, f, g, h;
+
   gf_sub(a, p[1], p[0]);
   gf_sub(t, q[1], q[0]);
   gf_mul(a, a, t);
@@ -419,8 +473,10 @@ static void ed_scalarmult(gf p[4], gf q[4], const uint8_t s[32]) {
   gf_set(p[1], GF_ONE);
   gf_set(p[2], GF_ONE);
   gf_set(p[3], GF_ZERO);
+
   for (int i = 255; i >= 0; --i) {
     int b = (s[i / 8] >> (i & 7)) & 1;
+
     ed_cswap(p, q, b);
     ed_add(q, p);
     ed_add(p, p);
@@ -430,6 +486,7 @@ static void ed_scalarmult(gf p[4], gf q[4], const uint8_t s[32]) {
 
 static void ed_scalarbase(gf p[4], const uint8_t s[32]) {
   gf q[4];
+
   gf_set(q[0], GF_X);
   gf_set(q[1], GF_Y);
   gf_set(q[2], GF_ONE);
@@ -439,6 +496,7 @@ static void ed_scalarbase(gf p[4], const uint8_t s[32]) {
 
 static void ed_pack_point(uint8_t r[32], gf p[4]) {
   gf tx, ty, zi;
+
   gf_inv(zi, p[2]);
   gf_mul(tx, p[0], zi);
   gf_mul(ty, p[1], zi);
@@ -448,6 +506,7 @@ static void ed_pack_point(uint8_t r[32], gf p[4]) {
 
 static int ed_unpack_neg(gf r[4], const uint8_t p[32]) {
   gf t, chk, num, den, den2, den4, den6;
+
   gf_set(r[2], GF_ONE);
   gf_unpack(r[1], p);
   gf_sqr(num, r[1]);
@@ -467,41 +526,53 @@ static int ed_unpack_neg(gf r[4], const uint8_t p[32]) {
 
   gf_sqr(chk, r[0]);
   gf_mul(chk, chk, den);
+
   if (gf_neq(chk, num)) {
     gf_mul(r[0], r[0], GF_I);
   }
+
   gf_sqr(chk, r[0]);
   gf_mul(chk, chk, den);
+
   if (gf_neq(chk, num)) {
     return -1;
   }
+
   if (gf_parity(r[0]) == (p[31] >> 7)) {
     gf_sub(r[0], GF_ZERO, r[0]);
   }
+
   gf_mul(r[3], r[0], r[1]);
+
   return 0;
 }
 
 static void ed_mod_l(uint8_t r[32], int64_t x[64]) {
   for (int i = 63; i >= 32; --i) {
     int64_t carry = 0;
+
     for (int j = i - 32; j < i - 12; ++j) {
       x[j] += carry - 16 * x[i] * (int64_t)ED_L[j - (i - 32)];
       carry = (x[j] + 128) >> 8;
       x[j] -= carry * 256LL;
     }
+
     x[i - 12] += carry;
     x[i] = 0;
   }
+
   int64_t carry = 0;
+
   for (int j = 0; j < 32; ++j) {
     x[j] += carry - (x[31] >> 4) * (int64_t)ED_L[j];
     carry = x[j] >> 8;
     x[j] &= 255;
   }
+
   for (int j = 0; j < 32; ++j) {
     x[j] -= carry * (int64_t)ED_L[j];
   }
+
   for (int i = 0; i < 32; ++i) {
     x[i + 1] += x[i] >> 8;
     r[i] = (uint8_t)(x[i] & 255);
@@ -510,12 +581,15 @@ static void ed_mod_l(uint8_t r[32], int64_t x[64]) {
 
 static void ed_reduce(uint8_t r[64]) {
   int64_t x[64];
+
   for (int i = 0; i < 64; ++i) {
     x[i] = (int64_t)r[i];
   }
+
   for (int i = 0; i < 64; ++i) {
     r[i] = 0u;
   }
+
   ed_mod_l(r, x);
 }
 
@@ -538,17 +612,22 @@ int32_t pudn_accel_ed25519_pubkey_raw(uint8_t out_pub[32], const uint8_t seed[32
   if (out_pub == NULL || seed == NULL) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint8_t d[64];
   sha512_ctx sh;
+
   sha512_init(&sh);
   sha512_update(&sh, seed, 32u);
   sha512_final(&sh, d);
   d[0] &= 248u;
   d[31] = (uint8_t)((d[31] & 127u) | 64u);
+
   gf p[4];
+
   ed_scalarbase(p, d);
   ed_pack_point(out_pub, p);
   curve_secure_wipe(d, sizeof(d));
+
   return PUDN_RC_OK;
 }
 
@@ -577,8 +656,10 @@ int32_t pudn_accel_ed25519_sign_raw(
   if (out_sig == NULL || seed == NULL || (msg == NULL && msg_len > 0u)) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint8_t d[64];
   sha512_ctx sh;
+
   sha512_init(&sh);
   sha512_update(&sh, seed, 32u);
   sha512_final(&sh, d);
@@ -587,15 +668,19 @@ int32_t pudn_accel_ed25519_sign_raw(
 
   gf p[4];
   uint8_t pub[32];
+
   ed_scalarbase(p, d);
   ed_pack_point(pub, p);
 
   uint8_t r[64];
+
   sha512_init(&sh);
   sha512_update(&sh, d + 32, 32u);
+
   if (msg_len > 0u) {
     sha512_update(&sh, msg, msg_len);
   }
+
   sha512_final(&sh, r);
   ed_reduce(r);
 
@@ -603,31 +688,39 @@ int32_t pudn_accel_ed25519_sign_raw(
   ed_pack_point(out_sig, p);
 
   uint8_t hram[64];
+
   sha512_init(&sh);
   sha512_update(&sh, out_sig, 32u);
   sha512_update(&sh, pub, 32u);
+
   if (msg_len > 0u) {
     sha512_update(&sh, msg, msg_len);
   }
+
   sha512_final(&sh, hram);
   ed_reduce(hram);
 
   int64_t x[64];
+
   for (int i = 0; i < 64; ++i) {
     x[i] = 0;
   }
+
   for (int i = 0; i < 32; ++i) {
     x[i] = (int64_t)r[i];
   }
+
   for (int i = 0; i < 32; ++i) {
     for (int j = 0; j < 32; ++j) {
       x[i + j] += (int64_t)hram[i] * (int64_t)d[j];
     }
   }
+
   ed_mod_l(out_sig + 32, x);
   curve_secure_wipe(d, sizeof(d));
   curve_secure_wipe(r, sizeof(r));
   curve_secure_wipe(x, sizeof(x));
+
   return PUDN_RC_OK;
 }
 
@@ -638,6 +731,7 @@ static int ed_is_below_order(const uint8_t s[32]) {
       return s[i] < ED_L[i];
     }
   }
+
   return 0;
 }
 
@@ -667,23 +761,29 @@ int32_t pudn_accel_ed25519_verify_raw(
   if (sig == NULL || pub == NULL || (msg == NULL && msg_len > 0u)) {
     return PUDN_RC_INVALID_ARG;
   }
+
   /* Otherwise anybody could turn a valid signature into another one */
   if (!ed_is_below_order(sig + 32)) {
     return PUDN_RC_AUTH_FAILED;
   }
+
   gf p[4], q[4];
+
   if (ed_unpack_neg(q, pub) != 0) {
     return PUDN_RC_AUTH_FAILED;
   }
 
   uint8_t h[64];
   sha512_ctx sh;
+
   sha512_init(&sh);
   sha512_update(&sh, sig, 32u);
   sha512_update(&sh, pub, 32u);
+
   if (msg_len > 0u) {
     sha512_update(&sh, msg, msg_len);
   }
+
   sha512_final(&sh, h);
   ed_reduce(h);
 
@@ -692,11 +792,15 @@ int32_t pudn_accel_ed25519_verify_raw(
   ed_add(p, q);
 
   uint8_t t[32];
+
   ed_pack_point(t, p);
+
   uint8_t diff = 0u;
+
   for (int i = 0; i < 32; ++i) {
     diff |= (uint8_t)(t[i] ^ sig[i]);
   }
+
   return diff == 0u ? PUDN_RC_OK : PUDN_RC_AUTH_FAILED;
 }
 
@@ -719,8 +823,11 @@ int32_t pudn_accel_x25519(void) {
       pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, 32u) == NULL) {
     return PUDN_RC_INVALID_ARG;
   }
+
   int32_t rc = pudn_accel_x25519_raw(g_pudn_output, g_pudn_stage_a, g_pudn_stage_b);
+
   g_pudn_output_len = (rc == PUDN_RC_OK) ? 32u : 0u;
+
   return rc;
 }
 
@@ -743,8 +850,11 @@ int32_t pudn_accel_x25519_base(void) {
       pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, 32u) == NULL) {
     return PUDN_RC_INVALID_ARG;
   }
+
   int32_t rc = pudn_accel_x25519_base_raw(g_pudn_output, g_pudn_stage_a);
+
   g_pudn_output_len = (rc == PUDN_RC_OK) ? 32u : 0u;
+
   return rc;
 }
 
@@ -767,8 +877,11 @@ int32_t pudn_accel_ed25519_pubkey(void) {
       pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, 32u) == NULL) {
     return PUDN_RC_INVALID_ARG;
   }
+
   int32_t rc = pudn_accel_ed25519_pubkey_raw(g_pudn_output, g_pudn_stage_a);
+
   g_pudn_output_len = (rc == PUDN_RC_OK) ? 32u : 0u;
+
   return rc;
 }
 
@@ -791,8 +904,11 @@ int32_t pudn_accel_ed25519_sign(int32_t msg_len) {
       pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, 64u) == NULL) {
     return PUDN_RC_INVALID_ARG;
   }
+
   int32_t rc = pudn_accel_ed25519_sign_raw(g_pudn_output, g_pudn_stage_a, (size_t)msg_len, g_pudn_stage_b);
+
   g_pudn_output_len = (rc == PUDN_RC_OK) ? 64u : 0u;
+
   return rc;
 }
 
@@ -814,6 +930,8 @@ int32_t pudn_accel_ed25519_verify(int32_t msg_len) {
   if (msg_len < 0 || (size_t)msg_len > g_pudn_stage_a_cap || g_pudn_stage_b_cap < 96u) {
     return PUDN_RC_INVALID_ARG;
   }
+
   g_pudn_output_len = 0u;
+
   return pudn_accel_ed25519_verify_raw(g_pudn_stage_b + 32, g_pudn_stage_a, (size_t)msg_len, g_pudn_stage_b);
 }

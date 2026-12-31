@@ -312,6 +312,7 @@ int32_t pudn_verify_descriptor_root(const char *json, size_t json_len, const cha
 
 /* Persistent X25519 + HKDF + ChaCha20-Poly1305 AEAD wire sessions */
 typedef int32_t (*pudn_root_source)(void *user, uint32_t index, char root_hex[65]); /* 0 when there are no more */
+
 int32_t pudn_secure_handshake_client(int fd, uint32_t local_caps, const char *root_hex, pudn_secure_conn *out);
 int32_t pudn_secure_handshake_server(int fd, uint32_t local_caps, pudn_root_source roots, void *user, pudn_secure_conn *out);
 int32_t pudn_secure_send_frame(

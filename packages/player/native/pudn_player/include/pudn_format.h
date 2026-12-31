@@ -109,6 +109,7 @@ int32_t pudn_web_address_is_valid(const char *text);
 int32_t pudn_verify_descriptor(const char *json, size_t json_len, const char *root_hex, const char *meta_hex);
 int32_t pudn_percent_decode(const char *src, size_t len, char *dst, size_t cap);
 void pudn_percent_encode(pudn_buf *buf, const char *text, int32_t keep_slash);
+
 /* An address as a value of a link: plain, but for the mark before the zone of a local one */
 void pudn_endpoint_escape(pudn_buf *buf, const char *address);
 

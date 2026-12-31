@@ -104,16 +104,21 @@ static uint32_t window_answered(pull_window *w, size_t bytes) {
   uint32_t block = w->blocks[0];
   uint64_t now = sdk_now_ms();
   uint64_t waited = now > w->asked_at[0] ? now - w->asked_at[0] : 1u;
+
   w->open--;
   memmove(w->blocks, w->blocks + 1, w->open * sizeof(w->blocks[0]));
   memmove(w->asked_at, w->asked_at + 1, w->open * sizeof(w->asked_at[0]));
+
   if (bytes == 0u) {
     return block;
   }
+
   w->delay = waited < w->delay ? waited : w->delay;
   w->bytes += bytes;
+
   if (++w->answers >= w->size) {
     uint64_t speed = w->bytes * 1000u / (now > w->since ? now - w->since : 1u);
+
     w->best -= w->best / 8u;
     w->best = speed > w->best ? speed : w->best;
     w->size = window_clamp(w->best * w->delay / 500u / w->block_bytes, w->least, w->most);
@@ -121,11 +126,13 @@ static uint32_t window_answered(pull_window *w, size_t bytes) {
     w->answers = 0u;
     w->since = now;
   }
+
   return block;
 }
 
 static void nap(sdk_object *o, int ms) {
   struct timespec until;
+
   clock_gettime(CLOCK_REALTIME, &until);
   until.tv_nsec += (long)ms * 1000000L;
   until.tv_sec += until.tv_nsec / 1000000000L;
@@ -137,6 +144,7 @@ static void nap(sdk_object *o, int ms) {
 
 static int next_random(uint32_t *seed) {
   *seed = *seed * 1103515245u + 12345u;
+
   return (int)(*seed >> 1);
 }
 
@@ -149,6 +157,7 @@ static uint64_t patience(const pull_window *w) {
   if (w->delay >= STALE_MOST_MS / STALE_TIMES) {
     return STALE_MOST_MS;
   }
+
   return w->delay * STALE_TIMES > STALE_LEAST_MS ? w->delay * STALE_TIMES : STALE_LEAST_MS;
 }
 
@@ -158,6 +167,7 @@ static int is_ours(const pull_window *w, uint32_t block) {
       return 1;
     }
   }
+
   return 0;
 }
 
@@ -181,45 +191,58 @@ static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const p
   uint64_t late = patience(w);
   uint32_t random = (uint32_t)next_random(seed);
   int found = 0;
+
   pthread_mutex_lock(&o->lock);
+
   int reading = o->cursor_at != 0u && now - o->cursor_at < SDK_INTEREST_MS;
   uint32_t start = reading ? o->cursor : 0u;
   uint32_t ahead = reading ? sdk_object_read_ahead(o) : 0u;
+
   if (reading && is_wanted(o, map, o->cursor) && o->in_flight[o->cursor] == 1u && now - o->cursor_since > DUPLICATE_AFTER_MS && !is_ours(w, o->cursor)) {
     *out = o->cursor;
     found = 1;
   }
+
   uint32_t near = late <= DUPLICATE_AFTER_MS ? ahead : 0u;
+
   for (uint32_t b = start; !found && b < total && b - start < near; ++b) {
     if (is_wanted(o, map, b) && o->in_flight[b] == 1u && now - o->asked_at[b] > DUPLICATE_AFTER_MS && !is_ours(w, b)) {
       *out = b;
       found = 1;
     }
   }
+
   for (uint32_t b = start; !found && b < total && b - start < ahead; ++b) {
     if (is_wanted(o, map, b) && o->in_flight[b] == 0u) {
       *out = b;
       found = 1;
     }
   }
+
   found = found || sdk_choice_rarest(o->choice, map, random, out);
+
   uint32_t asked_count = 0u;
   const uint32_t *asked = sdk_choice_asked(o->choice, &asked_count);
   uint64_t oldest = now;
+
   for (uint32_t i = 0u, taken = found; !taken && i < asked_count; ++i) {
     uint32_t b = asked[i];
+
     if (map[b] && o->in_flight[b] == 1u && now - o->asked_at[b] > late && o->asked_at[b] < oldest && !is_ours(w, b)) {
       oldest = o->asked_at[b];
       *out = b;
       found = 1;
     }
   }
+
   if (found) {
     o->in_flight[*out]++;
     o->asked_at[*out] = now;
     sdk_object_sort(o, *out);
   }
+
   pthread_mutex_unlock(&o->lock);
+
   return found;
 }
 
@@ -233,9 +256,11 @@ static void unpick(sdk_object *o, uint32_t block) {
 /* The source lacks a block after all */
 static void forget_holder(const pull_job *job, uint32_t block) {
   pthread_mutex_lock(&job->object->lock);
+
   if (job->counted[block]) {
     sdk_choice_lose(job->object->choice, block);
   }
+
   pthread_mutex_unlock(&job->object->lock);
   job->counted[block] = 0u;
   job->map[block] = 0u;
@@ -244,64 +269,84 @@ static void forget_holder(const pull_job *job, uint32_t block) {
 /* Counts this source among the holders of what its map lists now, and no longer of what it listed before */
 static void count_holder(const pull_job *job) {
   sdk_object *o = job->object;
+
   pthread_mutex_lock(&o->lock);
+
   for (uint32_t b = 0u; b < o->desc->block_count; ++b) {
     uint8_t holds = job->map[b] != 0u;
+
     if (holds != job->counted[b]) {
       (holds ? sdk_choice_gain : sdk_choice_lose)(o->choice, b);
       job->counted[b] = holds;
     }
   }
+
   pthread_mutex_unlock(&o->lock);
 }
 
 static int is_missing(sdk_object *o, uint32_t block) {
   pthread_mutex_lock(&o->lock);
+
   int missing = !o->have[block];
+
   pthread_mutex_unlock(&o->lock);
+
   return missing;
 }
 
 static int is_complete(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
+
   int complete = o->done_blocks == o->desc->block_count;
+
   pthread_mutex_unlock(&o->lock);
+
   return complete;
 }
 
 /* Nothing is left to receive, so a slow peer is not waited for */
 static int32_t is_over(void *object) {
   sdk_object *o = (sdk_object *)object;
+
   return sdk_object_stopped(o) || is_complete(o);
 }
 
 /* No other connected source has what this one has, and it is missing. The object is locked. */
 static int is_needed(const pull_job *job) {
   const sdk_object *o = job->object;
+
   for (uint32_t b = 0u; b < o->desc->block_count; ++b) {
     if (job->counted[b] && !o->have[b] && o->want[b] && sdk_choice_holders(o->choice, b) == 1u) {
       return 1;
     }
   }
+
   return 0;
 }
 
 /* The source was asked to make room for another, and can */
 static int is_let_go(const pull_job *job) {
   sdk_object *o = job->object;
+
   pthread_mutex_lock(&o->lock);
+
   sdk_rank *rank = &o->peers[job->slot].rank;
+
   if (rank->leaves && is_needed(job)) {
     sdk_rank_stay(rank, sdk_now_ms());
   }
+
   int leaves = rank->leaves;
+
   pthread_mutex_unlock(&o->lock);
+
   return leaves;
 }
 
 /* Nothing more is to come from this source, now or at all */
 static int32_t is_done_with(void *pull) {
   const pull_job *job = (const pull_job *)pull;
+
   return is_over(job->object) || is_let_go(job);
 }
 
@@ -317,9 +362,11 @@ static void note_unanswered(const pull_job *job, uint32_t block) {
 /* The source answers now, and this is what it holds */
 static void note_connected(const pull_job *job) {
   uint32_t has = 0u;
+
   for (uint32_t i = 0u; i < job->object->desc->block_count; ++i) {
     has += job->map[i] != 0u;
   }
+
   count_holder(job);
   sdk_activity_note(job->object, ACTIVITY_CONNECT, (activity_facts) { .party = job->peer->number, .index = has });
 }
@@ -331,27 +378,36 @@ static int32_t accept_block(const pull_job *job, uint32_t block, const uint8_t *
   activity_facts answer = { job->peer->number, block, (uint32_t)len, 0u, ANSWER_SPARE };
   uint64_t began = sdk_activity_clock();
   const pudn_descriptor *d = o->desc;
+
   if (len != (size_t)(d->offsets[block + 1u] - d->offsets[block]) ||
       pudn_secure_sha256_hex(data, len, actual) != PUDN_PLAYER_OK || memcmp(actual, d->digests[block], 64u) != 0) {
     answer.spent = (uint32_t)(sdk_activity_clock() - began);
     answer.code = ANSWER_FORGED;
     sdk_activity_note(o, ACTIVITY_ANSWER, answer);
+
     return PUDN_SDK_ERR_INTEGRITY;
   }
+
   answer.spent = (uint32_t)(sdk_activity_clock() - began);
+
   if (is_missing(o, block)) {
     if (sdk_storage_write(d, o->part, block, data) != PUDN_SDK_OK) {
       char text[160];
+
       snprintf(text, sizeof(text), "Could not write the download: %.100s", strerror(errno));
       sdk_object_set_state(o, PUDN_STATE_ERROR, text);
       note_unanswered(job, block);
+
       return PUDN_SDK_ERR_IO;
     }
+
     answer.code = sdk_object_mark(o, block, 1) ? ANSWER_KEPT : ANSWER_SPARE;
   }
+
   sdk_activity_note(o, ACTIVITY_ANSWER, answer);
   pthread_mutex_lock(&o->lock);
   o->downloaded += len;
+
   for (uint32_t i = 0u; i < o->peer_count; ++i) {
     if (o->peers[i].number == job->peer->number) {
       o->peers[i].gave_at = sdk_now_ms();
@@ -360,7 +416,9 @@ static int32_t accept_block(const pull_job *job, uint32_t block, const uint8_t *
       o->peers[i].failures = 0u; /* A bad line is no reason to wait longer for a source that delivers */
     }
   }
+
   pthread_mutex_unlock(&o->lock);
+
   return PUDN_SDK_OK;
 }
 
@@ -378,58 +436,79 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
   uint64_t mapped_at = useful_at;
   int maps = 0;                     /* Questions for the map that are open */
   int32_t rc = PUDN_SDK_OK;
+
   window_open(&w, o->desc->max_block_bytes);
+
   while (rc == PUDN_SDK_OK && !sdk_object_stopped(o) && !is_let_go(job)) {
     uint32_t block = 0u;
+
     wait_at_most(job, pudn_net_wait_ms(job->cap));
+
     while (rc == PUDN_SDK_OK && w.open < w.size && pick_block(o, map, &seed, &w, &block)) {
       window_ask(&w, block);
       sdk_activity_note(o, ACTIVITY_ASK, (activity_facts) { .party = job->peer->number, .index = block, .size = w.size });
+
       if (pudn_secure_send_frame(conn, PUDN_WIRE_GETB, (const uint8_t *)o->desc->digests[block], 64u) != PUDN_PLAYER_OK) {
         rc = PUDN_SDK_ERR_NET;
       }
     }
+
     if (rc != PUDN_SDK_OK) {
       break;
     }
+
     if (!heard) {
       heard = 1;
       wait_at_most(job, pudn_net_wait_ms(GREETING_BYTES));
       rc = sdk_peer_hear(o, conn, job->peer->kind, map, o->desc->block_count);
+
       if (rc == PUDN_SDK_OK) {
         note_connected(job);
       }
+
       continue;
     }
+
     uint64_t now = sdk_now_ms();
+
     if (w.open == 0u) {
       if (now - useful_at > WORKER_IDLE_MS || (conn->caps_mask & PUDN_CAP_MAP) == 0u || is_complete(o)) {
         break;
       }
+
       nap(o, STEP_MS);
+
       if (now - mapped_at > WORKER_MAP_MS) {
         mapped_at = now;
         rc = sdk_peer_map(o, conn, map, o->desc->block_count);
         count_holder(job);
       }
+
       continue;
     }
+
     if (maps == 0 && w.open < WINDOW_MOST && now - mapped_at > MAP_AGAIN_MS && (conn->caps_mask & PUDN_CAP_MAP) != 0u && memchr(map, 0, o->desc->block_count) != NULL) {
       rc = sdk_peer_ask_map(o, conn);
+
       if (rc != PUDN_SDK_OK) {
         break;
       }
+
       window_ask(&w, MAP_QUESTION);
       maps = 1;
     }
+
     uint8_t kind = 0u;
     size_t got = 0u;
     int is_map = w.blocks[0] == MAP_QUESTION;
+
     if (pudn_secure_recv_frame(conn, &kind, job->data, job->cap, &got) != PUDN_PLAYER_OK || kind != (is_map ? PUDN_WIRE_MAP : PUDN_WIRE_BLOCK)) {
       rc = PUDN_SDK_ERR_NET;
       break;
     }
+
     block = window_answered(&w, is_map ? 0u : got);
+
     if (is_map) {
       sdk_peer_read_map(job->data, got, map, o->desc->block_count);
       count_holder(job);
@@ -437,6 +516,7 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
       maps = 0;
       continue;
     }
+
     if (got == 0u) {
       forget_holder(job, block);
       note_unanswered(job, block);
@@ -444,26 +524,34 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
       rc = accept_block(job, block, job->data, got);
       useful_at = sdk_now_ms();
     }
+
     unpick(o, block);
   }
+
   while (w.open > 0u) {
     if (w.blocks[--w.open] != MAP_QUESTION) {
       note_unanswered(job, w.blocks[w.open]);
       unpick(o, w.blocks[w.open]);
     }
   }
+
   return rc;
 }
 
 /* Leave a greeted connection for a worker, in place of any other */
 static void keep_ready(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn) {
   pthread_mutex_lock(&o->lock);
+
   pudn_secure_conn *old = o->ready;
+
   o->ready = conn;
+
   if (conn != NULL) {
     o->ready_peer = *peer;
   }
+
   pthread_mutex_unlock(&o->lock);
+
   if (old != NULL) {
     close(old->fd);
     free(old);
@@ -472,19 +560,26 @@ static void keep_ready(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *co
 
 static int take_ready(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn) {
   pthread_mutex_lock(&o->lock);
+
   pudn_secure_conn *found = o->ready;
+
   if (found != NULL && (o->ready_peer.kind != peer->kind || strcmp(o->ready_peer.address, peer->address) != 0)) {
     found = NULL;
   }
+
   if (found != NULL) {
     o->ready = NULL;
   }
+
   pthread_mutex_unlock(&o->lock);
+
   if (found == NULL) {
     return 0;
   }
+
   *conn = *found;
   free(found);
+
   return 1;
 }
 
@@ -501,21 +596,28 @@ static const retry_rule RETRY_RULES[] = {
 /* How long a source that failed is left alone */
 static uint64_t retry_wait(const sdk_peer *p, int32_t rc, uint64_t now) {
   const retry_rule *rule = RETRY_RULES;
+
   while (rule->kind != p->kind) {
     ++rule;
   }
+
   uint32_t shift = p->failures < RETRY_MAX_SHIFT ? p->failures : RETRY_MAX_SHIFT;
   uint64_t wait = (uint64_t)(rc == PUDN_SDK_ERR_NOT_FOUND ? rule->nothing_base : RETRY_BASE_MS) << shift;
   int lately = rule->lately_most != 0u && p->gave_at != 0u && now - p->gave_at < RELAY_LATELY_MS;
+
   return lately && wait > rule->lately_most ? rule->lately_most : wait;
 }
 
 static void finish_peer(sdk_object *o, uint32_t slot, int32_t rc, uint64_t delay) {
   pthread_mutex_lock(&o->lock);
+
   sdk_peer *p = &o->peers[slot];
+
   p->banned |= rc == PUDN_SDK_ERR_INTEGRITY;
   p->failures = rc == PUDN_SDK_OK ? 0u : p->failures + 1u;
+
   uint64_t now = sdk_now_ms();
+
   p->retry_at = now + (rc == PUDN_SDK_OK ? delay : retry_wait(p, rc, now));
   p->active = 0;
   sdk_rank_leave(&p->rank, now);
@@ -526,21 +628,30 @@ static void finish_peer(sdk_object *o, uint32_t slot, int32_t rc, uint64_t delay
 /* The greeting goes out with the question, so its answers wait for the download */
 static int32_t describe_wire(sdk_object *o, const sdk_peer *peer, char **json, size_t *len) {
   pudn_secure_conn *conn = (pudn_secure_conn *)malloc(sizeof(*conn));
+
   if (conn == NULL) {
     return PUDN_SDK_ERR_OOM;
   }
+
   int32_t rc = sdk_peer_dial(o, peer, conn);
+
   if (rc != PUDN_SDK_OK) {
     free(conn);
+
     return rc;
   }
+
   rc = sdk_peer_descriptor(o, peer, conn, json, len);
+
   if (rc != PUDN_SDK_OK) {
     close(conn->fd);
     free(conn);
+
     return rc;
   }
+
   keep_ready(o, peer, conn);
+
   return rc;
 }
 
@@ -551,9 +662,12 @@ static int32_t pull_wire(const pull_job *job) {
   pudn_secure_conn conn;
   int heard = take_ready(o, job->peer, &conn);
   int32_t rc = PUDN_SDK_OK;
+
   pudn_net_set_pacer(sdk_peer_pace, o);
+
   if (heard) {
     wait_at_most(job, pudn_net_wait_ms(GREETING_BYTES));
+
     if (sdk_peer_hear(o, &conn, job->peer->kind, job->map, o->desc->block_count) != PUDN_SDK_OK) {
       close(conn.fd); /* It was kept too long */
       heard = 0;
@@ -561,26 +675,34 @@ static int32_t pull_wire(const pull_job *job) {
       note_connected(job);
     }
   }
+
   if (!heard) {
     pudn_net_set_deadline(0u, NULL, NULL);
     rc = sdk_peer_dial(o, job->peer, &conn);
+
     if (rc != PUDN_SDK_OK) {
       pudn_net_set_pacer(NULL, NULL);
+
       return rc;
     }
+
     wait_at_most(job, pudn_net_wait_ms(GREETING_BYTES));
     memset(job->map, 1, o->desc->block_count);
     rc = relayed && sdk_mirror_meet(mirror, conn.tx_key) ? PUDN_SDK_ERR_NOT_FOUND : sdk_peer_greet(o, &conn, job->peer->kind);
   }
+
   if (rc == PUDN_SDK_OK) {
     rc = pull_blocks(job, &conn, heard);
   }
+
   pudn_net_set_deadline(0u, NULL, NULL);
   pudn_net_set_pacer(NULL, NULL);
+
   /* The other end may be us, and knew it first */
   rc = rc == PUDN_SDK_ERR_NET && relayed && sdk_mirror_met(mirror, conn.tx_key) ? PUDN_SDK_ERR_NOT_FOUND : rc;
   (void)pudn_secure_send_frame(&conn, PUDN_WIRE_BYE, NULL, 0u);
   close(conn.fd);
+
   return rc;
 }
 
@@ -592,22 +714,29 @@ static int32_t describe_web(sdk_object *o, const sdk_peer *peer, char **json, si
   pudn_buf text = { NULL, 0u, 0u, 0 };
   sdk_web *web = NULL;
   int32_t rc = sdk_web_open(peer->address, o->session->local_only, &web);
+
   if (rc == PUDN_SDK_OK) {
     pudn_net_set_deadline(PUDN_DESC_WAIT_SEC * 1000u, is_stopped, o);
     rc = sdk_web_descriptor(web, &text);
     pudn_net_set_deadline(0u, NULL, NULL);
   }
+
   sdk_web_close(web);
+
   /* A page that is not the descriptor is common on web servers and no lie, so it only fails */
   if (rc == PUDN_SDK_OK && pudn_verify_descriptor(text.data, text.len, o->link.root_hex, o->link.meta_hex) != PUDN_PLAYER_OK) {
     rc = PUDN_SDK_ERR_NOT_FOUND;
   }
+
   if (rc != PUDN_SDK_OK) {
     pudn_buf_free(&text);
+
     return rc;
   }
+
   *json = text.data;
   *len = text.len;
+
   return PUDN_SDK_OK;
 }
 
@@ -616,28 +745,37 @@ static uint32_t claim_run(sdk_object *o, uint32_t first) {
   const pudn_descriptor *d = o->desc;
   uint64_t now = sdk_now_ms();
   uint32_t end = first + 1u;
+
   pthread_mutex_lock(&o->lock);
+
   while (end < d->block_count && !o->have[end] && o->want[end] && o->in_flight[end] == 0u && d->offsets[end + 1u] - d->offsets[first] <= WEB_RUN_BYTES) {
     o->in_flight[end] = 1u;
     o->asked_at[end] = now;
     sdk_object_sort(o, end++);
   }
+
   pthread_mutex_unlock(&o->lock);
+
   return end;
 }
 
 /* A reader that jumped elsewhere is served before the rest of a run is */
 static int is_reader_elsewhere(sdk_object *o, uint32_t next, uint32_t end) {
   const uint64_t *offsets = o->desc->offsets;
+
   pthread_mutex_lock(&o->lock);
+
   uint32_t at = o->cursor;
   int elsewhere = o->cursor_at != 0u && sdk_now_ms() - o->cursor_at < SDK_INTEREST_MS && !o->have[at];
+
   if (at >= next && at < end) {
     elsewhere = elsewhere && offsets[at] - offsets[next] > WEB_SKIP_BYTES;
   } else {
     elsewhere = elsewhere && o->in_flight[at] == 0u;
   }
+
   pthread_mutex_unlock(&o->lock);
+
   return elsewhere;
 }
 
@@ -647,25 +785,32 @@ static int32_t read_web_block(const pull_job *job, sdk_web *web, uint32_t block,
   size_t size = (size_t)(o->desc->offsets[block + 1u] - o->desc->offsets[block]);
   int32_t rc = PUDN_SDK_OK;
   uint64_t until = sdk_now_ms() + pudn_net_wait_ms(size);
+
   *silent = 0;
+
   for (size_t at = 0u; rc == PUDN_SDK_OK && at < size;) {
     size_t got = 0u;
     size_t left = size - at;
     uint64_t now = sdk_now_ms();
+
     if (now >= until) {
       rc = PUDN_SDK_ERR_NET;
       break;
     }
+
     wait_at_most(job, until - now < patient_ms ? (uint32_t)(until - now) : patient_ms);
     rc = sdk_web_read(web, job->data + at, left < WEB_CHUNK_BYTES ? left : WEB_CHUNK_BYTES, &got);
     *silent = rc != PUDN_SDK_OK && pudn_net_is_expired() && sdk_now_ms() < until;
     sdk_peer_pace(o, 0, got);
     at += got;
   }
+
   if (rc != PUDN_SDK_OK) {
     note_unanswered(job, block);
+
     return rc;
   }
+
   return accept_block(job, block, job->data, size);
 }
 
@@ -677,46 +822,64 @@ static int32_t pull_web(const pull_job *job) {
   uint32_t silences = 0u;
   pull_window line; /* Only for how quick the server is */
   uint64_t useful_at = sdk_now_ms();
+
   window_open(&line, o->desc->max_block_bytes);
+
   int32_t rc = sdk_web_open(job->peer->address, o->session->local_only, &web);
+
   memset(job->map, 1, o->desc->block_count);
+
   if (rc == PUDN_SDK_OK) {
     note_connected(job);
   }
+
   while (rc == PUDN_SDK_OK && !is_over(o) && !is_let_go(job) && sdk_now_ms() - useful_at < WORKER_IDLE_MS) {
     uint32_t block = 0u;
+
     if (!pick_block(o, job->map, &seed, &line, &block)) {
       nap(o, STEP_MS);
       continue;
     }
+
     uint32_t end = claim_run(o, block);
+
     for (uint32_t b = block; b < end; ++b) {
       sdk_activity_note(o, ACTIVITY_ASK, (activity_facts) { .party = job->peer->number, .index = b, .size = end - block });
     }
+
     rc = sdk_web_seek(web, o->desc, o->desc->offsets[block], o->desc->offsets[end]);
+
     uint64_t asked = sdk_now_ms();
     int silent = 0;
     int leaves = 0;
+
     for (uint32_t first = block; block < end; ++block) {
       if (rc == PUDN_SDK_OK && !leaves) {
         rc = read_web_block(job, web, block, WEB_SILENT_MS << silences, &silent);
+
         uint64_t took = sdk_now_ms() - asked;
+
         line.delay = rc == PUDN_SDK_OK && block == first && took < line.delay ? took : line.delay;
         silences = rc == PUDN_SDK_OK ? 0u : silences;
         leaves = is_reader_elsewhere(o, block + 1u, end);
       } else {
         note_unanswered(job, block);
       }
+
       unpick(o, block);
     }
+
     if (silent && silences < WEB_MOST_SILENCES) {
       ++silences;
       rc = PUDN_SDK_OK;
     }
+
     useful_at = sdk_now_ms();
   }
+
   pudn_net_set_deadline(0u, NULL, NULL);
   sdk_web_close(web);
+
   return rc;
 }
 
@@ -733,39 +896,53 @@ static const source_kind SOURCE_KINDS[] = {
 
 static const source_kind *source_of(peer_kind kind) {
   size_t i = 0u;
+
   while (SOURCE_KINDS[i].kind != kind) {
     ++i;
   }
+
   return &SOURCE_KINDS[i];
 }
 
 /* A source that has nothing more to do rests; one that failed says why */
 static void note_parted(sdk_object *o, const sdk_peer *peer, int32_t rc) {
   int rests = rc == PUDN_SDK_OK || (rc != PUDN_SDK_ERR_INTEGRITY && o->desc != NULL && is_over(o));
+
   sdk_activity_note(o, rests ? ACTIVITY_REST : ACTIVITY_LOST, (activity_facts) { .party = peer->number, .code = rc });
 }
 
 static void *worker_main(void *arg) {
   worker_job job = *(worker_job *)arg;
+
   free(arg);
+
   sdk_object *o = job.object;
   pudn_session *s = o->session;
+
   pthread_mutex_lock(&o->lock);
+
   sdk_peer peer = o->peers[job.slot];
+
   pthread_mutex_unlock(&o->lock);
+
   size_t cap = o->desc->max_block_bytes > WORKER_MIN_FRAME_BYTES ? o->desc->max_block_bytes : WORKER_MIN_FRAME_BYTES;
   uint8_t *data = (uint8_t *)malloc(cap);
   uint8_t *map = (uint8_t *)calloc(o->desc->block_count, 1u);
   uint8_t *counted = (uint8_t *)calloc(o->desc->block_count, 1u);
   const pull_job pull = { o, &peer, job.slot, data, cap, map, counted, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u) };
+
   sdk_activity_note(o, ACTIVITY_DIAL, (activity_facts) { .party = peer.number });
+
   int32_t rc = data != NULL && map != NULL && counted != NULL ? source_of(peer.kind)->pull(&pull) : PUDN_SDK_ERR_OOM;
+
   /* One that made room did not fail, whatever the end of its connection looked like */
   rc = rc == PUDN_SDK_ERR_NET && counted != NULL && is_let_go(&pull) ? PUDN_SDK_OK : rc;
+
   if (map != NULL && counted != NULL) {
     memset(map, 0, o->desc->block_count);
     count_holder(&pull);
   }
+
   free(data);
   free(map);
   free(counted);
@@ -777,6 +954,7 @@ static void *worker_main(void *arg) {
   pthread_mutex_unlock(&o->lock);
   sdk_object_release(o);
   sdk_session_thread_done(s);
+
   return NULL;
 }
 
@@ -784,8 +962,10 @@ static void *worker_main(void *arg) {
 static uint32_t list_candidates(sdk_object *o, uint64_t now, sdk_candidate all[SDK_MAX_PEERS]) {
   for (uint32_t i = 0u; i < o->peer_count; ++i) {
     sdk_peer *p = &o->peers[i];
+
     all[i] = (sdk_candidate) { &p->rank, !p->active && !p->banned && p->retry_at <= now, p->failures > 0u };
   }
+
   return o->peer_count;
 }
 
@@ -793,15 +973,20 @@ static uint32_t list_candidates(sdk_object *o, uint64_t now, sdk_candidate all[S
 static int claim_peer(sdk_object *o, uint32_t *slot) {
   sdk_candidate all[SDK_MAX_PEERS];
   uint64_t now = sdk_now_ms();
+
   pthread_mutex_lock(&o->lock);
+
   uint32_t count = list_candidates(o, now, all);
   uint32_t next = sdk_rank_next(all, count, now);
+
   if (next < count) {
     o->peers[next].active = 1;
     sdk_rank_seat(&o->peers[next].rank, now);
     *slot = next;
   }
+
   pthread_mutex_unlock(&o->lock);
+
   return next < count;
 }
 
@@ -809,25 +994,33 @@ static int claim_peer(sdk_object *o, uint32_t *slot) {
 static void rank_peers(sdk_object *o) {
   sdk_candidate all[SDK_MAX_PEERS];
   uint64_t now = sdk_now_ms();
+
   pthread_mutex_lock(&o->lock);
+
   if (now - o->ranked_at >= RANK_EVERY_MS) {
     o->ranked_at = now;
     (void)sdk_rank_swap(all, list_candidates(o, now, all), SDK_MAX_WORKERS, now);
   }
+
   pthread_mutex_unlock(&o->lock);
 }
 
 static uint32_t worker_count(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
+
   uint32_t n = o->workers;
+
   pthread_mutex_unlock(&o->lock);
+
   return n;
 }
 
 static void start_workers(sdk_object *o) {
   uint32_t slot = 0u;
+
   while (worker_count(o) < SDK_MAX_WORKERS && claim_peer(o, &slot)) {
     worker_job *job = (worker_job *)malloc(sizeof(*job));
+
     if (job != NULL) {
       job->object = o;
       job->slot = slot;
@@ -835,40 +1028,50 @@ static void start_workers(sdk_object *o) {
       pthread_mutex_lock(&o->lock);
       o->workers++;
       pthread_mutex_unlock(&o->lock);
+
       if (sdk_session_spawn(o->session, worker_main, job)) {
         continue;
       }
+
       pthread_mutex_lock(&o->lock);
       o->workers--;
       pthread_mutex_unlock(&o->lock);
       sdk_object_release(o);
       free(job);
     }
+
     finish_peer(o, slot, PUDN_SDK_ERR_OOM, 0u);
+
     return;
   }
 }
 
 static int32_t on_hash_progress(void *user, uint64_t done, uint64_t total) {
   sdk_object *o = (sdk_object *)user;
+
   (void)total;
   pthread_mutex_lock(&o->lock);
   o->hashed_bytes = done;
   pthread_mutex_unlock(&o->lock);
   atomic_store(&o->session->dirty, 1);
+
   return sdk_object_stopped(o);
 }
 
 static int load_seed(pudn_session *s, uint8_t seed[32]) {
   char hex[PUDN_SDK_TOKEN_BYTES];
+
   if (sdk_persist_secret(s, "publisher.key", hex) != PUDN_SDK_OK) {
     return 0;
   }
+
   for (size_t i = 0u; i < 32u; ++i) {
     unsigned byte = 0u;
+
     (void)sscanf(hex + 2u * i, "%2x", &byte);
     seed[i] = (uint8_t)byte;
   }
+
   return 1;
 }
 
@@ -885,20 +1088,27 @@ static int32_t look_for_place(void *user, int fd, const pudn_bundle_file *file) 
   place_search *p = (place_search *)user;
   location_source source = { fd, NULL, file->length };
   location_finding finding = LOCATION_UNKNOWN;
+
   if (sdk_object_stopped(p->object)) {
     return PUDN_PLAYER_ERR_CANCELLED;
   }
+
   int32_t rc = sdk_location_look(&source, file->rel_path, file->offset, p->edits, &finding);
+
   if (rc != PUDN_SDK_OK) {
     return rc == PUDN_SDK_ERR_OOM ? PUDN_PLAYER_ERR_OOM : PUDN_PLAYER_ERR_IO;
   }
+
   p->cleaned += finding == LOCATION_FOUND;
   p->unchecked += finding == LOCATION_UNKNOWN;
+
   if (finding == LOCATION_UNKNOWN && p->object->location == PUDN_LOCATION_REMOVE) {
     snprintf(p->refused, sizeof(p->refused), "Whether %.89s tells where it was taken could not be checked.",
              strlen(file->rel_path) < 90u ? file->rel_path : "one of the files");
+
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
+
   return PUDN_PLAYER_OK;
 }
 
@@ -915,6 +1125,7 @@ static int32_t keep_search(sdk_object *o, place_search *p) {
   o->edits = p->edits;
   p->edits = NULL;
   pthread_mutex_unlock(&o->lock);
+
   return sdk_persist_edits(o);
 }
 
@@ -922,35 +1133,48 @@ static void hash_object(sdk_object *o) {
   uint8_t seed[32];
   pudn_descriptor *desc = NULL;
   pudn_buf json = { NULL, 0u, 0u, 0 };
+
   sdk_object_set_state(o, PUDN_STATE_HASHING, NULL);
+
   pudn_publish_options options = { o->block_size, o->name[0] != '\0' ? o->name : NULL, NULL, on_hash_progress, o, NULL };
   place_search places = { o, NULL, 0u, 0u, "" };
   pudn_publish_filter filter = { look_for_place, leave_place_out, &places };
+
   if (o->location != PUDN_LOCATION_KEEP) {
     places.edits = (sdk_edits *)calloc(1u, sizeof(*places.edits));
     options.filter = &filter;
+
     if (places.edits == NULL) {
       sdk_object_set_state(o, PUDN_STATE_ERROR, "Out of memory.");
+
       return;
     }
   }
+
   if (o->sign) {
     if (!load_seed(o->session, seed)) {
       sdk_edits_free(places.edits);
       sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not read the publisher key.");
+
       return;
     }
+
     options.signing_seed = seed;
   }
+
   int32_t rc = pudn_publish_build(o->path, &options, &desc);
+
   memset(seed, 0, sizeof(seed));
+
   if (rc == PUDN_PLAYER_OK) {
     rc = pudn_descriptor_encode(desc, &json);
   }
+
   if (rc != PUDN_PLAYER_OK) {
     pudn_descriptor_free(desc);
     pudn_buf_free(&json);
     sdk_edits_free(places.edits);
+
     if (!sdk_object_stopped(o)) {
       pthread_mutex_lock(&o->lock);
       o->unchecked = places.unchecked;
@@ -959,63 +1183,91 @@ static void hash_object(sdk_object *o) {
                            places.refused[0] != '\0' ? places.refused : rc == PUDN_PLAYER_ERR_IO ? "Could not read the files, or they changed while being read."
                                                     : "These files cannot be shared: too many, too large, or a name that other systems reject.");
     }
+
     return;
   }
+
   uint32_t blocks = desc->block_count;
   int32_t kept = keep_search(o, &places);
+
   if (sdk_object_set_descriptor(o, desc, json.data, json.len) != PUDN_SDK_OK || kept != PUDN_SDK_OK || sdk_persist_descriptor(o) != PUDN_SDK_OK) {
     sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not save the descriptor.");
+
     return;
   }
+
   for (uint32_t i = 0u; i < blocks; ++i) {
     (void)sdk_object_mark(o, i, 1);
   }
+
   sdk_activity_note(o, ACTIVITY_READY, (activity_facts) { 0 });
 }
 
 /* Ask each known peer for the descriptor until one gives the right one */
 static void resolve_object(sdk_object *o) {
   sdk_object_set_state(o, PUDN_STATE_RESOLVING, NULL);
+
   while (!sdk_object_stopped(o)) {
     uint32_t slot = 0u;
+
     if (!claim_peer(o, &slot)) {
       nap(o, STEP_MS);
       continue;
     }
+
     pthread_mutex_lock(&o->lock);
+
     sdk_peer peer = o->peers[slot];
+
     pthread_mutex_unlock(&o->lock);
+
     char *json = NULL;
     size_t len = 0u;
+
     sdk_activity_note(o, ACTIVITY_DIAL, (activity_facts) { .party = peer.number });
+
     int32_t rc = source_of(peer.kind)->describe(o, &peer, &json, &len);
+
     note_parted(o, &peer, rc);
     finish_peer(o, slot, rc, 0u);
+
     if (rc != PUDN_SDK_OK) {
       continue;
     }
+
     pudn_descriptor *desc = NULL;
+
     if (pudn_descriptor_parse(json, len, &desc) != PUDN_PLAYER_OK) {
       free(json);
       continue;
     }
+
     pthread_mutex_lock(&o->lock);
+
     char terms[65];
+
     sdk_terms(desc->name, desc->total_bytes, desc->file_count, terms);
+
     int kept = o->terms[0] == '\0' || strcmp(o->terms, terms) == 0;
+
     pthread_mutex_unlock(&o->lock);
+
     if (!kept) { /* The person here agreed to something else */
       pudn_descriptor_free(desc);
       free(json);
       sdk_object_set_state(o, PUDN_STATE_ERROR, "This is not what the sender announced.");
+
       return;
     }
+
     if (sdk_object_set_descriptor(o, desc, json, len) != PUDN_SDK_OK || sdk_persist_descriptor(o) != PUDN_SDK_OK) {
       sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not save the descriptor.");
     }
+
     if (o->desc != NULL) {
       sdk_activity_note(o, ACTIVITY_READY, (activity_facts) { 0 });
     }
+
     return;
   }
 }
@@ -1024,16 +1276,23 @@ static void resolve_object(sdk_object *o) {
 static int32_t open_storage(sdk_object *o) {
   char *path = NULL;
   char *part = NULL;
+
   if (o->part != NULL && sdk_storage_check(o->desc, o->part) == PUDN_SDK_OK) {
     return PUDN_SDK_OK;
   }
+
   for (uint32_t i = 0u; i < o->desc->block_count; ++i) {
     sdk_object_mark(o, i, 0); /* The unfinished files are gone, so start over */
   }
+
   pthread_mutex_lock(&o->lock);
+
   char *folder = sdk_strdup(o->download_dir);
+
   pthread_mutex_unlock(&o->lock);
+
   int32_t rc = folder != NULL ? sdk_storage_reserve(o->desc, folder, o->desc->name, &path, &part) : PUDN_SDK_ERR_OOM;
+
   if (rc == PUDN_SDK_OK) {
     rc = sdk_storage_prepare(o->desc, part);
     pthread_mutex_lock(&o->lock);
@@ -1041,6 +1300,7 @@ static int32_t open_storage(sdk_object *o) {
     free(o->part);
     o->path = path;
     o->part = part;
+
     if (strcmp(folder, o->download_dir) != 0 && o->moves_to == NULL) {
       /* Another folder was chosen meanwhile, so the files go there as those of any other download do */
       o->moves_to = o->download_dir;
@@ -1048,11 +1308,15 @@ static int32_t open_storage(sdk_object *o) {
       folder = NULL;
       o->yields = 1;
     }
+
     pthread_mutex_unlock(&o->lock);
+
     /* At once, or a crash would leave the files behind and begin again beside them */
     (void)sdk_persist_save(o->session);
   }
+
   free(folder);
+
   return rc;
 }
 
@@ -1073,14 +1337,18 @@ static void note_checked(sdk_object *o, uint32_t block) {
 static uint32_t reread_all(sdk_object *o) {
   uint32_t bad = 0u;
   uint8_t *data = (uint8_t *)malloc((size_t)o->desc->max_block_bytes + 1u);
+
   for (uint32_t i = 0u; data != NULL && i < o->desc->block_count && !sdk_object_stopped(o); ++i) {
     note_checked(o, i);
+
     if (sdk_storage_read(o->desc, o->part, NULL, i, data) != PUDN_SDK_OK) {
       sdk_object_mark(o, i, 0);
       ++bad;
     }
   }
+
   free(data);
+
   return data != NULL ? bad : o->desc->block_count;
 }
 
@@ -1090,23 +1358,30 @@ static int32_t publish_result(sdk_object *o) {
   int32_t rc = sdk_storage_sync(o->desc, o->part);
   char *path = NULL;
   char *unused = NULL;
+
   if (rc == PUDN_SDK_OK && lstat(o->path, &st) == 0) {
     rc = sdk_storage_reserve(o->desc, o->download_dir, o->desc->name, &path, &unused);
     free(unused);
   }
+
   pthread_mutex_lock(&o->lock);
+
   if (path != NULL) {
     free(o->path);
     o->path = path;
   }
+
   if (rc == PUDN_SDK_OK && rename(o->part, o->path) != 0) {
     rc = PUDN_SDK_ERR_IO;
   }
+
   if (rc == PUDN_SDK_OK) {
     free(o->part);
     o->part = NULL;
   }
+
   pthread_mutex_unlock(&o->lock);
+
   return rc;
 }
 
@@ -1120,41 +1395,56 @@ static void download_object(sdk_object *o) {
   for (int round = 0; round < VERIFY_ROUNDS; ++round) {
     uint32_t wanted = 1u;
     uint32_t all = 1u;
+
     if (open_storage(o) != PUDN_SDK_OK) {
       char text[160];
+
       snprintf(text, sizeof(text), "Could not create the download: %.100s", strerror(errno));
       sdk_object_set_state(o, PUDN_STATE_ERROR, text);
+
       return;
     }
+
     count_missing(o, &wanted, &all);
+
     if (wanted > 0u) {
       sdk_object_set_state(o, PUDN_STATE_DOWNLOADING, NULL);
     }
+
     while (wanted > 0u && !sdk_object_stopped(o)) {
       start_workers(o);
       rank_peers(o);
       nap(o, STEP_MS);
       count_missing(o, &wanted, &all);
     }
+
     while (all == 0u && worker_count(o) > 0u) {
       nap(o, STEP_MS);
     }
+
     if (sdk_object_stopped(o)) {
       return;
     }
+
     if (all > 0u) {
       sdk_object_set_state(o, PUDN_STATE_PARTIAL, NULL);
+
       return;
     }
+
     sdk_object_set_state(o, PUDN_STATE_VERIFYING, NULL);
+
     if (reread_all(o) == 0u && !sdk_object_stopped(o)) {
       int32_t rc = publish_result(o);
+
       note_finished(o);
       sdk_object_set_state(o, rc == PUDN_SDK_OK ? PUDN_STATE_SEEDING : PUDN_STATE_ERROR,
                            rc == PUDN_SDK_OK ? NULL : "Could not move the finished download into place.");
+
       return;
     }
   }
+
   if (!sdk_object_stopped(o)) {
     sdk_object_set_state(o, PUDN_STATE_ERROR, "The disk keeps returning different bytes than were written.");
   }
@@ -1162,16 +1452,22 @@ static void download_object(sdk_object *o) {
 
 static int take_run_slot(sdk_object *o) {
   pudn_session *s = o->session;
+
   while (!sdk_object_stopped(o)) {
     pthread_mutex_lock(&s->lock);
+
     int taken = s->running < SDK_MAX_RUNNING;
+
     s->running += taken ? 1u : 0u;
     pthread_mutex_unlock(&s->lock);
+
     if (taken) {
       return 1;
     }
+
     nap(o, STEP_MS);
   }
+
   return 0;
 }
 
@@ -1188,9 +1484,13 @@ static int has_chore(const sdk_object *o) {
 
 static int32_t is_dropped(void *object) {
   sdk_object *o = (sdk_object *)object;
+
   pthread_mutex_lock(&o->lock);
+
   int dropped = o->removed || atomic_load(&o->session->stopping);
+
   pthread_mutex_unlock(&o->lock);
+
   return dropped;
 }
 
@@ -1202,20 +1502,29 @@ static int32_t is_dropped(void *object) {
 static void check_object(sdk_object *o) {
   const char *root = o->part != NULL ? o->part : o->path;
   uint8_t *data = (uint8_t *)malloc((size_t)o->desc->max_block_bytes + 1u);
+
   if (root == NULL || data == NULL) {
     free(data);
+
     return;
   }
+
   sdk_object_set_state(o, PUDN_STATE_VERIFYING, NULL);
+
   int whole = sdk_storage_check(o->desc, root) == PUDN_SDK_OK || (o->owned && sdk_storage_prepare(o->desc, root) == PUDN_SDK_OK);
   uint32_t bad = 0u;
+
   for (uint32_t i = 0u; whole && i < o->desc->block_count && !is_dropped(o); ++i) {
     note_checked(o, i);
+
     int good = sdk_storage_read(o->desc, root, o->edits, i, data) == PUDN_SDK_OK;
+
     (void)sdk_object_mark(o, i, good || !o->owned);
     bad += good ? 0u : 1u;
   }
+
   free(data);
+
   if (!whole || (bad > 0u && !o->owned)) {
     sdk_object_set_state(o, PUDN_STATE_ERROR, "The files were moved, deleted, or changed.");
   } else {
@@ -1229,11 +1538,15 @@ static int is_in_folder(const char *path, const char *folder) {
   struct stat there;
   char *parent = sdk_strdup(path);
   char *slash = parent != NULL ? strrchr(parent, '/') : NULL;
+
   if (slash != NULL) {
     slash[slash == parent ? 1 : 0] = '\0';
   }
+
   int same = slash != NULL && stat(parent, &here) == 0 && stat(folder, &there) == 0 && here.st_dev == there.st_dev && here.st_ino == there.st_ino;
+
   free(parent);
+
   return same;
 }
 
@@ -1250,6 +1563,7 @@ static int32_t change_place(sdk_object *o, const char *folder) {
   if (is_in_folder(o->path, folder)) {
     return PUDN_SDK_OK;
   }
+
   char *path = NULL;
   char *part = NULL;
   char *old_path = o->path;
@@ -1257,45 +1571,62 @@ static int32_t change_place(sdk_object *o, const char *folder) {
   const char *from = old_part != NULL ? old_part : old_path;
   char *home = sdk_strdup(folder);
   int32_t rc = home != NULL ? sdk_storage_reserve(o->desc, folder, o->desc->name, &path, &part) : PUDN_SDK_ERR_OOM;
+
   if (rc != PUDN_SDK_OK) {
     free(home);
+
     return rc;
   }
+
   const char *to = old_part != NULL ? part : path;
+
   pthread_mutex_lock(&o->lock);
+
   int moved = rename(from, to) == 0;
   int far = !moved && errno == EXDEV;
+
   if (moved) {
     take_place(o, home, path, old_part != NULL ? part : NULL);
   }
+
   pthread_mutex_unlock(&o->lock);
   rc = moved ? PUDN_SDK_OK : far ? sdk_storage_copy(o->desc, from, to, is_dropped, o) : PUDN_SDK_ERR_IO;
+
   if (rc != PUDN_SDK_OK) {
     free(home);
     free(path);
     free(part);
+
     return rc;
   }
+
   if (far) {
     pthread_mutex_lock(&o->lock);
     take_place(o, home, path, old_part != NULL ? part : NULL);
     pthread_mutex_unlock(&o->lock);
   }
+
   rc = sdk_persist_save(o->session);
+
   if (far && rc == PUDN_SDK_OK) {
     (void)sdk_storage_delete(o->desc, old_part != NULL ? old_part : old_path);
   }
+
   if (old_part == NULL) {
     free(part);
   }
+
   free(old_path);
   free(old_part);
+
   return PUDN_SDK_OK;
 }
 
 static void move_object(sdk_object *o, const char *folder) {
   sdk_object_set_state(o, PUDN_STATE_MOVING, NULL);
+
   int32_t rc = change_place(o, folder);
+
   if (rc == PUDN_SDK_OK || rc == PUDN_SDK_ERR_CANCELLED) {
     sdk_object_set_state(o, PUDN_STATE_QUEUED, NULL);
   } else {
@@ -1306,6 +1637,7 @@ static void move_object(sdk_object *o, const char *folder) {
 /* Nobody else writes to the files while they are read through or moved */
 static void do_chores(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
+
   while (has_chore(o) && o->workers > 0u) {
     o->yields = 1;
     pthread_cond_broadcast(&o->changed);
@@ -1313,13 +1645,16 @@ static void do_chores(sdk_object *o) {
     nap(o, STEP_MS);
     pthread_mutex_lock(&o->lock);
   }
+
   int checks = has_chore(o) && o->checks;
   char *folder = has_chore(o) ? o->moves_to : NULL;
+
   o->checks = checks ? 0 : o->checks;
   o->moves_to = folder != NULL ? NULL : o->moves_to;
   o->yields = checks || folder != NULL ? 0 : o->yields;
   o->moving = folder != NULL;
   pthread_mutex_unlock(&o->lock);
+
   if (folder != NULL) {
     move_object(o, folder);
     free(folder);
@@ -1327,6 +1662,7 @@ static void do_chores(sdk_object *o) {
     o->moving = 0;
     pthread_mutex_unlock(&o->lock);
   }
+
   if (checks) {
     check_object(o);
   }
@@ -1336,10 +1672,12 @@ void sdk_transfer_check(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
   o->checks = 1;
   o->yields = o->runner_live;
+
   if (o->state == PUDN_STATE_ERROR) {
     o->state = PUDN_STATE_QUEUED;
     o->error[0] = '\0';
   }
+
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
   sdk_transfer_start(o);
@@ -1348,29 +1686,40 @@ void sdk_transfer_check(sdk_object *o) {
 /* A download that has no files yet only takes another way. The last wish counts, also when it is to stay. */
 int32_t sdk_transfer_move(sdk_object *o, const char *folder) {
   char *copy = sdk_strdup(folder);
+
   if (copy == NULL) {
     return PUDN_SDK_ERR_OOM;
   }
+
   pthread_mutex_lock(&o->lock);
+
   int placed = o->path != NULL;
+
   if (placed && o->moves_to == NULL && !o->moving && is_in_folder(o->path, folder)) {
     pthread_mutex_unlock(&o->lock);
     free(copy);
+
     return PUDN_SDK_OK;
   }
+
   char **slot = placed ? &o->moves_to : &o->download_dir;
+
   free(*slot);
   *slot = copy;
   o->yields = placed && o->runner_live;
+
   if (placed && o->state == PUDN_STATE_ERROR) {
     o->state = PUDN_STATE_QUEUED;
     o->error[0] = '\0';
   }
+
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
+
   if (placed) {
     sdk_transfer_start(o);
   }
+
   return PUDN_SDK_OK;
 }
 
@@ -1382,16 +1731,20 @@ static int is_unfinished(const sdk_object *o) {
 static void reopen_download(sdk_object *o) {
   size_t cap = strlen(o->path) + sizeof(".pudnpart");
   char *part = (char *)malloc(cap);
+
   if (part != NULL) {
     snprintf(part, cap, "%s.pudnpart", o->path);
     pthread_mutex_lock(&o->lock);
+
     if (rename(o->path, part) == 0) {
       o->part = part;
       part = NULL;
     }
+
     pthread_mutex_unlock(&o->lock);
     free(part);
   }
+
   if (o->part == NULL) {
     sdk_object_set_state(o, PUDN_STATE_ERROR, "Could not reopen the damaged download.");
   }
@@ -1401,20 +1754,27 @@ static void reopen_download(sdk_object *o) {
 static void settle_object(sdk_object *o) {
   uint32_t wanted = 0u;
   uint32_t all = 0u;
+
   if (o->desc == NULL) {
     hash_object(o);
+
     if (o->desc != NULL) {
       note_finished(o);
     }
   }
+
   if (o->desc == NULL || sdk_object_stopped(o)) {
     return;
   }
+
   if (sdk_storage_check(o->desc, o->path) != PUDN_SDK_OK) {
     sdk_object_set_state(o, PUDN_STATE_ERROR, "The files were moved, deleted, or changed.");
+
     return;
   }
+
   count_missing(o, &wanted, &all);
+
   if (all == 0u) {
     sdk_object_set_state(o, PUDN_STATE_SEEDING, NULL);
   } else {
@@ -1425,10 +1785,13 @@ static void settle_object(sdk_object *o) {
 /* One that was to be looked at first waits for the person as soon as it is known */
 static void hold_object(sdk_object *o) {
   pthread_mutex_lock(&o->lock);
+
   int held = o->hold && o->desc != NULL;
+
   o->paused |= held;
   o->hold = held ? 0 : o->hold;
   pthread_mutex_unlock(&o->lock);
+
   if (held) {
     (void)sdk_persist_add(o);
   }
@@ -1437,31 +1800,40 @@ static void hold_object(sdk_object *o) {
 static void fetch_object(sdk_object *o) {
   if (!sdk_queue_enter(o)) {
     sdk_object_set_state(o, PUDN_STATE_QUEUED, NULL);
+
     return;
   }
+
   if (o->desc == NULL) {
     resolve_object(o);
     hold_object(o);
   }
+
   if (o->desc != NULL && !sdk_object_stopped(o)) {
     download_object(o);
   }
+
   sdk_queue_leave(o);
 }
 
 static void run_object(sdk_object *o) {
   pudn_session *s = o->session;
+
   do_chores(o);
+
   if (!is_unfinished(o)) {
     if (!take_run_slot(o)) {
       return;
     }
+
     settle_object(o);
     give_run_slot(s);
   }
+
   if (is_unfinished(o) && !sdk_object_stopped(o)) {
     fetch_object(o);
   }
+
   keep_ready(o, NULL, NULL);
 }
 
@@ -1469,29 +1841,38 @@ static void *runner_main(void *arg) {
   sdk_object *o = (sdk_object *)arg;
   pudn_session *s = o->session;
   int again = 1;
+
   while (again) {
     run_object(o);
+
     while (worker_count(o) > 0u && sdk_object_stopped(o)) {
       nap(o, STEP_MS);
     }
+
     pthread_mutex_lock(&o->lock);
     again = (o->rerun || o->yields) && (!o->paused || has_chore(o)) && !o->removed && !atomic_load(&s->stopping);
     o->rerun = 0;
     o->yields = 0;
     o->runner_live = again;
+
     if (o->paused && o->state != PUDN_STATE_ERROR) {
       o->state = PUDN_STATE_PAUSED;
     }
+
     int paused = o->state == PUDN_STATE_PAUSED;
+
     pthread_cond_broadcast(&o->changed);
     pthread_mutex_unlock(&o->lock);
     atomic_store(&s->dirty, 1);
+
     if (paused) {
       sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
     }
   }
+
   sdk_object_release(o);
   sdk_session_thread_done(s);
+
   return NULL;
 }
 
@@ -1499,18 +1880,23 @@ static void *runner_main(void *arg) {
 void sdk_transfer_start(sdk_object *o) {
   sdk_object_retain(o);
   pthread_mutex_lock(&o->lock);
+
   int start = (!o->paused || has_chore(o)) && !o->removed && !o->runner_live;
+
   o->rerun = o->runner_live;
   o->runner_live |= start;
   o->yields = start ? 0 : o->yields;
   pthread_mutex_unlock(&o->lock);
+
   if (start && sdk_session_spawn(o->session, runner_main, o)) {
     return;
   }
+
   if (start) {
     pthread_mutex_lock(&o->lock);
     o->runner_live = 0;
     pthread_mutex_unlock(&o->lock);
   }
+
   sdk_object_release(o);
 }

@@ -20,6 +20,7 @@
 
 static void set_peer_socket_timeouts(int fd) {
   struct timeval tv;
+
   tv.tv_sec = PEER_IO_TIMEOUT_SEC;
   tv.tv_usec = 0;
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -43,14 +44,19 @@ static void set_peer_socket_timeouts(int fd) {
  */
 int32_t pudn_peer_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_port) {
   int fd = socket(AF_INET, SOCK_STREAM, 0);
+
   if (fd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+
   set_peer_socket_timeouts(fd);
+
   int yes = 1;
+
   (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 
   struct sockaddr_in addr;
+
   memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
   addr.sin_addr.s_addr = allow_lan ? htonl(INADDR_ANY) : htonl(PUDN_PLAYER_LOOPBACK_IPV4);
@@ -58,14 +64,18 @@ int32_t pudn_peer_listen_addr(uint16_t port, int32_t allow_lan, uint16_t *bound_
 
   if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0 || listen(fd, 16) != 0) {
     close(fd);
+
     return PUDN_PLAYER_ERR_NET;
   }
+
   if (bound_port != NULL) {
     socklen_t alen = sizeof(addr);
+
     if (getsockname(fd, (struct sockaddr *)&addr, &alen) == 0) {
       *bound_port = ntohs(addr.sin_port);
     }
   }
+
   return (int32_t)fd;
 }
 
@@ -105,26 +115,33 @@ int32_t pudn_peer_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   if (listen_fd < 0 || ctx == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   int cfd = accept(listen_fd, NULL, NULL);
+
   if (cfd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+
   set_peer_socket_timeouts(cfd);
   pudn_net_no_sigpipe(cfd);
 
   uint8_t req[PEER_REQ_BYTES];
+
   if (pudn_net_recv_all(cfd, req, sizeof(req)) != PUDN_PLAYER_OK || memcmp(req, PEER_MAGIC, 4u) != 0) {
     close(cfd);
+
     return PUDN_PLAYER_ERR_NET;
   }
 
   pudn_stream_stats st;
+
   (void)pudn_stream_get_stats(ctx, &st);
 
   /* Locate requested block digest */
   int found = 0;
   uint32_t found_idx = 0u;
   char hex[65];
+
   for (uint32_t i = 0u; i < st.block_count; ++i) {
     if (pudn_stream_block_digest_hex(ctx, i, hex) == PUDN_PLAYER_OK
         && memcmp(hex, req + 4u, 64u) == 0) {
@@ -135,25 +152,34 @@ int32_t pudn_peer_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   }
 
   uint8_t hdr[4] = {0, 0, 0, 0};
+
   if (!found) {
     (void)pudn_net_send_all(cfd, hdr, 4u);
     close(cfd);
+
     return PUDN_PLAYER_OK;
   }
 
   uint64_t off = 0u;
   uint32_t want = 0u;
+
   (void)pudn_stream_block_span(ctx, found_idx, &off, &want);
+
   uint8_t *blk = (uint8_t *)malloc(want > 0u ? want : 1u);
+
   if (blk == NULL) {
     close(cfd);
+
     return PUDN_PLAYER_ERR_OOM;
   }
+
   size_t got = 0u;
+
   if (pudn_stream_read_range(ctx, off, want, blk, &got) != PUDN_PLAYER_OK) {
     free(blk);
     (void)pudn_net_send_all(cfd, hdr, 4u);
     close(cfd);
+
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
 
@@ -161,12 +187,16 @@ int32_t pudn_peer_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   hdr[1] = (uint8_t)((got >> 16u) & 0xFFu);
   hdr[2] = (uint8_t)((got >> 8u) & 0xFFu);
   hdr[3] = (uint8_t)(got & 0xFFu);
+
   int rc = pudn_net_send_all(cfd, hdr, 4u);
+
   if (rc == PUDN_PLAYER_OK) {
     rc = pudn_net_send_all(cfd, blk, got);
   }
+
   free(blk);
   close(cfd);
+
   return rc;
 }
 
@@ -200,45 +230,62 @@ int32_t pudn_peer_fetch_block(
   if (host == NULL || digest_hex == NULL || out_buf == NULL || out_len == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   int fd = pudn_net_connect(host, port, PUDN_NET_CONNECT_TIMEOUT_MS);
+
   if (fd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+
   set_peer_socket_timeouts(fd);
 
   uint8_t req[PEER_REQ_BYTES];
+
   memcpy(req, PEER_MAGIC, 4u);
   memcpy(req + 4u, digest_hex, 64u);
+
   if (pudn_net_send_all(fd, req, sizeof(req)) != PUDN_PLAYER_OK) {
     close(fd);
+
     return PUDN_PLAYER_ERR_NET;
   }
 
   uint8_t hdr[4];
+
   if (pudn_net_recv_all(fd, hdr, 4u) != PUDN_PLAYER_OK) {
     close(fd);
+
     return PUDN_PLAYER_ERR_NET;
   }
+
   size_t blen = ((size_t)hdr[0] << 24u) | ((size_t)hdr[1] << 16u) | ((size_t)hdr[2] << 8u) | (size_t)hdr[3];
+
   if (blen == 0u || blen > max_len) {
     close(fd);
+
     return PUDN_PLAYER_ERR_NET;
   }
+
   if (pudn_net_recv_all(fd, out_buf, blen) != PUDN_PLAYER_OK) {
     close(fd);
+
     return PUDN_PLAYER_ERR_NET;
   }
+
   close(fd);
 
   /* Verify received payload against expected SHA-256 digest via thread-safe helper */
   char actual[65];
+
   if (pudn_secure_sha256_hex(out_buf, blen, actual) != PUDN_PLAYER_OK) {
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
+
   if (memcmp(actual, digest_hex, 64u) != 0) {
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
 
   *out_len = blen;
+
   return PUDN_PLAYER_OK;
 }

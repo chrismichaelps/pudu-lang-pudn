@@ -27,6 +27,7 @@ typedef struct {
 int32_t pudn_endpoint_parse(const char *text, pudn_endpoint *out);
 void pudn_endpoint_format(const pudn_endpoint *ep, char out[PUDN_NET_ENDPOINT_BYTES]);
 int32_t pudn_net_connect(const char *host, uint16_t port, int32_t timeout_ms);
+
 /* The same, but only to addresses on the internet, whatever the name leads to */
 int32_t pudn_net_connect_public(const char *host, uint16_t port, int32_t timeout_ms);
 int32_t pudn_net_listen_any(uint16_t port, uint16_t *bound_port);
@@ -43,14 +44,19 @@ int32_t pudn_net_may_dial(const char *told_by, const char *what);
 int32_t pudn_net_lan_address(char out[PUDN_NET_HOST_BYTES]);
 int32_t pudn_net_address(int32_t fd, int32_t remote, pudn_endpoint *out);
 void pudn_net_no_sigpipe(int32_t fd);
+
 /* Called on this thread before each small chunk is moved; may sleep to hold a rate */
 typedef void (*pudn_net_pacer_fn)(void *user, int32_t sending, size_t bytes);
+
 void pudn_net_set_pacer(pudn_net_pacer_fn pacer, void *user);
+
 /* Returns nonzero to end a receive early */
 typedef int32_t (*pudn_net_stop_fn)(void *user);
+
 void pudn_net_set_deadline(uint32_t wait_ms, pudn_net_stop_fn stop, void *user);
 int32_t pudn_net_is_expired(void);
 uint32_t pudn_net_wait_ms(size_t bytes);
+
 /* Tighten the deadline for one step, then hand back what this returned */
 uint64_t pudn_net_shorten_deadline(uint32_t wait_ms);
 void pudn_net_restore_deadline(uint64_t until_ms);

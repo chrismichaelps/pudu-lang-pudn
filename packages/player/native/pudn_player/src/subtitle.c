@@ -37,6 +37,7 @@ int32_t pudn_subtitle_srt_to_vtt(
   }
 
   size_t start = 0u;
+
   /* Strip optional UTF-8 BOM */
   if (srt_len >= 3u && srt[0] == 0xEFu && srt[1] == 0xBBu && srt[2] == 0xBFu) {
     start = 3u;
@@ -44,32 +45,41 @@ int32_t pudn_subtitle_srt_to_vtt(
 
   size_t w = 0u;
   int already_vtt = (srt_len - start >= 6u && memcmp(srt + start, "WEBVTT", 6) == 0);
+
   if (!already_vtt) {
     const char *hdr = "WEBVTT\n\n";
     size_t hlen = strlen(hdr);
+
     if (hlen + 1u > max_out) {
       return PUDN_PLAYER_ERR_ARG;
     }
+
     memcpy(out_vtt, hdr, hlen);
     w = hlen;
   }
 
   size_t i = start;
+
   while (i < srt_len) {
     size_t line_start = i;
+
     while (i < srt_len && srt[i] != '\n') {
       ++i;
     }
+
     size_t line_end = i;
+
     if (line_end > line_start && srt[line_end - 1u] == '\r') {
       --line_end;
     }
+
     if (i < srt_len && srt[i] == '\n') {
       ++i;
     }
 
     size_t line_len = line_end - line_start;
     int is_timing_line = 0;
+
     for (size_t k = 0u; k + 3u < line_len; ++k) {
       if (srt[line_start + k] == '-' && srt[line_start + k + 1u] == '-' &&
           srt[line_start + k + 2u] == '>') {
@@ -81,19 +91,25 @@ int32_t pudn_subtitle_srt_to_vtt(
     if (w + line_len + 2u > max_out) {
       return PUDN_PLAYER_ERR_ARG;
     }
+
     for (size_t k = 0u; k < line_len; ++k) {
       char c = (char)srt[line_start + k];
+
       if (is_timing_line && c == ',') {
         c = '.'; /* Convert SRT millisecond separator to WebVTT format */
       }
+
       out_vtt[w++] = c;
     }
+
     out_vtt[w++] = '\n';
   }
 
   out_vtt[w] = '\0';
+
   if (out_len != NULL) {
     *out_len = w;
   }
+
   return PUDN_PLAYER_OK;
 }

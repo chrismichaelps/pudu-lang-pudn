@@ -11,31 +11,41 @@ static void init_gear_table(void) {
   if (g_gear_ready) {
     return;
   }
+
   uint64_t state = 0x5055444E5F434443ULL; /* ASCII "PUDN_CDC" seed */
+
   for (uint32_t i = 0; i < 256u; ++i) {
     state += 0x9E3779B97F4A7C15ULL;
+
     uint64_t z = state;
+
     z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
     z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
     g_gear_table[i] = z ^ (z >> 31);
   }
+
   g_gear_ready = 1;
 }
 
 static uint64_t fastcdc_mask(uint32_t avg_size, int shift_delta) {
   uint32_t bits = 0;
   uint32_t v = avg_size;
+
   while (v > 1u) {
     v >>= 1u;
     bits++;
   }
+
   int target = (int)bits + shift_delta;
+
   if (target < 4) {
     target = 4;
   }
+
   if (target > 24) {
     target = 24;
   }
+
   return (1ULL << (uint32_t)target) - 1ULL;
 }
 
@@ -77,14 +87,17 @@ int32_t pudn_accel_fastcdc_cut(
   int32_t max_size
 ) {
   init_gear_table();
+
   if (g_pudn_stage_a == NULL || total_len <= 0 || start_offset < 0 || start_offset >= total_len) {
     return PUDN_RC_INVALID_ARG;
   }
+
   if ((size_t)total_len > g_pudn_stage_a_cap || min_size <= 0 || avg_size < min_size || max_size < avg_size) {
     return PUDN_RC_INVALID_ARG;
   }
 
   int32_t remaining = total_len - start_offset;
+
   if (remaining <= min_size) {
     return remaining; /* Final tail chunk */
   }
@@ -108,6 +121,7 @@ int32_t pudn_accel_fastcdc_cut(
     FASTCDC_STEP(fp, data, i + 3, mask_s);
     i += 4;
   }
+
   for (; i < normal_point; ++i) {
     FASTCDC_STEP(fp, data, i, mask_s);
   }
@@ -121,6 +135,7 @@ int32_t pudn_accel_fastcdc_cut(
     FASTCDC_STEP(fp, data, i + 3, mask_l);
     i += 4;
   }
+
   for (; i < limit; ++i) {
     FASTCDC_STEP(fp, data, i, mask_l);
   }

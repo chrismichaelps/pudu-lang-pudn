@@ -32,12 +32,15 @@
  */
 int32_t pudn_accel_hw_cpu_cores(void) {
   long n = sysconf(_SC_NPROCESSORS_ONLN); /* Online logical processors */
+
   if (n < 1) {
     return 1;
   }
+
   if (n > PUDN_MAX_REPORTED_CORES) {
     return PUDN_MAX_REPORTED_CORES;
   }
+
   return (int32_t)n;
 }
 
@@ -59,15 +62,18 @@ uint64_t pudn_accel_hw_ram_bytes(void) {
 #if defined(__APPLE__)
   uint64_t mem = 0;
   size_t len = sizeof(mem);
+
   if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) == 0 && mem > 0) {
     return mem;
   }
 #endif
   long pages = sysconf(_SC_PHYS_PAGES);
   long page_size = sysconf(_SC_PAGE_SIZE);
+
   if (pages > 0 && page_size > 0) {
     return (uint64_t)pages * (uint64_t)page_size;
   }
+
   return PUDN_FALLBACK_RAM_BYTES; /* Conservative edge fallback */
 }
 
@@ -126,9 +132,11 @@ int32_t pudn_accel_hw_recommended_tier(void) {
   if (cores <= 2 || ram <= PUDN_EDGE_MAX_RAM_BYTES) {
     return 0; /* ConstrainedEdge */
   }
+
   if (cores >= 8 && ram >= PUDN_HIGH_MIN_RAM_BYTES
       && (flags & (PUDN_HW_FLAG_NEON | PUDN_HW_FLAG_AVX2)) != 0) {
     return 2; /* HighThroughput */
   }
+
   return 1;   /* StandardNode */
 }

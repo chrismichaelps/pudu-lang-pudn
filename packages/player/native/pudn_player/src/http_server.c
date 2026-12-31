@@ -98,17 +98,21 @@ static const char *PUDN_PLAYER_INDEX_HTML =
 static int32_t send_json(const pudn_http_request *req, pudn_buf *json) {
   int32_t rc = json->failed ? pudn_http_respond_error(req, 503)
                             : pudn_http_respond(req, 200, JSON_TYPE, json->data, json->len);
+
   pudn_buf_free(json);
+
   return rc;
 }
 
 static int32_t handle_index(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   (void)ctx;
+
   return pudn_http_respond(req, 200, "text/html; charset=utf-8", PUDN_PLAYER_INDEX_HTML, strlen(PUDN_PLAYER_INDEX_HTML));
 }
 
 static int32_t handle_subtitles(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   const char *vtt = pudn_stream_subtitle_vtt(ctx);
+
   return vtt[0] == '\0' ? pudn_http_respond_error(req, 404)
                         : pudn_http_respond(req, 200, "text/vtt; charset=utf-8", vtt, strlen(vtt));
 }
@@ -118,11 +122,14 @@ static int32_t handle_status(const pudn_http_request *req, pudn_stream_ctx *ctx)
   pudn_media_info media;
   pudn_bundle_file primary;
   pudn_buf json = { NULL, 0u, 0u, 0 };
+
   (void)pudn_stream_get_stats(ctx, &st);
   (void)pudn_stream_get_media_info(ctx, &media);
+
   if (pudn_http_find_file(ctx, "", &primary) != PUDN_PLAYER_OK) {
     return pudn_http_respond_error(req, 500);
   }
+
   pudn_buf_text(&json, "{\"filename\":");
   pudn_buf_json(&json, media.filename);
   pudn_buf_text(&json, ",\"path\":");
@@ -142,23 +149,29 @@ static int32_t handle_status(const pudn_http_request *req, pudn_stream_ctx *ctx)
                   (unsigned long long)st.total_bytes, pudn_stream_file_count(ctx), st.block_count, st.verified_blocks,
                   (unsigned long long)st.bytes_streamed, st.seek_count, st.corrupt_rejected,
                   media.is_faststart ? "true" : "false");
+
   for (uint32_t i = 0u; i < st.block_count && i < HTTP_BLOCK_MAP_LIMIT; ++i) {
     pudn_buf_put(&json, pudn_stream_is_block_verified(ctx, i) == 1 ? "1" : "0", 1u);
   }
+
   pudn_buf_text(&json, "\"}");
+
   return send_json(req, &json);
 }
 
 static int32_t handle_descriptor(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   const char *desc = pudn_stream_descriptor_json(ctx);
+
   return pudn_http_respond(req, 200, JSON_TYPE, desc, strlen(desc));
 }
 
 static int32_t serve_file(const pudn_http_request *req, pudn_stream_ctx *ctx, const char *path, int32_t attachment) {
   pudn_bundle_file file;
+
   if (pudn_http_find_file(ctx, path, &file) != PUDN_PLAYER_OK) {
     return pudn_http_respond_error(req, 404);
   }
+
   return pudn_http_send_file(req, ctx, &file, attachment);
 }
 
@@ -168,17 +181,22 @@ static int32_t handle_stream(const pudn_http_request *req, pudn_stream_ctx *ctx)
 
 static int32_t handle_download(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   const char *rest = req->path + strlen(PUDN_PLAYER_ROUTE_DOWNLOAD);
+
   if (*rest != '\0' && *rest != '/') {
     return pudn_http_respond_error(req, 404);
   }
+
   return serve_file(req, ctx, *rest == '/' ? rest + 1 : rest, 1);
 }
 
 static int32_t handle_files(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   pudn_buf json = { NULL, 0u, 0u, 0 };
+
   pudn_buf_text(&json, "[");
+
   for (uint32_t i = 0u; i < pudn_stream_file_count(ctx); ++i) {
     pudn_bundle_file f;
+
     (void)pudn_stream_get_file(ctx, i, &f);
     pudn_buf_printf(&json, "%s{\"index\":%u,\"path\":", i == 0u ? "" : ",", f.index);
     pudn_buf_json(&json, f.rel_path);
@@ -187,43 +205,58 @@ static int32_t handle_files(const pudn_http_request *req, pudn_stream_ctx *ctx) 
     pudn_buf_json(&json, f.mime_type);
     pudn_buf_printf(&json, ",\"browserPlayable\":%s}", f.browser_playable ? "true" : "false");
   }
+
   pudn_buf_text(&json, "]");
+
   return send_json(req, &json);
 }
 
 static int32_t handle_peers(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   pudn_buf json = { NULL, 0u, 0u, 0 };
+
   pudn_buf_text(&json, "{\"objectId\":");
   pudn_buf_json(&json, pudn_stream_object_id(ctx));
   pudn_buf_printf(&json, ",\"multicastGroup\":\"%s\",\"multicastPort\":%u,\"signaling\":\"active\"}",
                   PUDN_LAN_MCAST_GROUP, (unsigned)PUDN_LAN_MCAST_PORT);
+
   return send_json(req, &json);
 }
 
 /* Queued messages are spliced into a JSON array later, so each must be JSON */
 static int32_t handle_signal_post(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   char to[64];
+
   (void)ctx;
+
   pudn_json_doc *doc = pudn_json_parse(req->body, req->body_len);
+
   if (doc == NULL || pudn_http_query(req, "to", to, sizeof(to)) != PUDN_PLAYER_OK) {
     pudn_json_free(doc);
+
     return pudn_http_respond_error(req, 400);
   }
+
   pudn_json_free(doc);
+
   if (pudn_signal_enqueue(to, req->body) != PUDN_PLAYER_OK) {
     return pudn_http_respond_error(req, 503);
   }
+
   return pudn_http_respond(req, 200, JSON_TYPE, "{\"ok\":true}", 11u);
 }
 
 static int32_t handle_signal_poll(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   char peer[64];
   char out[8192];
+
   (void)ctx;
+
   if (pudn_http_query(req, "peer", peer, sizeof(peer)) != PUDN_PLAYER_OK) {
     return pudn_http_respond_error(req, 400);
   }
+
   (void)pudn_signal_dequeue_json(peer, out, sizeof(out));
+
   return pudn_http_respond(req, 200, JSON_TYPE, out, strlen(out));
 }
 
@@ -245,14 +278,18 @@ static int32_t dispatch(const pudn_http_request *req, pudn_stream_ctx *ctx) {
   if (strcmp(req->method, "OPTIONS") == 0) {
     return pudn_http_respond(req, 204, NULL, NULL, 0u);
   }
+
   const char *method = strcmp(req->method, "HEAD") == 0 ? "GET" : req->method;
+
   for (size_t i = 0u; i < sizeof(HTTP_ROUTE_TABLE) / sizeof(HTTP_ROUTE_TABLE[0]); ++i) {
     const http_route_spec *r = &HTTP_ROUTE_TABLE[i];
     int hit = r->is_prefix ? strncmp(req->path, r->path, strlen(r->path)) == 0 : strcmp(req->path, r->path) == 0;
+
     if (hit) {
       return strcmp(method, r->method) == 0 ? r->handle(req, ctx) : pudn_http_respond_error(req, 405);
     }
   }
+
   return pudn_http_respond_error(req, 404);
 }
 
@@ -299,24 +336,32 @@ int32_t pudn_http_serve_fd(int32_t client_fd, pudn_stream_ctx *ctx) {
   if (client_fd < 0 || ctx == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   pudn_http_request *req = (pudn_http_request *)malloc(sizeof(*req));
+
   if (req == NULL) {
     close(client_fd);
+
     return PUDN_PLAYER_ERR_OOM;
   }
+
   int32_t status = pudn_http_read_request(client_fd, HTTP_SIGNAL_MAX_BYTES, req);
   int32_t rc = PUDN_PLAYER_OK;
+
   if (status > 0) {
     if (pudn_player_dev_mode()) {
       fprintf(stderr, "[DEV][HTTP] rejected with %d\n", status);
     }
+
     (void)pudn_http_respond_error(req, status);
   } else if (status == 0) {
     rc = dispatch(req, ctx);
   }
+
   pudn_http_request_free(req);
   free(req);
   close(client_fd);
+
   return rc;
 }
 
@@ -324,19 +369,24 @@ int32_t pudn_http_serve_once(int32_t listen_fd, pudn_stream_ctx *ctx) {
   if (listen_fd < 0 || ctx == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   int cfd = accept(listen_fd, NULL, NULL);
+
   if (cfd < 0) {
     return PUDN_PLAYER_ERR_NET;
   }
+
   return pudn_http_serve_fd(cfd, ctx);
 }
 
 static void *http_worker(void *arg) {
   http_worker_args *w = (http_worker_args *)arg;
   atomic_int *active = w->active;
+
   (void)pudn_http_serve_fd(w->fd, w->ctx);
   free(w);
   atomic_fetch_sub(active, 1);
+
   return NULL;
 }
 
@@ -364,36 +414,47 @@ int32_t pudn_accept_should_retry(void) {
 int32_t pudn_http_run_loop(int32_t listen_fd, pudn_stream_ctx *ctx) {
   static const struct timespec PAUSE = { 0, 10000000L };
   atomic_int active = 0;
+
   if (listen_fd < 0 || ctx == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   for (;;) {
     int fd = accept(listen_fd, NULL, NULL);
+
     if (fd < 0) {
       if (!pudn_accept_should_retry()) {
         break;
       }
+
       (void)nanosleep(&PAUSE, NULL);
       continue;
     }
+
     http_worker_args *w = atomic_load(&active) < HTTP_MAX_WORKERS ? (http_worker_args *)malloc(sizeof(*w)) : NULL;
     pthread_t thread;
+
     if (w == NULL) {
       close(fd);
       continue;
     }
+
     *w = (http_worker_args){ ctx, &active, fd };
     atomic_fetch_add(&active, 1);
+
     if (pthread_create(&thread, NULL, http_worker, w) != 0) {
       atomic_fetch_sub(&active, 1);
       close(fd);
       free(w);
       continue;
     }
+
     pthread_detach(thread);
   }
+
   while (atomic_load(&active) > 0) {
     (void)nanosleep(&PAUSE, NULL);
   }
+
   return PUDN_PLAYER_OK;
 }

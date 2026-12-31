@@ -34,28 +34,37 @@ static const uint64_t UINT64_BOUNDARIES[] = {
 static void test_p0_mem_01_stream_uint64_boundaries(void) {
   const char *path = "/tmp/pudn_p0_mem01.bin";
   FILE *fp = fopen(path, "wb");
+
   assert(fp != NULL);
+
   uint8_t data[32768];
+
   for (size_t i = 0u; i < sizeof(data); ++i) {
     data[i] = (uint8_t)(i & 0xFFu);
   }
+
   assert(fwrite(data, 1u, sizeof(data), fp) == sizeof(data));
   fclose(fp);
 
   pudn_stream_ctx *ctx = pudn_stream_open_file(path, NULL, PUDN_PLAYER_DEFAULT_BLOCK_BYTES);
+
   assert(ctx != NULL);
 
   uint8_t out[64];
   size_t got = 0u;
   size_t nb = sizeof(UINT64_BOUNDARIES) / sizeof(UINT64_BOUNDARIES[0]);
+
   for (size_t i = 0u; i < nb; ++i) {
     uint64_t off = UINT64_BOUNDARIES[i];
+
     /* Test offset + length wraparound (e.g. offset = 32767, length = SIZE_MAX) */
     assert(pudn_stream_read_range(ctx, off, sizeof(out), out, &got) == PUDN_PLAYER_OK);
+
     if (off >= sizeof(data)) {
       assert(got == 0u);
     }
   }
+
   /* Explicit wraparound check: offset = total_bytes - 1, length = SIZE_MAX */
   assert(pudn_stream_read_range(ctx, sizeof(data) - 1u, SIZE_MAX, out, &got) == PUDN_PLAYER_OK);
   assert(got == 1u && out[0] == data[sizeof(data) - 1u]);
@@ -112,10 +121,12 @@ static void test_p0_mem_03_parser_mutation_fuzzing(void) {
 
   for (uint32_t r = 0u; r < FUZZ_ROUNDS; ++r) {
     size_t flen = (size_t)(rng % sizeof(fuzz_buf));
+
     for (size_t i = 0u; i < flen; ++i) {
       rng = rng * 1664525u + 1013904223u;
       fuzz_buf[i] = (uint8_t)(rng >> 24);
     }
+
     /* Inject occasional ftyp / EBML / SRT headers to exercise deeper parser branches */
     if (r % 5u == 0u && flen >= 16u) {
       memcpy(fuzz_buf + 4, "ftyp", 4u);
@@ -125,16 +136,20 @@ static void test_p0_mem_03_parser_mutation_fuzzing(void) {
 
     (void)pudn_mp4_probe_buf(fuzz_buf, flen, &mp4);
     (void)pudn_media_probe_buf(fuzz_buf, flen, "fuzz\xFF\xFE.mp4", &media);
+
     size_t vlen = 0u;
+
     (void)pudn_subtitle_srt_to_vtt(fuzz_buf, flen, vtt_out, sizeof(vtt_out), &vlen);
 
     if (flen > 0u) {
       uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)flen);
+
       assert(sa != NULL);
       memcpy(sa, fuzz_buf, flen);
       (void)pudn_accel_lz_decompress((int32_t)flen, 2048);
     }
   }
+
   printf("  [OK] P0-MEM-03: %u mutation-fuzz rounds across MP4, Media, SRT, and LZ77 survived cleanly\n",
          FUZZ_ROUNDS);
 }
@@ -143,38 +158,52 @@ static void test_p0_mem_03_parser_mutation_fuzzing(void) {
 static void test_p0_mem_04_regression_corpus_replay(void) {
   const char *cdir = "packages/player/native/pudn_player/security_lab/corpus";
   DIR *d = opendir(cdir);
+
   assert(d != NULL);
+
   uint32_t replayed = 0u;
   struct dirent *ent;
+
   while ((ent = readdir(d)) != NULL) {
     if (ent->d_name[0] == '.') {
       continue;
     }
+
     char path[512];
+
     snprintf(path, sizeof(path), "%s/%s", cdir, ent->d_name);
+
     FILE *fp = fopen(path, "rb");
+
     if (fp == NULL) {
       continue;
     }
+
     uint8_t buf[4096];
     size_t n = fread(buf, 1u, sizeof(buf), fp);
+
     fclose(fp);
 
     pudn_mp4_info mp4;
     pudn_media_info media;
     char vtt[8192];
     size_t vlen = 0u;
+
     (void)pudn_mp4_probe_buf(buf, n, &mp4);
     assert(pudn_media_probe_buf(buf, n, ent->d_name, &media) == PUDN_PLAYER_OK);
     (void)pudn_subtitle_srt_to_vtt(buf, n, vtt, sizeof(vtt), &vlen);
+
     if (n > 0u) {
       uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a((int32_t)n);
+
       assert(sa != NULL);
       memcpy(sa, buf, n);
       (void)pudn_accel_lz_decompress((int32_t)n, 4096);
     }
+
     ++replayed;
   }
+
   closedir(d);
   assert(replayed >= 3u);
   printf("  [OK] P0-MEM-04: Replayed %u permanent security corpus artifacts cleanly\n", replayed);
@@ -187,5 +216,6 @@ int main(void) {
   test_p0_mem_03_parser_mutation_fuzzing();
   test_p0_mem_04_regression_corpus_replay();
   printf("P0 MEMORY & PARSER SUITE PASSED.\n");
+
   return 0;
 }

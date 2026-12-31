@@ -46,14 +46,18 @@ int32_t pudn_accel_geo_distance_m(int32_t lat1_e6, int32_t lon1_e6, int32_t lat2
   double s_lat = sin(dlat * 0.5);
   double s_lon = sin(dlon * 0.5);
   double a = s_lat * s_lat + cos(lat1) * cos(lat2) * s_lon * s_lon;
+
   if (a < 0.0) {
     a = 0.0;
   }
+
   if (a > 1.0) {
     a = 1.0;
   }
+
   double c = 2.0 * atan2(sqrt(a), sqrt(1.0 - a));
   double meters = EARTH_MEAN_RADIUS_M * c;
+
   return (int32_t)(meters + 0.5);
 }
 
@@ -77,16 +81,21 @@ int32_t pudn_accel_geo_quantize_e6(int32_t coord_e6, int32_t grid_e6) {
   if (grid_e6 <= 0 || coord_e6 < -MAX_LON_E6 || coord_e6 > MAX_LON_E6) {
     return PUDN_RC_INVALID_ARG;
   }
+
   int64_t c = (int64_t)coord_e6;
   int64_t g = (int64_t)grid_e6;
+
   /* Euclidean floor division keeps negative hemispheres symmetric */
   int64_t cell = (c >= 0) ? (c / g) : ((c - g + 1) / g);
   int64_t center = cell * g + (g / 2); /* Grid cell midpoint */
+
   if (center > MAX_LON_E6) {
     center = MAX_LON_E6;
   }
+
   if (center < -MAX_LON_E6) {
     center = -MAX_LON_E6;
   }
+
   return (int32_t)center;
 }

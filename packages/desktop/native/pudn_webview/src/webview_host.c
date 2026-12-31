@@ -22,10 +22,12 @@ typedef struct {
 
 static void *webview_server_worker(void *arg) {
   webview_server_args *a = (webview_server_args *)arg;
+
   (void)pudn_http_run_loop(a->listen_fd, a->ctx);
   close(a->listen_fd);
   pudn_stream_close(a->ctx);
   free(a);
+
   return NULL;
 }
 
@@ -86,9 +88,11 @@ int32_t pudn_webview_platform_code(void) {
 @implementation PudnWebViewHostDelegate
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
   (void)notification;
+
   NSRect rect = NSMakeRect(0.0, 0.0, self.winWidth, self.winHeight);
   NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                            NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+
   self.window = [[NSWindow alloc] initWithContentRect:rect
                                             styleMask:mask
                                               backing:NSBackingStoreBuffered
@@ -97,6 +101,7 @@ int32_t pudn_webview_platform_code(void) {
   [self.window center];
 
   WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+
   self.webView = [[WKWebView alloc] initWithFrame:rect configuration:cfg];
   [self.window setContentView:self.webView];
   [self.webView loadRequest:[NSURLRequest requestWithURL:[NSURL URLWithString:self.initialUrl]]];
@@ -106,6 +111,7 @@ int32_t pudn_webview_platform_code(void) {
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
   (void)sender;
+
   return YES;
 }
 @end
@@ -140,8 +146,11 @@ int32_t pudn_webview_open_url(
 #if defined(__APPLE__)
   @autoreleasepool {
     NSApplication *app = [NSApplication sharedApplication];
+
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];
+
     PudnWebViewHostDelegate *delegate = [[PudnWebViewHostDelegate alloc] init];
+
     delegate.windowTitle = [NSString stringWithUTF8String:title];
     delegate.initialUrl = [NSString stringWithUTF8String:url];
     delegate.winWidth = (double)width;
@@ -149,22 +158,27 @@ int32_t pudn_webview_open_url(
     [app setDelegate:delegate];
     [app run];
   }
+
   return PUDN_WEBVIEW_OK;
 #elif defined(__linux__)
   pid_t pid = fork();
+
   if (pid < 0) {
     return PUDN_WEBVIEW_ERR_RUNTIME;
   }
+
   if (pid == 0) {
     /* Invoke xdg-open directly without shell interpolation (prevents CWE-78) */
     execlp("xdg-open", "xdg-open", url, (char *)NULL);
     _exit(127);
   }
+
   return PUDN_WEBVIEW_OK;
 #else
   (void)title;
   (void)width;
   (void)height;
+
   return PUDN_WEBVIEW_ERR_RUNTIME;
 #endif
 }
@@ -195,39 +209,55 @@ int32_t pudn_webview_launch_player(
   if (input_path == NULL || width <= 0 || height <= 0) {
     return PUDN_WEBVIEW_ERR_ARG;
   }
+
   pudn_stream_ctx *ctx = pudn_stream_open_file(input_path, NULL, PUDN_PLAYER_DEFAULT_BLOCK_BYTES);
+
   if (ctx == NULL) {
     return PUDN_WEBVIEW_ERR_RUNTIME;
   }
+
   uint16_t bound = 0u;
   int32_t fd = pudn_http_listen(port, &bound);
+
   if (fd < 0) {
     pudn_stream_close(ctx);
+
     return PUDN_WEBVIEW_ERR_RUNTIME;
   }
+
   (void)pudn_lan_announce(0u, pudn_stream_object_id(ctx), bound, bound);
 
   webview_server_args *args = (webview_server_args *)malloc(sizeof(webview_server_args));
+
   if (args == NULL) {
     close(fd);
     pudn_stream_close(ctx);
+
     return PUDN_WEBVIEW_ERR_RUNTIME;
   }
+
   args->listen_fd = fd;
   args->ctx = ctx;
 
   pthread_t th;
+
   if (pthread_create(&th, NULL, webview_server_worker, args) != 0) {
     free(args);
     close(fd);
     pudn_stream_close(ctx);
+
     return PUDN_WEBVIEW_ERR_RUNTIME;
   }
+
   pthread_detach(th);
 
   char url[128];
+
   snprintf(url, sizeof(url), "http://%s:%u/", PUDN_PLAYER_LOOPBACK_HOST, (unsigned)bound);
+
   int32_t rc = pudn_webview_open_url("PUDN Desktop", url, width, height);
+
   close(fd);
+
   return rc;
 }

@@ -38,6 +38,7 @@ uint8_t *pudn_ensure_buffer(uint8_t **buf, size_t *cap, size_t needed) {
   if (needed == 0 || needed > PUDN_ACCEL_MAX_STAGE_BYTES) {
     return NULL;
   }
+
   if (*cap >= needed && *buf != NULL) {
     return *buf;
   }
@@ -45,23 +46,30 @@ uint8_t *pudn_ensure_buffer(uint8_t **buf, size_t *cap, size_t needed) {
   /* Round up to 64-byte cache line for SIMD loads/stores */
   size_t aligned = (needed + (PUDN_ACCEL_CACHE_LINE_BYTES - 1u))
                  & ~(size_t)(PUDN_ACCEL_CACHE_LINE_BYTES - 1u);
+
   if (aligned > PUDN_ACCEL_MAX_STAGE_BYTES) {
     aligned = PUDN_ACCEL_MAX_STAGE_BYTES;
   }
 
   void *next = NULL;
+
   if (posix_memalign(&next, PUDN_ACCEL_CACHE_LINE_BYTES, aligned) != 0 || next == NULL) {
     return NULL;
   }
+
   if (*buf != NULL) {
     if (*cap > 0) {
       size_t copy_len = *cap < aligned ? *cap : aligned;
+
       memcpy(next, *buf, copy_len); /* Preserve prior contents */
     }
+
     free(*buf);
   }
+
   *buf = (uint8_t *)next;
   *cap = aligned;
+
   return *buf;
 }
 
@@ -102,7 +110,9 @@ uint64_t pudn_accel_stage_a(int32_t byte_len) {
   if (byte_len <= 0) {
     return 0;
   }
+
   uint8_t *ptr = pudn_ensure_buffer(&g_pudn_stage_a, &g_pudn_stage_a_cap, (size_t)byte_len);
+
   return (uint64_t)(uintptr_t)ptr;
 }
 
@@ -125,7 +135,9 @@ uint64_t pudn_accel_stage_b(int32_t byte_len) {
   if (byte_len <= 0) {
     return 0;
   }
+
   uint8_t *ptr = pudn_ensure_buffer(&g_pudn_stage_b, &g_pudn_stage_b_cap, (size_t)byte_len);
+
   return (uint64_t)(uintptr_t)ptr;
 }
 
@@ -165,6 +177,7 @@ int32_t pudn_accel_output_byte(int32_t index) {
   if (g_pudn_output == NULL || index < 0 || (size_t)index >= g_pudn_output_len) {
     return PUDN_RC_INVALID_ARG;
   }
+
   return (int32_t)g_pudn_output[index];
 }
 
@@ -186,8 +199,10 @@ int32_t pudn_accel_output_copy(uint8_t *dst, size_t len) {
   if (dst == NULL || len > g_pudn_output_len) {
     return PUDN_RC_INVALID_ARG;
   }
+
   if (len > 0u) {
     memcpy(dst, g_pudn_output, len);
   }
+
   return PUDN_RC_OK;
 }

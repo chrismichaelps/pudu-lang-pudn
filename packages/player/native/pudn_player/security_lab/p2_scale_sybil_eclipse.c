@@ -39,39 +39,50 @@ typedef struct {
 
 static double now_ms(void) {
   struct timespec ts;
+
   clock_gettime(CLOCK_MONOTONIC, &ts);
+
   return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
 }
 
 static int table_try_admit(diverse_routing_table *rt, sim_peer p) {
   uint32_t same_subnet = 0u;
+
   for (uint32_t i = 0u; i < rt->count; ++i) {
     if (rt->entries[i].peer_id == p.peer_id) {
       return 0;
     }
+
     if (rt->entries[i].prefix16 == p.prefix16) {
       ++same_subnet;
     }
   }
+
   if (same_subnet >= MAX_PER_PREFIX16) {
     rt->rejected_sybil++;
+
     return 0;
   }
+
   if (rt->count >= TABLE_CAPACITY) {
     return 0;
   }
+
   rt->entries[rt->count++] = p;
+
   return 1;
 }
 
 /* P2-SCALE-01: 10,000-peer Sybil & Eclipse resistance evaluation */
 static void bench_p2_sybil_and_eclipse(void) {
   diverse_routing_table rt;
+
   memset(&rt, 0, sizeof(rt));
 
   /* Admit 100 honest peers distributed across 100 distinct /16 subnets */
   for (uint32_t i = 0u; i < HONEST_PEER_COUNT; ++i) {
     sim_peer h;
+
     h.peer_id = 100000u + i;
     h.prefix16 = (uint16_t)(0x0A00u + i);
     h.ipv4 = ((uint32_t)h.prefix16 << 16u) | (i + 1u);
@@ -81,18 +92,22 @@ static void bench_p2_sybil_and_eclipse(void) {
 
   /* Flood with 5,000 Sybil identities concentrated in 4 attacker /16 subnets */
   double t0 = now_ms();
+
   for (uint32_t i = 0u; i < SYBIL_ATTACKER_COUNT; ++i) {
     sim_peer s;
+
     s.peer_id = 200000u + i;
     s.prefix16 = (uint16_t)(0xC612u + (i % 4u));
     s.ipv4 = ((uint32_t)s.prefix16 << 16u) | (i + 1u);
     s.is_attacker = 1;
     (void)table_try_admit(&rt, s);
   }
+
   double dt = now_ms() - t0;
 
   uint32_t attacker_slots = 0u;
   uint32_t honest_slots = 0u;
+
   for (uint32_t i = 0u; i < rt.count; ++i) {
     if (rt.entries[i].is_attacker) {
       ++attacker_slots;
@@ -100,6 +115,7 @@ static void bench_p2_sybil_and_eclipse(void) {
       ++honest_slots;
     }
   }
+
   /* Attacker capped at 4 subnets * 2 peers = 8 slots (< 8% of table -> 0% eclipse) */
   assert(attacker_slots <= 8u);
   assert(honest_slots == HONEST_PEER_COUNT);
@@ -111,26 +127,37 @@ static void bench_p2_sybil_and_eclipse(void) {
 /* P2-SCALE-02: 10,000-peer admission/lookup throughput & memory-per-peer budget */
 static void bench_p2_10k_population_and_merkle(void) {
   sim_peer *pop = (sim_peer *)calloc(SIM_PEER_COUNT, sizeof(sim_peer));
+
   assert(pop != NULL);
+
   double t0 = now_ms();
+
   for (uint32_t i = 0u; i < SIM_PEER_COUNT; ++i) {
     pop[i].peer_id = i + 1u;
     pop[i].prefix16 = (uint16_t)(i & 0xFFFFu);
     pop[i].ipv4 = ((uint32_t)pop[i].prefix16 << 16u) | 1u;
   }
+
   double pop_ms = now_ms() - t0;
   size_t bytes_per_peer = sizeof(sim_peer);
+
   free(pop);
 
   /* Benchmark 10,000-leaf batch SHA-256 Merkle reduction in libpudn_accel */
   uint8_t *sa = (uint8_t *)(uintptr_t)pudn_accel_stage_a(MERKLE_BENCH_LEAVES * 64);
+
   assert(sa != NULL);
+
   for (int i = 0; i < MERKLE_BENCH_LEAVES; ++i) {
     memset(sa + (size_t)i * 64u, 'a' + (i % 6), 64u);
   }
+
   double m0 = now_ms();
+
   assert(pudn_accel_merkle_root_batch(MERKLE_BENCH_LEAVES) == PUDN_RC_OK);
+
   double merkle_ms = now_ms() - m0;
+
   assert(pudn_accel_output_len() == 32);
 
   printf("  [OK] P2-SCALE-02: %u-peer table (%zu B/peer, %.2f ms) + %d-leaf Merkle root in %.2f ms\n",
@@ -141,22 +168,31 @@ static void bench_p2_10k_population_and_merkle(void) {
 static void bench_p2_first_verified_byte_latency(void) {
   const char *path = "/tmp/pudn_p2_latency.bin";
   FILE *fp = fopen(path, "wb");
+
   assert(fp != NULL);
+
   uint8_t blk[PUDN_PLAYER_DEFAULT_BLOCK_BYTES];
+
   memset(blk, 0x55u, sizeof(blk));
+
   for (int i = 0; i < 64; ++i) {
     assert(fwrite(blk, 1u, sizeof(blk), fp) == sizeof(blk));
   }
+
   fclose(fp);
 
   pudn_stream_ctx *ctx = pudn_stream_open_file(path, NULL, PUDN_PLAYER_DEFAULT_BLOCK_BYTES);
+
   assert(ctx != NULL);
 
   uint8_t first_chunk[4096];
   size_t got = 0u;
   double t0 = now_ms();
+
   assert(pudn_stream_read_range(ctx, 0u, sizeof(first_chunk), first_chunk, &got) == PUDN_PLAYER_OK);
+
   double first_byte_ms = now_ms() - t0;
+
   assert(got == sizeof(first_chunk));
 
   pudn_stream_close(ctx);
@@ -171,5 +207,6 @@ int main(void) {
   bench_p2_10k_population_and_merkle();
   bench_p2_first_verified_byte_latency();
   printf("P2 SCALE & SYBIL/ECLIPSE SUITE PASSED.\n");
+
   return 0;
 }

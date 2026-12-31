@@ -21,33 +21,43 @@ static uint64_t read_be64(const uint8_t *p) {
 /* Extract movie duration in milliseconds from an mvhd box inside moov */
 static uint64_t parse_moov_duration_ms(const uint8_t *moov, size_t moov_len) {
   size_t pos = 8u; /* Skip moov box header */
+
   while (pos + 8u <= moov_len) {
     uint32_t sz = read_be32(moov + pos);
+
     if (sz < 8u || pos + sz > moov_len) {
       break;
     }
+
     if (memcmp(moov + pos + 4u, "mvhd", 4u) == 0 && sz >= 32u) {
       uint8_t version = moov[pos + 8u];
+
       if (version == 0u) {
         uint32_t timescale = read_be32(moov + pos + 20u);
         uint32_t duration = read_be32(moov + pos + 24u);
+
         if (timescale > 0u) {
           return ((uint64_t)duration * 1000ULL) / (uint64_t)timescale;
         }
       } else if (version == 1u && sz >= 40u) {
         uint32_t timescale = read_be32(moov + pos + 28u);
         uint64_t duration = read_be64(moov + pos + 32u);
+
         if (timescale > 0u) {
           /* Overflow-safe 64-bit millisecond conversion */
           uint64_t whole = duration / (uint64_t)timescale;
           uint64_t rem = duration % (uint64_t)timescale;
+
           return whole * 1000ULL + (rem * 1000ULL) / (uint64_t)timescale;
         }
       }
+
       break;
     }
+
     pos += sz;
   }
+
   return 0ULL;
 }
 
@@ -90,6 +100,7 @@ int32_t pudn_mp4_probe_buf(const uint8_t *data, size_t len, pudn_mp4_info *out) 
   if (data == NULL || out == NULL || len < 16u) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   memset(out, 0, sizeof(*out));
   out->file_size = (uint64_t)len;
 
@@ -108,6 +119,7 @@ int32_t pudn_mp4_probe_buf(const uint8_t *data, size_t len, pudn_mp4_info *out) 
       if (pos + 16u > len) {
         break;
       }
+
       box_size = read_be64(data + pos + 8u);
       hdr_len = 16u;
     } else if (box_size == 0u) {
@@ -139,9 +151,11 @@ int32_t pudn_mp4_probe_buf(const uint8_t *data, size_t len, pudn_mp4_info *out) 
   if (!saw_ftyp) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   if (saw_moov && saw_mdat && out->moov_offset < out->mdat_offset) {
     out->is_faststart = 1; /* Ready for immediate progressive playback */
   }
+
   return PUDN_PLAYER_OK;
 }
 
@@ -164,31 +178,48 @@ int32_t pudn_mp4_probe_file(const char *path, pudn_mp4_info *out) {
   if (path == NULL || out == NULL) {
     return PUDN_PLAYER_ERR_ARG;
   }
+
   FILE *fp = fopen(path, "rb");
+
   if (fp == NULL) {
     return PUDN_PLAYER_ERR_IO;
   }
+
   if (fseek(fp, 0, SEEK_END) != 0) {
     fclose(fp);
+
     return PUDN_PLAYER_ERR_IO;
   }
+
   long sz = ftell(fp);
+
   if (sz <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
     fclose(fp);
+
     return PUDN_PLAYER_ERR_IO;
   }
+
   uint8_t *buf = (uint8_t *)malloc((size_t)sz);
+
   if (buf == NULL) {
     fclose(fp);
+
     return PUDN_PLAYER_ERR_OOM;
   }
+
   size_t rd = fread(buf, 1u, (size_t)sz, fp);
+
   fclose(fp);
+
   if (rd != (size_t)sz) {
     free(buf);
+
     return PUDN_PLAYER_ERR_IO;
   }
+
   int32_t rc = pudn_mp4_probe_buf(buf, (size_t)sz, out);
+
   free(buf);
+
   return rc;
 }

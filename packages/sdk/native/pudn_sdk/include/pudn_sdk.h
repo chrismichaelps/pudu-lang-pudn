@@ -154,11 +154,14 @@ int32_t pudn_session_add_descriptor(pudn_session *session, const char *json, siz
 int32_t pudn_session_pause(pudn_session *session, const char *id);
 int32_t pudn_session_resume(pudn_session *session, const char *id);
 int32_t pudn_session_remove(pudn_session *session, const char *id, int32_t delete_data);
+
 /* Limits below 32768 bytes per second are raised to it; 0 removes the limit */
 void pudn_session_set_limits(pudn_session *session, uint64_t download, uint64_t upload);
+
 /* Download only these file indexes; count 0 selects everything */
 int32_t pudn_session_select(pudn_session *session, const char *id, const uint32_t *files, uint32_t count);
 int32_t pudn_session_add_peer(pudn_session *session, const char *id, const char *endpoint);
+
 /*
  * Name a web address that keeps the same files, here and in the share link. One
  * that ends in a slash is the folder of the object's paths, any other its only
@@ -180,6 +183,7 @@ int32_t pudn_session_stream_url(pudn_session *session, const char *id, const cha
 int32_t pudn_session_path(pudn_session *session, const char *id, char **out);
 int32_t pudn_session_status_json(pudn_session *session, char **out);
 int32_t pudn_session_objects_json(pudn_session *session, char **out);
+
 /*
  * The objects that are different since an earlier answer. Begin with since 0 and
  * an empty epoch, and pass back at and epoch of each answer. An answer with
@@ -189,6 +193,7 @@ int32_t pudn_session_objects_json(pudn_session *session, char **out);
 int32_t pudn_session_changes_json(pudn_session *session, uint64_t since, const char *epoch, char **out);
 int32_t pudn_session_files_json(pudn_session *session, const char *id, char **out);
 int32_t pudn_session_object_json(pudn_session *session, const char *id, char **out);
+
 /*
  * What the session did, block by block, for a developer to look at. Begin with
  * since 0 and an empty epoch, and pass back last and epoch of each answer. An
@@ -197,6 +202,7 @@ int32_t pudn_session_object_json(pudn_session *session, const char *id, char **o
  * person whose session it is.
  */
 int32_t pudn_session_activity_json(pudn_session *session, uint64_t since, const char *epoch, char **out);
+
 /*
  * Sending from one person to another, wherever both are. One waits at a place,
  * the other comes with a code or a link; what is given moves as any object
@@ -218,6 +224,7 @@ int32_t pudn_session_activity_json(pudn_session *session, uint64_t since, const 
  */
 int32_t pudn_session_drop(pudn_session *session, const char *action, const char *request, char **out);
 int32_t pudn_session_drops_json(pudn_session *session, char **out);
+
 /*
  * A channel is a link that stays while what it leads to changes. It is named
  * by a key, and only who holds the key says what is current. Everybody who
@@ -242,6 +249,7 @@ int32_t pudn_session_drops_json(pudn_session *session, char **out);
  */
 int32_t pudn_session_channel(pudn_session *session, const char *action, const char *request, char **out);
 int32_t pudn_session_channels_json(pudn_session *session, char **out);
+
 /*
  * What a person decides about objects. The request is a JSON object that names
  * the object by its id, except where noted, and depends on the action:
@@ -263,6 +271,7 @@ int32_t pudn_session_channels_json(pudn_session *session, char **out);
  * The answer is the object as pudn_session_object_json() tells it, or ok.
  */
 int32_t pudn_session_manage(pudn_session *session, const char *action, const char *request, char **out);
+
 /*
  * More about one object than the lists tell: its known sources with what each
  * gave, how much of it is here along its length, how many whole copies the
@@ -311,6 +320,7 @@ typedef enum {
  * A name on port 443 is reached through TLS and a WebSocket, as pages do.
  */
 typedef struct pudn_relay pudn_relay;
+
 int32_t pudn_relay_open(uint16_t port, pudn_reach reach, const char *directory, pudn_relay **out);
 int32_t pudn_relay_secure(pudn_relay *relay, const char *certificate, const char *key);
 uint16_t pudn_relay_port(const pudn_relay *relay);
@@ -340,6 +350,7 @@ int32_t pudn_session_open_flat(
   const char *directory,
   pudn_session **out
 );
+
 /* The id is allocated; release it with pudn_sdk_free() */
 int32_t pudn_session_add_flat(
   pudn_session *session,
@@ -354,6 +365,7 @@ int32_t pudn_session_add_flat(
   char **out_id
 );
 int32_t pudn_relay_open_flat(int32_t port, int32_t reach, const char *directory, pudn_relay **out);
+
 /* Reads allocated text without taking it over */
 const char *pudn_sdk_text(const char *memory);
 

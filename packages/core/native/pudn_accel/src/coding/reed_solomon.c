@@ -13,6 +13,7 @@
 static uint8_t cauchy_entry(int32_t data_shards, int32_t parity_row, int32_t col) {
   uint8_t x = (uint8_t)(data_shards + parity_row);
   uint8_t y = (uint8_t)col;
+
   return pudn_gf256_inv_byte((uint8_t)(x ^ y));
 }
 
@@ -36,17 +37,21 @@ static uint8_t cauchy_entry(int32_t data_shards, int32_t parity_row, int32_t col
  */
 int32_t pudn_accel_rs_encode(int32_t data_shards, int32_t parity_shards, int32_t shard_len) {
   pudn_gf256_init();
+
   if (data_shards < 1 || data_shards > RS_MAX_DATA_SHARDS
       || parity_shards < 1 || parity_shards > RS_MAX_PARITY_SHARDS
       || shard_len <= 0) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint64_t in_check = (uint64_t)data_shards * (uint64_t)shard_len;
   uint64_t out_check = (uint64_t)parity_shards * (uint64_t)shard_len;
+
   if (in_check > (uint64_t)PUDN_ACCEL_MAX_STAGE_BYTES
       || out_check > (uint64_t)PUDN_ACCEL_MAX_STAGE_BYTES) {
     return PUDN_RC_OVERFLOW;
   }
+
   size_t k = (size_t)data_shards;
   size_t m = (size_t)parity_shards;
   size_t slen = (size_t)shard_len;
@@ -56,21 +61,27 @@ int32_t pudn_accel_rs_encode(int32_t data_shards, int32_t parity_shards, int32_t
   if (g_pudn_stage_a == NULL || in_bytes > g_pudn_stage_a_cap) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint8_t *out = pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, out_bytes);
+
   if (out == NULL) {
     return PUDN_RC_ALLOC_FAILED;
   }
+
   memset(out, 0, out_bytes);
 
   for (size_t r = 0; r < m; ++r) {
     uint8_t *parity_dst = out + r * slen;
+
     for (size_t c = 0; c < k; ++c) {
       uint8_t coeff = cauchy_entry(data_shards, (int32_t)r, (int32_t)c);
+
       pudn_gf256_mul_add_buf(parity_dst, g_pudn_stage_a + c * slen, slen, coeff);
     }
   }
 
   g_pudn_output_len = out_bytes;
+
   return PUDN_RC_OK;
 }
 
@@ -89,16 +100,20 @@ static int invert_gf256_matrix(
   for (size_t col = 0; col < n; ++col) {
     /* Locate non-zero pivot row */
     size_t pivot = col;
+
     while (pivot < n && mat[pivot][col] == 0u) {
       pivot++;
     }
+
     if (pivot == n) {
       return PUDN_RC_INVALID_ARG;
     }
+
     if (pivot != col) {
       /* Swap pivot row into diagonal position */
       for (size_t j = 0; j < n; ++j) {
         uint8_t tmp = mat[col][j];
+
         mat[col][j] = mat[pivot][j];
         mat[pivot][j] = tmp;
 
@@ -110,6 +125,7 @@ static int invert_gf256_matrix(
 
     /* Normalize pivot row to unit diagonal */
     uint8_t diag_inv = pudn_gf256_inv_byte(mat[col][col]);
+
     for (size_t j = 0; j < n; ++j) {
       mat[col][j] = pudn_gf256_mul_byte(mat[col][j], diag_inv);
       inv[col][j] = pudn_gf256_mul_byte(inv[col][j], diag_inv);
@@ -120,13 +136,16 @@ static int invert_gf256_matrix(
       if (r == col || mat[r][col] == 0u) {
         continue;
       }
+
       uint8_t factor = mat[r][col];
+
       for (size_t j = 0; j < n; ++j) {
         mat[r][j] = (uint8_t)(mat[r][j] ^ pudn_gf256_mul_byte(factor, mat[col][j]));
         inv[r][j] = (uint8_t)(inv[r][j] ^ pudn_gf256_mul_byte(factor, inv[col][j]));
       }
     }
   }
+
   return PUDN_RC_OK;
 }
 
@@ -151,15 +170,19 @@ static int invert_gf256_matrix(
  */
 int32_t pudn_accel_rs_reconstruct(int32_t data_shards, int32_t parity_shards, int32_t shard_len) {
   pudn_gf256_init();
+
   if (data_shards < 1 || data_shards > RS_MAX_DATA_SHARDS
       || parity_shards < 1 || parity_shards > RS_MAX_PARITY_SHARDS
       || shard_len <= 0) {
     return PUDN_RC_INVALID_ARG;
   }
+
   uint64_t buf_check = (uint64_t)data_shards * (uint64_t)shard_len;
+
   if (buf_check > (uint64_t)PUDN_ACCEL_MAX_STAGE_BYTES) {
     return PUDN_RC_OVERFLOW;
   }
+
   size_t k = (size_t)data_shards;
   size_t total_shards = (size_t)(data_shards + parity_shards);
   size_t slen = (size_t)shard_len;
@@ -171,22 +194,28 @@ int32_t pudn_accel_rs_reconstruct(int32_t data_shards, int32_t parity_shards, in
   }
 
   uint8_t seen[RS_MAX_TOTAL_SHARDS];
+
   memset(seen, 0, sizeof(seen));
+
   uint8_t submat[RS_MAX_DATA_SHARDS][RS_MAX_DATA_SHARDS];
   uint8_t invmat[RS_MAX_DATA_SHARDS][RS_MAX_DATA_SHARDS];
 
   for (size_t r = 0; r < k; ++r) {
     uint8_t idx = g_pudn_stage_b[r];
+
     if ((size_t)idx >= total_shards || seen[idx]) {
       return PUDN_RC_INVALID_ARG;
     }
+
     seen[idx] = 1u;
+
     if ((size_t)idx < k) {
       for (size_t c = 0; c < k; ++c) {
         submat[r][c] = (c == (size_t)idx) ? 1u : 0u;
       }
     } else {
       int32_t parity_row = (int32_t)idx - data_shards;
+
       for (size_t c = 0; c < k; ++c) {
         submat[r][c] = cauchy_entry(data_shards, parity_row, (int32_t)c);
       }
@@ -198,15 +227,19 @@ int32_t pudn_accel_rs_reconstruct(int32_t data_shards, int32_t parity_shards, in
   }
 
   uint8_t *out = pudn_ensure_buffer(&g_pudn_output, &g_pudn_output_cap, buf_bytes);
+
   if (out == NULL) {
     return PUDN_RC_ALLOC_FAILED;
   }
+
   memset(out, 0, buf_bytes);
 
   for (size_t r = 0; r < k; ++r) {
     uint8_t *dst = out + r * slen;
+
     for (size_t c = 0; c < k; ++c) {
       uint8_t coeff = invmat[r][c];
+
       if (coeff != 0u) {
         pudn_gf256_mul_add_buf(dst, g_pudn_stage_a + c * slen, slen, coeff);
       }
@@ -214,5 +247,6 @@ int32_t pudn_accel_rs_reconstruct(int32_t data_shards, int32_t parity_shards, in
   }
 
   g_pudn_output_len = buf_bytes;
+
   return PUDN_RC_OK;
 }
