@@ -199,6 +199,8 @@ long net_udp_read(int fd, void *out, size_t len, uint16_t *from, uint64_t deadli
   struct sockaddr_in a;
   socklen_t alen = sizeof(a);
 
+  memset(&a, 0, sizeof(a));
+
   if (!ready(fd, POLLIN, deadline)) {
     return -1;
   }
