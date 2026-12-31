@@ -406,7 +406,7 @@ static void test_limits(void) {
   uint64_t fast_ms = sdk_now_ms() - began;
   UNTIL(is_in(s, slow, PUDN_STATE_SEEDING));
   uint64_t slow_ms = sdk_now_ms() - began;
-  CHECK(slow_ms > 2000u && fast_ms < slow_ms); /* 1.2 MB at 0.4 MB each second */
+  CHECK(slow_ms > 2000u && fast_ms < slow_ms); /* Its 1.2 MB take three seconds at 0.4 MB each second */
   CHECK(info_of(s, slow).download_limit == 400000u && info_of(s, fast).download_limit == 0u);
   /* The one who gives can slow a single object down as well */
   CHECK(pudn_session_remove(s, slow, 1) == PUDN_SDK_OK);
