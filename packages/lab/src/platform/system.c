@@ -245,6 +245,7 @@ int isolation_strict(char why[256]) {
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 
 static int g_inside;
 
@@ -495,14 +496,11 @@ static int put(const char *path, const char *text) {
   return ok ? 0 : -1;
 }
 
-int isolation_enter(char why[256]) {
+/* Moves this process into a network of its own. 0 when it did. */
+static int enter_network(char why[256]) {
   char map[64];
   char groups[64];
   struct ifreq loopback;
-
-  if (g_inside) {
-    return 0;
-  }
 
   (void)lab_format(map, sizeof(map), "0 %ld 1", (long)getuid());
   (void)lab_format(groups, sizeof(groups), "0 %ld 1", (long)getgid());
@@ -527,11 +525,66 @@ int isolation_enter(char why[256]) {
 
   int up = fd >= 0 && ioctl(fd, SIOCSIFFLAGS, &loopback) == 0;
 
-  net_close(fd);
-
   if (!up) {
     (void)lab_format(why, 256u, "the network of the namespace did not start: %s", strerror(errno));
+  }
 
+  net_close(fd);
+
+  return up ? 0 : -1;
+}
+
+/*
+ * A system may permit the first step and refuse a later one, and no process can
+ * go back. A process that ends at once goes first, so this one stays where it
+ * is unless every step is permitted. The other one answers with its reason, or
+ * with an empty text.
+ */
+static int try_network(char why[256]) {
+  int ends[2];
+
+  (void)lab_format(why, 256u, "a network namespace could not be tried");
+
+  if (pipe(ends) != 0) {
+    return -1;
+  }
+
+  pid_t pid = fork();
+
+  if (pid == 0) {
+    char said[256] = "";
+
+    (void)enter_network(said);
+    _exit(write(ends[1], said, sizeof(said)) == (ssize_t)sizeof(said) ? 0 : 1);
+  }
+
+  close(ends[1]);
+
+  char answer[256] = "";
+  int answered = pid > 0 && read(ends[0], answer, sizeof(answer)) == (ssize_t)sizeof(answer);
+
+  close(ends[0]);
+
+  if (pid > 0) {
+    (void)waitpid(pid, NULL, 0);
+  }
+
+  if (!answered) {
+    return -1;
+  }
+
+  memcpy(why, answer, sizeof(answer));
+  why[255] = '\0';
+
+  return why[0] == '\0' ? 0 : -1;
+}
+
+int isolation_enter(char why[256]) {
+  if (g_inside) {
+    return 0;
+  }
+
+  if (try_network(why) != 0 || enter_network(why) != 0) {
     return -1;
   }
 
