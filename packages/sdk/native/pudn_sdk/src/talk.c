@@ -1075,9 +1075,9 @@ talk_end sdk_talk_call(sdk_drop *d, pudn_secure_conn *conn, int relayed) {
   /* Without a relay of our own we are reached where we met */
   pthread_mutex_lock(&d->place->lock);
   for (uint32_t i = 0u; i < d->place->peer_count && t.lent.relay_count < PUDN_URI_MAX_RELAYS; ++i) {
-    if (d->place->peers[i].kind == PEER_RELAY) {
+    if (d->place->peers[i].kind == PEER_RELAY && drop_copy_way(t.lent.relays[t.lent.relay_count], d->place->peers[i].address)) {
       t.lent_told |= d->place->peers[i].told ? 1u << t.lent.relay_count : 0u;
-      snprintf(t.lent.relays[t.lent.relay_count++], sizeof(t.lent.relays[0]), "%s", d->place->peers[i].address);
+      t.lent.relay_count++;
     }
   }
   pthread_mutex_unlock(&d->place->lock);

@@ -121,6 +121,9 @@ typedef enum { TALK_PASSED = 0, TALK_DECLINED, TALK_REFUSED, TALK_BROKEN } talk_
 uint64_t drop_wall_ms(void);
 void drop_release(sdk_drop *d);
 int drop_is_live(const sdk_drop *d);
+
+/* Takes over an address of a peer. Returns 1, or 0 when it is longer than the address of a peer or relay may be */
+int drop_copy_way(char out[PUDN_NET_ENDPOINT_BYTES], const char *address);
 const char *drop_way_name(drop_way way);
 /* How the other devices of a circle see this one */
 int drop_self(const sdk_drop *circle, sdk_device *out);

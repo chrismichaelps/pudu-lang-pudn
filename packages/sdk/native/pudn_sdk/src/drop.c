@@ -291,15 +291,24 @@ static void put_request(pudn_buf *b, const sdk_drop *d) {
   pudn_buf_text(b, "]");
 }
 
+int drop_copy_way(char out[PUDN_NET_ENDPOINT_BYTES], const char *address) {
+  size_t len = strlen(address);
+  if (len >= PUDN_NET_ENDPOINT_BYTES) {
+    return 0;
+  }
+  memcpy(out, address, len + 1u);
+  return 1;
+}
+
 /* The ways we know to a place of somebody else */
 static void known_ways(sdk_object *place, pudn_parsed_uri *out) {
   pthread_mutex_lock(&place->lock);
   for (uint32_t i = 0u; i < place->peer_count; ++i) {
     const sdk_peer *p = &place->peers[i];
     if (p->kind == PEER_DIRECT && out->peer_count < PUDN_URI_MAX_PEERS) {
-      snprintf(out->peers[out->peer_count++], sizeof(out->peers[0]), "%s", p->address);
+      out->peer_count += (uint32_t)drop_copy_way(out->peers[out->peer_count], p->address);
     } else if (p->kind == PEER_RELAY && out->relay_count < PUDN_URI_MAX_RELAYS) {
-      snprintf(out->relays[out->relay_count++], sizeof(out->relays[0]), "%s", p->address);
+      out->relay_count += (uint32_t)drop_copy_way(out->relays[out->relay_count], p->address);
     }
   }
   pthread_mutex_unlock(&place->lock);
@@ -409,7 +418,7 @@ static void put_ways(pudn_buf *b, const sdk_drop *d) {
     pthread_mutex_lock(&d->place->lock);
     for (uint32_t i = 0u; i < d->place->peer_count && count < PUDN_URI_MAX_RELAYS; ++i) {
       if (d->place->peers[i].kind == KINDS[k].kind) {
-        snprintf(ways[count++], sizeof(ways[0]), "%s", d->place->peers[i].address);
+        count += (uint32_t)drop_copy_way(ways[count], d->place->peers[i].address);
       }
     }
     pthread_mutex_unlock(&d->place->lock);
