@@ -28,6 +28,12 @@ The app is signed for this computer only. To sign for other computers, set `SIGN
 
 The library page draws one wide row for each item, and only the rows near the visible part are on the page, as `frontend/js/span.js` decides. File lists show 200 files at a time. The page asks the command `changes` for what has changed since its last report. Measured with the real application and 5000 items, the application took about 1.8 s of processor time to start, and about 1 to 2 % of one processor when idle.
 
+## Managing downloads
+
+The application lets the person choose files before a download begins, set the priority of files, and change the order of waiting downloads. Speed limits can be set for all downloads or for one, and a slower speed can be set by hand or at set hours. A goal, given as a ratio or a time, stops sharing when it is reached. Files can be checked again and moved to another folder, and each object can carry a label. The library can be searched and sorted, several items can be chosen at once, and the details of an item show its block map and its sources. A watched folder adds the `.pudn` files that appear in it, and notices report what happened.
+
+The panel Send and receive shows sending and receiving side by side. Below them are the open codes, the people met before, and the person's own devices. People are named in words only. Channels can be published and followed from the same application.
+
 ## Develop
 
 Run these from `packages/desktop`. The engine variable `PUDN_ENGINE` names the engine library file. Build the SDK engine first with `bash packages/sdk/native/pudn_sdk/build.sh`.
@@ -54,6 +60,7 @@ The first command runs the Pudu tests in `test/PudnDesktop/`. The second checks 
 
 - The macOS bundle is the only packaged build. `bundle.sh` does not run on other systems.
 - Windows is not packaged, and the app has not been tried on Windows or Linux.
+- The application does not keep the computer awake and does not start at login, because the application framework offers neither.
 - Other people's Macs warn about the app unless it is signed with `SIGN_IDENTITY`.
 - Network and relay settings apply at the next start, not at once.
 - Files from others open only when they are media or documents.

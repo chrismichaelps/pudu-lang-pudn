@@ -3,7 +3,7 @@
 Share files and folders, download `pudn://` links, and play media while it downloads. The Pudu package `PudnSdk` runs the native engine inside your Pudu program, so you write only Pudu. There is no separate `pudn` process and no HTTP between your program and the engine.
 
 - [`src/`](src/PudnSdk.pudu): the Pudu package. `PudnSdk` opens sessions; `PudnSdk.Session` has every call; `PudnSdk.Relay` runs a meeting point; `PudnSdk.Client` attaches to a running `pudn` session (see below).
-- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 10, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
+- [`native/pudn_sdk/`](native/pudn_sdk/): `libpudn_sdk` (C, ABI 11, header [`include/pudn_sdk.h`](native/pudn_sdk/include/pudn_sdk.h)) that the Pudu package calls, and the `pudn` command.
 - [`js/`](js/README.md): `@chrismichaelps/pudn`, a JavaScript package with no dependencies.
 
 ## Pudu
@@ -210,6 +210,10 @@ Some files cannot be checked. These are GIF, WebM, Matroska, AVI, and other pict
 Trust: encryption end to end protects what is sent against the relay and against anybody outside the circle. It does not protect against the members. The keeper hands out the addresses, and every member learns them, so the devices of a circle must trust each other. A dishonest keeper or member could wait in the place of another device, and only comparing the six check digits on the two screens reveals it. A circle is therefore for one's own devices and for people one trusts; for strangers, a single code is the right tool.
 
 Limits: whoever has the link of a circle sees its devices and can send to them. There is no way yet to remove one member, so a leaked link calls for a new circle. The list of devices lasts only while the keeper is present, and it returns with the keeper, so a computer that is always on is the best keeper. Names are chosen by each device, so the check digits are what shows who is present. Circles and sending have been tested on one computer with a local relay, with the engine, the pages, and a simulated phone. They have not been tested on real phones or across real networks.
+
+## Managing downloads
+
+The engine interface is ABI 11, which adds the start mode `pudn_add_start` and the state `PUDN_STATE_MOVING`, the state of an object whose files are on the way to another folder. An object can be added to start at once, or to wait, through `pudn_add_start`. The management actions are `limits`, `goal`, `rank`, `turn`, `hurry`, `check`, `move`, `label`, and `queue`. Each action is sent to the gateway as `POST /v1/manage/<action>`, with the object given as `"object"` in the body, and `GET /v1/objects/<id>/details` returns the sources and the block map of an object. A speed limit below the smallest usable value is raised to that value. The details of an object also name the folder where its files are or will be. A download that waits for a choice keeps that wait and the chosen files over a restart, and it counts nothing as present until it begins. The Pudu module `PudnSdk.Managing` gives the start modes and the decisions, and the functions `addLinkAs` and `addDescriptorAs` add an object in a start mode, while `Client.manage`, `setQueue`, `setUsualGoal`, and `details` send the actions. The command line gives the same actions as `pudn limit`, `pudn priority`, `pudn turn`, `pudn start`, `pudn queue`, `pudn goal`, `pudn check`, `pudn move`, `pudn label`, and `pudn details`, and `pudn get --hold` adds an object that waits.
 
 ## Channels
 

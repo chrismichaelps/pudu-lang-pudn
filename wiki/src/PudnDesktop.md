@@ -39,6 +39,12 @@ Ordered from the bottom up:
 
 The library page draws one wide row for each item, and only the rows near the visible part are on the page, as the module `js/span.js` decides. File lists show 200 files at a time. The tests of this behaviour are in `test/frontend/span.test.mjs`. Measured with the real application and 5000 items, the application took about 1.8 s of processor time to start, and it used about 1 to 2 % of one processor when idle.
 
+## Managing downloads
+
+The application lets the person choose files before a download begins, set the priority of files, and change the order of waiting downloads. Speed limits can be set for all downloads or for one, and a slower speed can be set by hand or at set hours. A goal, given as a ratio or a time, stops sharing when it is reached. Files can be checked again and moved to another folder, and each object can carry a label. The library can be searched and sorted, several items can be chosen at once, and the details of an item show its block map and its sources. A watched folder adds the `.pudn` files that appear in it, and notices report what happened.
+
+The panel Send and receive shows sending and receiving side by side. Below them are the open codes, the people met before, and the person's own devices. People are named in words only. Channels can be published and followed from the same application.
+
 ## Referenced by
 
 - [[src/_MOC]]
