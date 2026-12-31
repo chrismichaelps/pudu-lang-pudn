@@ -10,6 +10,7 @@ import Std.Process as Process
 import Std.Result as Result
 import Std.Test as Test
 import PudnSdk.Client as Client
+import PudnSdk.Managing as Managing
 import PudnSdk.Model as Model
 import PudnSdk.Model {ObjectInfo}
 import PudnSdk.Problem as Problem
@@ -23,6 +24,7 @@ const WAIT_MILLIS: Int = 30000
 /** @PudnSdk.ClientTest.SessionFacts — what two sessions showed */
 type SessionFacts = {
   transferred: Bool,
+  decisionsHold: Bool,
   filesListed: Bool,
   descriptorsMatch: Bool,
   refusalExplained: Bool,
@@ -33,6 +35,7 @@ type SessionFacts = {
 
 const NOTHING_HELD: SessionFacts = SessionFacts {
   transferred: false,
+  decisionsHold: false,
   filesListed: false,
   descriptorsMatch: false,
   refusalExplained: false,
@@ -69,7 +72,15 @@ fn received(info: &ObjectInfo) -> Bool {
 
 fn exercise(seeder: &Client.Client, viewer: &Client.Client, source: Str) -> Result[SessionFacts, SdkError] {
   let shared = Client.awaitDone(seeder, Client.share(seeder, source, &Model.defaultShare())?.id, WAIT_MILLIS)?
-  let added = Client.addLink(viewer, shared.link, None)?
+  let added = Client.addLinkAs(viewer, shared.link, None, Managing.Held)?
+  Client.awaitReady(viewer, added.id, WAIT_MILLIS)?
+  let labelled = Client.manage(viewer, added.id, &Managing.Label("Notes"))?
+  let ranked = Client.manage(viewer, added.id, &Managing.Rank(Managing.Low, []))?
+  Client.setQueue(viewer, 3, 0)?
+  Client.setUsualGoal(viewer, &Managing.Goal{ratio: 0, seconds: 0})?
+  let detailed = Client.details(viewer, added.id)?.id == added.id
+  let decided = labelled.label == "Notes" && ranked.doneBytes == 0 && detailed
+  Client.resume(viewer, added.id)?
   let finished = Client.awaitDone(viewer, added.id, WAIT_MILLIS)?
   let arrived = received(&finished)
   let listed = Client.files(viewer, added.id)?
@@ -90,6 +101,7 @@ fn exercise(seeder: &Client.Client, viewer: &Client.Client, source: Str) -> Resu
 
   Ok(SessionFacts {
       transferred: arrived,
+      decisionsHold: decided,
       filesListed: listed.map(|file: Model.FileInfo| file.path) == ["note.txt"],
       descriptorsMatch: same,
       refusalExplained: explained,
@@ -126,6 +138,7 @@ fn main() -> Int {
   let _ = Process.status("/bin/rm", &["-rf", root])
   let checks = Test.suite("PudnSdk", &[
       Test.that("a link moves a file between two sessions", facts.transferred),
+      Test.that("a held download takes decisions before it begins", facts.decisionsHold),
       Test.that("files are listed by path", facts.filesListed),
       Test.that("both sides hold the same descriptor", facts.descriptorsMatch),
       Test.that("a refused call explains itself", facts.refusalExplained),

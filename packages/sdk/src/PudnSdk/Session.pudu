@@ -12,6 +12,8 @@ import Std.Json as Json
 import Std.Option as Option
 import PudnSdk.Channels {Channel, ChannelList, Secret, Step}
 import PudnSdk.Channels as Channels
+import PudnSdk.Managing {Decision, Details, Goal, Start}
+import PudnSdk.Managing as Managing
 import PudnSdk.Model {Changes, FileInfo, FileList, NetworkInfo, ObjectInfo, ObjectList, ShareOptions, StatusInfo}
 import PudnSdk.Model as Model
 import PudnSdk.Native.Engine as Engine
@@ -124,19 +126,31 @@ export fn gatewayPort(session: &Session) -> Int {
 /** Shares the file or folder at absolute `path`; hashing goes on in the background. */
 @since("0.1.0")
 export fn share(session: &Session, path: Str, options: &ShareOptions) -> Result[ObjectInfo, SdkError] {
-  add(session, FromPath, path, options, None)
+  add(session, FromPath, path, options, None, Managing.Started)
 }
 
 /** Downloads a `pudn://` link into absolute folder `to`, or the session's folder when `None`. */
 @since("0.1.0")
 export fn addLink(session: &Session, link: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
-  add(session, FromLink, link, &Model.defaultShare(), to)
+  addLinkAs(session, link, to, Managing.Started)
+}
+
+/** The same, and says whether it starts at once. */
+@since("0.4.0")
+export fn addLinkAs(session: &Session, link: Str, to: Option[Str], start: Start) -> Result[ObjectInfo, SdkError] {
+  add(session, FromLink, link, &Model.defaultShare(), to, start)
 }
 
 /** Downloads the object that `.pudn` text describes. */
 @since("0.1.0")
 export fn addDescriptor(session: &Session, text: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
-  add(session, FromDescriptor, text, &Model.defaultShare(), to)
+  addDescriptorAs(session, text, to, Managing.Started)
+}
+
+/** The same, and says whether it starts at once. */
+@since("0.4.0")
+export fn addDescriptorAs(session: &Session, text: Str, to: Option[Str], start: Start) -> Result[ObjectInfo, SdkError] {
+  add(session, FromDescriptor, text, &Model.defaultShare(), to, start)
 }
 
 /** How the session stands towards peers beyond this network. */
@@ -187,8 +201,12 @@ export fn changesText(session: &Session, since: Int, epoch: Str) -> Result[Str, 
 @since("0.1.0")
 export fn get(session: &Session, id: Str) -> Result[ObjectInfo, SdkError] {
   acceptable(&[id])?
-  let text = Engine.takeText(unsafe(foreign) { Engine.objectJson(session.handle, id) })?
-  let decoded: Result[ObjectInfo, Json.DecodeError] = ObjectInfo.decode(&parsed(text)?)
+
+  readObject(&parsed(Engine.takeText(unsafe(foreign) { Engine.objectJson(session.handle, id) })?)?)
+}
+
+fn readObject(raw: &Json.Json) -> Result[ObjectInfo, SdkError] {
+  let decoded: Result[ObjectInfo, Json.DecodeError] = ObjectInfo.decode(raw)
   let Ok(info) = decoded else { return Err(unreadable()) }
 
   Ok(info)
@@ -301,6 +319,42 @@ export fn setLimits(session: &Session, download: Int, upload: Int) -> Result[(),
 
   unsafe(foreign) { Engine.setLimits(session.handle, down, up) }
   Ok(())
+}
+
+/** Carries out a decision about one object and tells how it stands after it. */
+@since("0.4.0")
+export fn manage(session: &Session, id: Str, decision: &Decision) -> Result[ObjectInfo, SdkError] {
+  readObject(&managed(session, &Managing.requestFor(id, decision))?)
+}
+
+/** How many downloads run at once, 0 for the usual. One that receives nothing for `patience` seconds lets those that wait go first, and 0 is the usual time. */
+@since("0.4.0")
+export fn setQueue(session: &Session, most: Int, patience: Int) -> Result[(), SdkError] {
+  managed(session, &Managing.queueRequest(most, patience))?
+  Ok(())
+}
+
+/** For how long finished downloads are shared that have no goal of their own. The session does not remember it. */
+@since("0.4.0")
+export fn setUsualGoal(session: &Session, goal: &Goal) -> Result[(), SdkError] {
+  managed(session, &Managing.usualGoalRequest(goal))?
+  Ok(())
+}
+
+/** Where one object comes from, and how much of it is here along its length. */
+@since("0.4.0")
+export fn details(session: &Session, id: Str) -> Result[Details, SdkError] {
+  acceptable(&[id])?
+  let text = Engine.takeText(unsafe(foreign) { Engine.detailsJson(session.handle, id) })?
+  let decoded: Result[Details, Json.DecodeError] = Details.decode(&parsed(text)?)
+  let Ok(found) = decoded else { return Err(unreadable()) }
+
+  Ok(found)
+}
+
+fn managed(session: &Session, made: &(Str, Str)) -> Result[Json.Json, SdkError] {
+  acceptable(&[made[1]])?
+  parsed(Engine.takeText(unsafe(foreign) { Engine.manageAction(session.handle, made[0], made[1]) })?)
 }
 
 /** Everything about sending: drops, the people at them, and contacts. */
@@ -437,14 +491,15 @@ fn awaitStage(session: &Session, id: Str, millis: Int, stage: Model.Stage) -> Re
   Ok(info)
 }
 
-fn add(session: &Session, source: Source, value: Str, options: &ShareOptions, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+fn add(session: &Session, source: Source, value: Str, options: &ShareOptions, to: Option[Str], start: Start) -> Result[ObjectInfo, SdkError] {
   let name = Option.unwrapOr(options.name, NOT_GIVEN)
   let folder = Option.unwrapOr(to, NOT_GIVEN)
   acceptable(&[value, name, folder])?
   let Some(blockSize) = convertInteger[Int64](options.blockSize) else { return Err(Problem.problem(Problem.InvalidInput, "the block size is not valid")) }
   let Some(location) = convertInteger[Int32](Model.locationCode(options.location)) else { return Err(Problem.problem(Problem.InvalidInput, "the location is not valid")) }
+  let Some(started) = convertInteger[Int32](Managing.startCode(start)) else { return Err(Problem.problem(Problem.InvalidInput, "the start is not valid")) }
   let answer = unsafe(foreign) {
-    Engine.addObject(session.handle, sourceCode(source), value, name, blockSize, Engine.flag(options.sign), folder, Engine.flag(false), location)
+    Engine.addObject(session.handle, sourceCode(source), value, name, blockSize, Engine.flag(options.sign), folder, started, location)
   }
 
   get(session, Engine.takeText(answer)?)

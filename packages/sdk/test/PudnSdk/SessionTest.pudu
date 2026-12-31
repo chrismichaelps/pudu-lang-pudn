@@ -13,6 +13,7 @@ import Std.Test as Test
 import PudnSdk
 import PudnSdk.Channels {Channel}
 import PudnSdk.Channels as Channels
+import PudnSdk.Managing as Managing
 import PudnSdk.Model {FileInfo, ObjectInfo}
 import PudnSdk.Model as Model
 import PudnSdk.Problem as Problem
@@ -357,6 +358,59 @@ fn publishing(owner: &Session.Session, reader: &Session.Session, source: Str, fo
     ])
 }
 
+fn managing(seeder: &Session.Session, viewer: &Session.Session, source: Str, folder: Str) -> Result[Facts, SdkError] {
+  let _ = Io.write(source, "the lines of a longer note, which goes elsewhere")
+  let shared = PudnSdk.share(seeder, source, WAIT_MILLIS)?
+  let held = Session.addLinkAs(viewer, shared.link, None, Managing.Held)?
+  let known = Session.awaitReady(viewer, held.id, WAIT_MILLIS)
+  let slow = Session.manage(viewer, held.id, &Managing.Limits(900000, 800000))?
+  Session.manage(viewer, held.id, &Managing.Rank(Managing.High, [0]))?
+  let ranked = Session.files(viewer, held.id)?
+  let named = Session.manage(viewer, held.id, &Managing.Label("Notes"))?
+  Session.manage(viewer, held.id, &Managing.Turn(Managing.First))?
+  let kept = Session.manage(viewer, held.id, &Managing.Until(Managing.Goal{ratio: 200, seconds: 3600}))?
+  let usual = Session.manage(viewer, held.id, &Managing.AsUsual)?
+  Session.setQueue(viewer, 4, 60)?
+  Session.setUsualGoal(viewer, &Managing.Goal{ratio: 0, seconds: 0})?
+  Session.manage(viewer, held.id, &Managing.Hurry)?
+  let done = Session.awaitDone(viewer, held.id, WAIT_MILLIS)?
+  let seen = Session.details(viewer, held.id)?
+  Session.manage(viewer, held.id, &Managing.MoveTo(folder))?
+  let moved = whenAt(viewer, held.id, "/elsewhere/")?
+  Session.manage(viewer, held.id, &Managing.Check)?
+  let again = Session.awaitDone(viewer, held.id, WAIT_MILLIS)?
+  let wrong = Session.manage(viewer, held.id, &Managing.MoveTo("near"))
+  let absent = Session.manage(viewer, "0123456789abcdef", &Managing.Check)
+  Session.remove(viewer, held.id, true)?
+
+  Ok([
+      ("a held download does not begin", Result.isOk(&known) && held.doneBytes == 0),
+      ("one object has speeds of its own", slow.downloadLimit == 900000 && slow.uploadLimit == 800000),
+      ("a file can matter more", ranked.length() == 1 && Managing.priorityOf(&ranked[0]) == Managing.High),
+      ("an object carries a label", named.label == "Notes"),
+      ("an object has a goal of its own until it is taken back", kept.ownGoal && kept.goalRatio == 200 && kept.goalSeconds == 3600 && !usual.ownGoal),
+      ("a hurried download arrives", Model.isDone(&done) && done.finishedAt >= done.addedAt && done.addedAt > 0),
+      ("details tell what is here", !seen.map.isEmpty() && seen.map.replace("9", "").isEmpty()),
+      ("details name the folder", seen.folder.startsWith("/") && seen.folder.length() > 1),
+      ("the files of a download go elsewhere", moved && Model.isDone(&again)),
+      ("a place that is not absolute is refused", failedAs(&wrong, Problem.InvalidInput)),
+      ("a decision about nothing is refused", failedAs(&absent, Problem.NotFound))
+    ])
+}
+
+fn whenAt(session: &Session.Session, id: Str, folder: Str) -> Result[Bool, SdkError] {
+  var left = WAIT_MILLIS
+
+  while left > 0 {
+    if Session.get(session, id)?.path.contains(folder) { return Ok(true) }
+
+    Concurrent.sleep(POLL_MILLIS)
+    left = left - POLL_MILLIS
+  }
+
+  Ok(false)
+}
+
 fn told(outcome: Result[Facts, SdkError]) -> Facts {
   match outcome {
     case Ok(facts) => facts
@@ -382,7 +436,7 @@ fn observe(root: Str) -> Facts {
 
   match opened {
     case (Ok(seeder), Ok(viewer)) => {
-      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(told(leavingPlaces(&seeder, &viewer, root))).concat(told(gathering(&seeder, &viewer))).concat(told(publishing(&seeder, &viewer, source, root + "/news"))).concat(refusing(&seeder, first))
+      let facts = told(both(&seeder, &viewer, source, root + "/chosen")).concat(told(sending(&seeder, &viewer, source, root + "/given"))).concat(told(leavingPlaces(&seeder, &viewer, root))).concat(told(gathering(&seeder, &viewer))).concat(told(publishing(&seeder, &viewer, source, root + "/news"))).concat(told(managing(&seeder, &viewer, root + "/longer.txt", root + "/elsewhere"))).concat(refusing(&seeder, first))
       let held = Result.map(Session.list(&seeder), |objects: Array[ObjectInfo]| objects.length())
       Session.close(&seeder)
       Session.close(&viewer)

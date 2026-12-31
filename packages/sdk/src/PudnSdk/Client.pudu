@@ -17,6 +17,8 @@ import Std.Process as Process
 import Std.Result as Result
 import PudnSdk.Channels {Channel, ChannelList, Secret, Step}
 import PudnSdk.Channels as Channels
+import PudnSdk.Managing {Decision, Details, Goal, Start}
+import PudnSdk.Managing as Managing
 import PudnSdk.Model {FileInfo, FileList, ObjectInfo, ObjectList, ShareOptions}
 import PudnSdk.Model as Model
 import PudnSdk.Problem as Problem
@@ -99,13 +101,25 @@ export fn share(client: &Client, path: Str, options: &ShareOptions) -> Result[Ob
 /** Downloads a `pudn://` link into absolute folder `to`, or the usual folder when `None`. */
 @since("0.1.0")
 export fn addLink(client: &Client, link: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
-  addFrom(client, "link", link, to)
+  addLinkAs(client, link, to, Managing.Started)
+}
+
+/** The same, and says whether it starts at once. */
+@since("0.4.0")
+export fn addLinkAs(client: &Client, link: Str, to: Option[Str], start: Start) -> Result[ObjectInfo, SdkError] {
+  addFrom(client, "link", link, to, start)
 }
 
 /** Downloads the object that `.pudn` text describes. */
 @since("0.1.0")
 export fn addDescriptor(client: &Client, text: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
-  addFrom(client, "descriptor", text, to)
+  addDescriptorAs(client, text, to, Managing.Started)
+}
+
+/** The same, and says whether it starts at once. */
+@since("0.4.0")
+export fn addDescriptorAs(client: &Client, text: Str, to: Option[Str], start: Start) -> Result[ObjectInfo, SdkError] {
+  addFrom(client, "descriptor", text, to, start)
 }
 
 /** Every object in the session. */
@@ -180,6 +194,39 @@ export fn setLimits(client: &Client, download: Int, upload: Int) -> Result[(), S
   let limits = Json.object(&[("download", Json.Number(download)), ("upload", Json.Number(upload))])
 
   act(client, Http.Post, "/limits", Json.encode(&limits))
+}
+
+/** Carries out a decision about one object and tells how it stands after it. */
+@since("0.4.0")
+export fn manage(client: &Client, id: Str, decision: &Decision) -> Result[ObjectInfo, SdkError] {
+  readObject(&managed(client, &Managing.requestFor(id, decision))?)
+}
+
+/** How many downloads run at once, 0 for the usual. One that receives nothing for `patience` seconds lets those that wait go first, and 0 is the usual time. */
+@since("0.4.0")
+export fn setQueue(client: &Client, most: Int, patience: Int) -> Result[(), SdkError] {
+  managed(client, &Managing.queueRequest(most, patience))?
+  Ok(())
+}
+
+/** For how long finished downloads are shared that have no goal of their own. The session does not remember it. */
+@since("0.4.0")
+export fn setUsualGoal(client: &Client, goal: &Goal) -> Result[(), SdkError] {
+  managed(client, &Managing.usualGoalRequest(goal))?
+  Ok(())
+}
+
+/** Where one object comes from, and how much of it is here along its length. */
+@since("0.4.0")
+export fn details(client: &Client, id: Str) -> Result[Details, SdkError] {
+  let decoded: Result[Details, Json.DecodeError] = Details.decode(&callJson(client, Http.Get, objectPath(id) + "/details", "")?)
+  let Ok(found) = decoded else { return Err(unreadable()) }
+
+  Ok(found)
+}
+
+fn managed(client: &Client, made: &(Str, Str)) -> Result[Json.Json, SdkError] {
+  callJson(client, Http.Post, "/manage/" + made[0], made[1])
 }
 
 /** Everything about sending: drops, the people at them, and contacts. */
@@ -322,13 +369,13 @@ fn objectPath(id: Str) -> Str { "/objects/" + id }
 
 fn unreadable() -> SdkError { Problem.problem(Problem.Unreadable, "the session sent something unreadable") }
 
-fn addFrom(client: &Client, kind: Str, value: Str, to: Option[Str]) -> Result[ObjectInfo, SdkError] {
+fn addFrom(client: &Client, kind: Str, value: Str, to: Option[Str], start: Start) -> Result[ObjectInfo, SdkError] {
   let folder = match to {
     case Some(path) => [("downloadDir", Json.Text(path))]
     case None => []
   }
 
-  addObject(client, &[(kind, Json.Text(value))].concat(folder))
+  addObject(client, &[(kind, Json.Text(value))].concat(folder).concat(Managing.startMembers(start)))
 }
 
 fn addObject(client: &Client, members: &Array[(Str, Json.Json)]) -> Result[ObjectInfo, SdkError] {

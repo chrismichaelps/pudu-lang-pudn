@@ -25,6 +25,7 @@ export type ObjectState =
   | Paused
   | Failed
   | Partial
+  | Moving
   | UnknownState
 derives Show, Ord
 
@@ -38,7 +39,8 @@ const STATE_BY_NAME: Array[(Str, ObjectState)] = [
   ("seeding", Seeding),
   ("paused", Paused),
   ("error", Failed),
-  ("partial", Partial)
+  ("partial", Partial),
+  ("moving", Moving)
 ]
 
 /**
@@ -46,6 +48,8 @@ const STATE_BY_NAME: Array[(Str, ObjectState)] = [
  *
  * `number` tells the order in which this session took its objects up.
  * `cleanedFiles` named the place they were taken at, which is left out. `uncheckedFiles` may name one.
+ * The lowest `turn` downloads first. `addedAt` and `finishedAt` are seconds since 1970, 0 when not known.
+ * `goalMet` tells that it was shared as much as was wanted and paused then.
  */
 
 @since("0.1.0")
@@ -73,7 +77,18 @@ export type ObjectInfo = {
   uploadRate: Int,
   uploadedBytes: Int,
   cleanedFiles: Int,
-  uncheckedFiles: Int
+  uncheckedFiles: Int,
+  label: Str,
+  turn: Int,
+  addedAt: Int,
+  finishedAt: Int,
+  checkedBytes: Int,
+  downloadLimit: Int,
+  uploadLimit: Int,
+  ownGoal: Bool,
+  goalRatio: Int,
+  goalSeconds: Int,
+  goalMet: Bool
 } derives Show, Ord, Encode, Decode
 
 /** @PudnSdk.Model.FileInfo — one file inside an object; `streamUrl` works directly in a media player */
@@ -87,6 +102,7 @@ export type FileInfo = {
   length: Int,
   doneBytes: Int,
   selected: Bool,
+  priority: Str,
   playable: Bool,
   streamUrl: Str
 } derives Show, Ord, Encode, Decode

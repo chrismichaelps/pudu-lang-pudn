@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnSdk.Managing — what a person decides about objects and about the line of downloads */
+@since("0.4.0")
+module PudnSdk.Managing
+
+import Std.Json {Decode, Encode}
+import Std.Json as Json
+import Std.List as List
+import Std.Option as Option
+import Std.Order {Ord}
+import Std.Show {Show}
+import PudnSdk.Model {FileInfo}
+
+/** @PudnSdk.Managing.Start — what a new download does; a `Held` one finds out what it holds and then pauses */
+@since("0.4.0")
+export type Start =
+  | Started
+  | Paused
+  | Held
+derives Show, Ord
+
+/** Factory table from `Start` to the engine's number and to the member of a request. */
+const STARTS: Array[(Start, Int, Str)] = [(Started, 0, ""), (Paused, 1, "paused"), (Held, 2, "hold")]
+
+fn startEntry(start: Start) -> (Start, Int, Str) {
+  let matching = STARTS.filter(|entry: (Start, Int, Str)| entry[0] == start)
+
+  matching[0]
+}
+
+/** Number of `start` in a call to the engine. */
+@since("0.4.0")
+export fn startCode(start: Start) -> Int { startEntry(start)[1] }
+
+/** Members of a request that say `start`. */
+@since("0.4.0")
+export fn startMembers(start: Start) -> Array[(Str, Json.Json)] {
+  let name = startEntry(start)[2]
+
+  if name.isEmpty() { [] } else { [(name, Json.Boolean(true))] }
+}
+
+/** @PudnSdk.Managing.Priority — how much a file is wanted, compared with the others of its object */
+@since("0.4.0")
+export type Priority =
+  | Skip
+  | Low
+  | Normal
+  | High
+derives Show, Ord
+
+/** Factory table from `Priority` to what the session calls it. */
+const PRIORITIES: Array[(Priority, Str)] = [(Skip, "skip"), (Low, "low"), (Normal, "normal"), (High, "high")]
+
+/** @PudnSdk.Managing.Place — where an object goes in the line of downloads */
+@since("0.4.0")
+export type Place =
+  | First
+  | Earlier
+  | Later
+  | Last
+derives Show, Ord
+
+/** Factory table from `Place` to what the session calls it. */
+const PLACES: Array[(Place, Str)] = [(First, "first"), (Earlier, "earlier"), (Later, "later"), (Last, "last")]
+
+/** @PudnSdk.Managing.Goal — how much a finished download is shared: percent of its size, and seconds; 0 is no goal, and the first that is reached counts */
+@since("0.4.0")
+export type Goal = { ratio: Int, seconds: Int } derives Show, Ord
+
+/**
+ * @PudnSdk.Managing.Decision — the kinds of thing that can be decided about one object
+ *
+ * `Limits` are bytes per second for downloading and uploading, 0 for none. `Until` gives it a goal of
+ * its own, and `AsUsual` lets it follow that of the session. `Rank` names files by their numbers, and
+ * none means all. `Hurry` starts it whatever waits. `Check` reads all of it again and fetches what is
+ * damaged or missing. `MoveTo` takes the files of a download to an absolute folder.
+ */
+
+@since("0.4.0")
+export type Decision =
+  | Limits(Int, Int)
+  | Until(Goal)
+  | AsUsual
+  | Rank(Priority, Array[Int])
+  | Turn(Place)
+  | Hurry
+  | Check
+  | MoveTo(Str)
+  | Label(Str)
+
+type Members = Array[(Str, Json.Json)]
+
+/** Factory from a `Decision` about the object `id` to the name and the body that a session takes. */
+@since("0.4.0")
+export fn requestFor(id: Str, decision: &Decision) -> (Str, Str) {
+  let made: (Str, Members) = match *decision {
+    case Limits(download, upload) => ("limits", [("download", Json.Number(download)), ("upload", Json.Number(upload))])
+    case Until(goal) => ("goal", goalOf(&goal))
+    case AsUsual => ("goal", [("usual", Json.Boolean(true))])
+    case Rank(priority, files) => ("rank", [("priority", Json.Text(priorityName(priority)))].concat(filesOf(&files)))
+    case Turn(place) => ("turn", [("to", Json.Text(placeName(place)))])
+    case Hurry => ("hurry", [])
+    case Check => ("check", [])
+    case MoveTo(folder) => ("move", [("folder", Json.Text(folder))])
+    case Label(text) => ("label", [("label", Json.Text(text))])
+  }
+
+  written(made[0], &[("object", Json.Text(id))].concat(made[1]))
+}
+
+/** The request for how many downloads run at once, 0 for the usual, and for how many seconds one may receive nothing while others wait. */
+@since("0.4.0")
+export fn queueRequest(most: Int, patience: Int) -> (Str, Str) {
+  written("queue", &[("most", Json.Number(most)), ("patience", Json.Number(patience))])
+}
+
+/** The request for the goal of downloads that have none of their own. */
+@since("0.4.0")
+export fn usualGoalRequest(goal: &Goal) -> (Str, Str) { written("goal", &goalOf(goal)) }
+
+fn written(action: Str, members: &Members) -> (Str, Str) { (action, Json.encode(&Json.object(members))) }
+
+fn goalOf(goal: &Goal) -> Members { [("ratio", Json.Number(goal.ratio)), ("seconds", Json.Number(goal.seconds))] }
+
+fn filesOf(files: &Array[Int]) -> Members {
+  if files.isEmpty() { return [] }
+
+  [("files", Json.list(&files.map(|file: Int| Json.Number(file))))]
+}
+
+fn priorityName(priority: Priority) -> Str {
+  let matching = PRIORITIES.filter(|entry: (Priority, Str)| entry[0] == priority)
+
+  matching[0][1]
+}
+
+fn placeName(place: Place) -> Str {
+  let matching = PLACES.filter(|entry: (Place, Str)| entry[0] == place)
+
+  matching[0][1]
+}
+
+/** Priority with the name `name`, when there is one. */
+@since("0.4.0")
+export fn priorityCalled(name: Str) -> Option[Priority] {
+  List.first(&PRIORITIES.filter(|entry: (Priority, Str)| entry[1] == name).map(|entry: (Priority, Str)| entry[0]))
+}
+
+/** Place with the name `name`, when there is one. */
+@since("0.4.0")
+export fn placeCalled(name: Str) -> Option[Place] {
+  List.first(&PLACES.filter(|entry: (Place, Str)| entry[1] == name).map(|entry: (Place, Str)| entry[0]))
+}
+
+/** Typed priority of `file`. */
+@since("0.4.0")
+export fn priorityOf(file: &FileInfo) -> Priority { Option.unwrapOr(priorityCalled(file.priority), Normal) }
+
+/** @PudnSdk.Managing.Source — somebody, or a web server, that an object may come from; `rate` is in bytes per second */
+@since("0.4.0")
+export type Source = {
+  number: Int,
+  kind: Str,
+  address: Str,
+  active: Bool,
+  banned: Bool,
+  failures: Int,
+  givenBytes: Int,
+  rate: Int
+} derives Show, Ord, Encode, Decode
+
+/**
+ * @PudnSdk.Managing.Details — more about one object than the lists tell
+ *
+ * `map` holds a digit for each stretch of the content, from 0 for nothing to 9 for all of it. `copies`
+ * tells in hundredths how many whole copies the connected sources hold together. `folder` is where the
+ * files are, or where they will be.
+ */
+
+@since("0.4.0")
+export type Details = { id: Str, folder: Str, sharedSeconds: Int, copies: Int, map: Str, sources: Array[Source] } derives Show, Ord, Encode, Decode
