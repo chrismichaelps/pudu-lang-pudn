@@ -9,6 +9,7 @@
  * Usage: calibration_test [PART]
  */
 #include <math.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -561,24 +562,30 @@ static void sockets_partition(void) {
   serve_end(&s);
 }
 
-/* How late this computer wakes a thread that only sleeps, taken while the sockets are measured */
+/* How late this computer ends a wait of the kind that a proxy makes, and a sleep, taken while the sockets are measured */
 typedef struct {
   pthread_t thread;
   atomic_int stop;
-  double late[4096];
+  double waits[2048];
+  double sleeps[2048];
   uint32_t count;
 } sleeper;
 
 static void *sleep_and_note(void *arg) {
-  enum { REST = 5000 };
+  enum { REST = 5 };
 
   sleeper *s = (sleeper *)arg;
 
   while (!atomic_load(&s->stop)) {
     uint64_t begun = lab_now_us();
 
-    lab_sleep_us(REST);
-    s->late[s->count++ % 4096u] = ((double)(lab_now_us() - begun) - (double)REST) / 1e3;
+    (void)poll(NULL, 0u, REST);
+
+    uint64_t between = lab_now_us();
+
+    lab_sleep_us(REST * LAB_MS);
+    s->waits[s->count % 2048u] = (double)(between - begun) / 1e3 - REST;
+    s->sleeps[s->count++ % 2048u] = (double)(lab_now_us() - between) / 1e3 - REST;
   }
 
   return NULL;
@@ -598,9 +605,12 @@ static void beside_a_sleeper(const char *name, void (*run)(void)) {
   atomic_store(&s.stop, 1);
   (void)pthread_join(s.thread, NULL);
 
-  lab_summary late = summary_of(s.late, s.count < 4096u ? s.count : 4096u);
+  uint32_t count = s.count < 2048u ? s.count : 2048u;
+  lab_summary waits = summary_of(s.waits, count);
+  lab_summary sleeps = summary_of(s.sleeps, count);
 
-  printf("       %s: a plain sleep of 5 ms ended late by %.2f ms (median), %.2f ms (95 of 100), %.2f ms (most)\n", name, late.median, late.p95, late.most);
+  printf("       %s: this computer ended a wait of 5 ms late by %.2f ms (median), %.2f ms (95 of 100), %.2f ms (most)\n", name, waits.median, waits.p95, waits.most);
+  printf("       %s: and a sleep of 5 ms by %.2f ms (median), %.2f ms (95 of 100), %.2f ms (most)\n", name, sleeps.median, sleeps.p95, sleeps.most);
 }
 
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
