@@ -256,9 +256,9 @@ function paintLoaded() {
 }
 
 /* What the download is doing while someone watches it */
-export function itemsChanged(items) {
+export function itemsChanged() {
   if (!now) return;
-  const item = items.find((other) => other.id === now.item.id);
+  const item = itemOf(now.item.id);
   if (!item) {
     leave();
     return;

@@ -11,9 +11,14 @@ const QUALITY = 0.82;
 const MIN_LENGTH = 30000;
 const GIVE_UP_MILLIS = 15000;
 const RETRY_MILLIS = 20000;
+const AT_ONCE = 3;                  /* Making a picture reads the file and draws, so few are made together */
+const PICTURES_KEPT = 80;
 const known = new Map();
+const spare = new Map();             /* Of rows that are not on the page, the oldest first */
+const waiting = [];
+let running = 0;
 
-export const pictureOf = (item) => known.get(item.id)?.url ?? '';
+export const pictureOf = (item) => (known.get(item.id)?.url || spare.get(item.id)) ?? '';
 
 function jpegOf(source, width, height) {
   const canvas = document.createElement('canvas');
@@ -78,10 +83,43 @@ export function keepFrame(item, video) {
   return true;
 }
 
-export async function find(item, files, changed) {
+/* The row left the page. Its picture stays for a while, and comes from the program again after that */
+export function forget(item) {
+  const url = known.get(item.id)?.url;
+  if (!url) return;
+  known.delete(item.id);
+  spare.set(item.id, url);
+  if (spare.size > PICTURES_KEPT) spare.delete(spare.keys().next().value);
+}
+
+function next() {
+  while (running < AT_ONCE && waiting.length > 0) {
+    running += 1;
+    waiting.pop()().finally(() => {
+      running -= 1;
+      next();
+    });
+  }
+}
+
+/* Does nothing when the picture is here, on its way, or was looked for lately. The row asked for last comes first. */
+export function find(item, files, changed, wanted) {
+  if (spare.has(item.id)) {
+    known.set(item.id, { url: spare.get(item.id) });
+    spare.delete(item.id);
+  }
   const entry = known.get(item.id);
   if (entry && (entry.url || entry.busy || Date.now() < entry.after)) return;
   known.set(item.id, { url: '', busy: true });
+  waiting.push(async () => {
+    if (wanted()) await look(item, files, changed);
+    else known.delete(item.id);
+    if (!wanted()) forget(item);
+  });
+  next();
+}
+
+async function look(item, files, changed) {
   try {
     const kept = await call('poster', { id: item.id });
     if (kept) {

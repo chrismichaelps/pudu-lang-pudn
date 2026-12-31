@@ -127,6 +127,8 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
   let added = Desk.add(&desk, film)
   let refused = Desk.addAll(&desk, &["nonsense"])
   let library = Desk.library(&desk)
+  let known = Desk.changes(&desk, 0, "")
+  let foreign = Desk.changes(&second, 0, "")
   let planned = match Shell.planned(&desk) {
     case Ok(_) => true
     case Err(_) => false
@@ -149,12 +151,15 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
     case Ok(item) => Desk.remove(&desk, item.id, true) == Ok(()) && Desk.library(&desk).items.isEmpty()
     case Err(_) => false
   }
+  let after = Desk.changes(&desk, known.at, known.epoch)
 
   Desk.close(&second)
   Desk.close(&desk)
 
   [
     ("a file is added to the library", library.problem.isEmpty() && library.items.length() == 1),
+    ("the page is told of every item, then of what is gone", known.fresh && known.items.length() == 1 && !after.fresh && after.items.isEmpty() && after.removed.contains(known.items[0].id)),
+    ("a library that cannot open says why", foreign.items.isEmpty() && !foreign.problem.isEmpty()),
     ("text that is nothing gets a sentence back", refused.ids.isEmpty() && refused.problems.length() == 1),
     ("a second copy sees the library is held", Desk.isHeldElsewhere(&second) && !Desk.isHeldElsewhere(&desk)),
     ("the window's plan is valid", planned),

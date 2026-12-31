@@ -100,7 +100,7 @@ fn choose(choice: Wire.Choice, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] {
 /** Every command over `desk`. */
 fn commandsFor(desk: Desk.Desk) -> Array[Ipc.Command] {
   [
-    Ipc.query("library", fn(call: &Ipc.Call) -> Result[Wire.Library, Ipc.Failure] { Ok(Desk.library(&desk)) }),
+    Ipc.command("changes", fn(wanted: Wire.Since, call: &Ipc.Call) -> Result[Wire.Update, Ipc.Failure] { Ok(Desk.changes(&desk, wanted.since, wanted.epoch)) }),
     Ipc.command("files", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Array[Wire.FileItem], Ipc.Failure] { answered(Desk.files(&desk, target.id)) }),
     Ipc.command("add", fn(given: Wire.Text, call: &Ipc.Call) -> Result[Wire.Item, Ipc.Failure] { answered(Desk.add(&desk, given.text)) }),
     Ipc.command("choose", choose),

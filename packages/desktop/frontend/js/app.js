@@ -5,7 +5,7 @@
 
 import { call, frame, listen, reasonOf } from './bridge.js';
 import { bytes, networkText, rootOf } from './format.js';
-import { glow, itemOf, onPlay, onWatch, refresh, turnAll } from './library.js';
+import { follow, glow, itemOf, onPlay, onWatch, refresh, turnAll } from './library.js';
 import { byId, closeMenu, isMenuOpen, make, say, setIcon } from './pieces.js';
 import * as player from './player.js';
 import * as tools from './tools.js';
@@ -32,7 +32,8 @@ async function addMany(texts) {
 /* Library poll: one at a time, and never a second one while the first is late */
 async function poll() {
   try {
-    player.itemsChanged(await refresh());
+    await refresh();
+    player.itemsChanged();
   } catch (problem) {
     say(reasonOf(problem), true);
     await new Promise((resolve) => { setTimeout(resolve, 4000); });
@@ -47,6 +48,7 @@ function paintHistory() {
 }
 
 onPlay((item, file) => {
+  follow(item.id);
   player.play(item, file);
   glow(item);
   paintHistory();
@@ -70,11 +72,13 @@ tools.onLeave(paintHistory);
 
 player.onLeave((last) => {
   forward = last;
+  follow('');
   paintHistory();
 });
 
 function goForward() {
   if (byId('go-forward').disabled) return;
+  follow(forward.item.id);
   player.play(itemOf(forward.item.id), forward.file);
   paintHistory();
 }

@@ -1,21 +1,39 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* Copyright (C) 2026 Chris M. Perez Santiago */
 
-/* The library: one wide row for each item. */
+/* The library: one wide row for each item. Only the rows near what can be seen are on the page. */
 
 import { call, copy, reasonOf } from './bridge.js';
 import { baseName, bytes, facts, inViewingOrder, linkNote, playlist, share, tone } from './format.js';
 import { icon } from './icons.js';
 import { ask, byId, iconButton, make, menuFrom, openMenu, say, setIcon } from './pieces.js';
-import { find, pictureOf } from './posters.js';
+import { find, forget, pictureOf } from './posters.js';
+import { span } from './span.js';
 
 const STOPPED = new Set(['paused', 'error']);
+const OVER_PIXELS = 600;            /* Rows this far outside the window are on the page too */
+const FILES_AT_ONCE = 200;
+const FILES_KEPT = 50;              /* A longer list is asked for again when its row comes back */
+const REST_FACTOR = 8;              /* A list that took long to get is asked for less often */
+const list = byId('rows');
+const scroller = byId('library');
 const rows = new Map();
+const open = new Set();
+let order = [];                     /* Newest first */
+let shown = [];
+let size = null;
 let play = () => {};
 let watch = () => {};
+let watched = '';
 
 export const itemOf = (id) => rows.get(id)?.item ?? null;
 export const filesOf = (id) => rows.get(id)?.files ?? [];
+/* The files of this item are kept up to date though its row may be out of sight */
+export function follow(id) {
+  const row = rows.get(id);
+  watched = id;
+  if (row && row.files.length === 0 && wantsFiles(row)) refreshFiles(row);
+}
 export function onPlay(handler) { play = handler; }
 export function onWatch(handler) { watch = handler; }
 
@@ -62,12 +80,14 @@ export const isOn = (item) => !STOPPED.has(item.state);
 export const turn = (item, on) => call(on ? 'resume' : 'pause', { id: item.id });
 
 export async function turnAll(on) {
-  const wanted = [...rows.values()].map((row) => row.item).filter((item) => isOn(item) !== on);
+  const wanted = order.map((row) => row.item).filter((item) => isOn(item) !== on);
   for (const item of wanted) await attempt(() => turn(item, on));
   if (wanted.length === 0) say(on ? 'Everything is already on.' : 'Everything is already paused.');
 }
 
-function build(id) {
+const entryOf = (item) => ({ item, files: [], filesSeen: '', stale: false, restUntil: 0, asking: false, at: 0, extra: 0, fileCount: FILES_AT_ONCE, view: null });
+
+function build(row) {
   const root = make('li', 'row');
   const face = make('div', 'face');
   const art = make('div', 'art');
@@ -83,7 +103,7 @@ function build(id) {
   const more = iconButton('more', 'More', 'act');
   const start = iconButton('play', 'Play', 'act play');
   const close = iconButton('close', 'Remove', 'act');
-  const list = make('ul', 'files');
+  const files = make('ul', 'files');
   const handle = make('button', 'handle');
   power.type = 'checkbox';
   meter.append(make('i'));
@@ -93,12 +113,14 @@ function build(id) {
   words.append(name, line);
   acts.append(link, more, start, close);
   face.append(words, acts);
-  root.append(art, face, list, handle);
-  const row = { id, root, face, art, name, power, word, meter, details, link, more, start, close, list, handle, item: null, files: [], open: false, seen: '' };
+  root.append(art, face, files, handle);
   const expand = () => {
     if (row.files.length === 0) return;
-    row.open = !row.open;
+    if (!open.delete(row)) open.add(row);
+    row.fileCount = FILES_AT_ONCE;
     paint(row);
+    refreshFiles(row);
+    arrange();
   };
 
   power.addEventListener('change', () => attempt(() => turn(row.item, power.checked)));
@@ -115,7 +137,7 @@ function build(id) {
     if (!event.target.closest('button, input')) expand();
   });
   root.addEventListener('pointerenter', () => glow(row.item));
-  return row;
+  return { root, face, art, name, power, word, meter, details, link, more, start, close, files, handle, lines: new Map() };
 }
 
 export function glow(item) {
@@ -131,7 +153,7 @@ function fileLine(row, file) {
   const media = ['video', 'audio', 'image'].includes(file.kind);
   const done = file.doneBytes >= file.length;
   const open = iconButton(media ? 'play' : 'open', `${media ? 'Play' : 'Open'} ${baseName(file.path)}`);
-  const run = () => (media ? play(item, file) : attempt(() => call('openFile', { id: item.id, index: file.index })));
+  const run = () => (media ? play(row.item, file) : attempt(() => call('openFile', { id: item.id, index: file.index })));
   open.disabled = (!media && !done) || !file.selected;
   open.addEventListener('click', run);
   const label = make('span', 'label', file.path);
@@ -155,88 +177,245 @@ function chooser(row, file) {
   button.addEventListener('click', () => {
     const wanted = row.files.filter((other) => (other.index === file.index ? !file.selected : other.selected)).map((other) => other.index);
     if (wanted.length === 0) say('Keep at least one file, or remove the item.');
-    else attempt(() => call('select', { id: row.id, indexes: wanted.length === row.files.length ? [] : wanted }));
+    else attempt(() => call('select', { id: row.item.id, indexes: wanted.length === row.files.length ? [] : wanted }));
   });
   return button;
 }
 
-function paintLine(row) {
-  const item = row.item;
+function paintLine({ item, view }) {
   const failed = item.state === 'error';
   const { word, part, percent, details } = facts(item);
-  row.power.checked = isOn(item);
-  row.power.setAttribute('aria-label', item.downloaded && share(item) < 1 ? `Download ${item.name}` : `Share ${item.name}`);
-  row.power.title = failed ? 'Try again' : isOn(item) ? 'Pause' : 'Resume';
-  row.word.textContent = failed ? item.error || 'Something went wrong' : word;
-  row.word.classList.toggle('bad', failed);
-  row.meter.hidden = part === null || failed;
-  row.meter.firstChild.style.transform = `scaleX(${part ?? 0})`;
+  view.power.checked = isOn(item);
+  view.power.setAttribute('aria-label', item.downloaded && share(item) < 1 ? `Download ${item.name}` : `Share ${item.name}`);
+  view.power.title = failed ? 'Try again' : isOn(item) ? 'Pause' : 'Resume';
+  view.word.textContent = failed ? item.error || 'Something went wrong' : word;
+  view.word.classList.toggle('bad', failed);
+  view.meter.hidden = part === null || failed;
+  view.meter.firstChild.style.transform = `scaleX(${part ?? 0})`;
   const count = item.fileCount > 1 ? [`${item.fileCount} files`] : [];
-  row.details.replaceChildren(...(failed ? [] : [percent, ...details, ...count].filter(Boolean)).map((text) => make('span', '', text)));
+  view.details.replaceChildren(...(failed ? [] : [percent, ...details, ...count].filter(Boolean)).map((text) => make('span', '', text)));
+}
+
+/* A line stays as it is until something about its file is different */
+function paintFiles(row) {
+  const { view, files, item } = row;
+  const kept = new Map();
+  const wanted = inViewingOrder(files).slice(0, row.fileCount).map((file) => {
+    const seen = JSON.stringify([file, item.downloaded, files.length > 1]);
+    const old = view.lines.get(file.index);
+    const line = old?.seen === seen ? old : { seen, root: fileLine(row, file) };
+    kept.set(file.index, line);
+    return line.root;
+  });
+  view.lines = kept;
+  if (files.length > row.fileCount) {
+    const more = make('button', 'rest', `Show more of ${files.length} files`);
+    more.type = 'button';
+    more.addEventListener('click', () => {
+      row.fileCount += FILES_AT_ONCE;
+      paint(row);
+      arrange();
+    });
+    const last = make('li');
+    last.append(more);
+    wanted.push(last);
+  }
+  const present = [...view.files.children];
+  if (present.length !== wanted.length || present.some((line, at) => line !== wanted[at])) view.files.replaceChildren(...wanted);
 }
 
 function paint(row) {
-  const { item, files } = row;
+  const { item, files, view } = row;
+  if (!view) return;
+  const isOpen = open.has(row);
   const first = playlist(files)[0];
   const picture = pictureOf(item);
-  row.name.textContent = item.name || 'Getting details';
-  row.name.title = item.name;
+  view.name.textContent = item.name || 'Getting details';
+  view.name.title = item.name;
   paintLine(row);
-  row.art.style.setProperty('--tone', tone(item.objectId));
-  row.art.style.backgroundImage = picture ? `url("${picture}")` : '';
-  if (!picture) row.art.innerHTML = icon(first ? first.kind : files.length > 1 ? 'folder' : 'file');
-  else row.art.replaceChildren();
-  row.link.hidden = !item.link;
-  row.start.disabled = !first || item.state === 'error';
-  row.start.hidden = files.length > 0 && !first;
-  setIcon(row.start, 'play', first ? `Play ${item.name}` : 'Not ready to play yet');
-  row.close.title = item.downloaded ? 'Remove' : 'Stop sharing';
-  row.root.classList.toggle('open', row.open);
-  row.root.classList.toggle('off', !isOn(item));
-  row.handle.hidden = files.length === 0;
-  row.handle.setAttribute('aria-expanded', String(row.open));
-  row.handle.setAttribute('aria-label', row.open ? 'Hide files' : 'Show files');
-  row.list.hidden = !row.open;
-  if (row.open) row.list.replaceChildren(...inViewingOrder(files).map((file) => fileLine(row, file)));
+  view.art.style.setProperty('--tone', tone(item.objectId));
+  view.art.style.backgroundImage = picture ? `url("${picture}")` : '';
+  if (!picture) view.art.innerHTML = icon(first ? first.kind : files.length > 1 ? 'folder' : 'file');
+  else view.art.replaceChildren();
+  view.link.hidden = !item.link;
+  view.start.disabled = !first || item.state === 'error';
+  view.start.hidden = files.length > 0 && !first;
+  setIcon(view.start, 'play', first ? `Play ${item.name}` : 'Not ready to play yet');
+  view.close.title = item.downloaded ? 'Remove' : 'Stop sharing';
+  view.root.classList.toggle('open', isOpen);
+  view.root.classList.toggle('off', !isOn(item));
+  view.handle.hidden = files.length === 0;
+  view.handle.setAttribute('aria-expanded', String(isOpen));
+  view.handle.setAttribute('aria-label', isOpen ? 'Hide files' : 'Show files');
+  view.files.hidden = !isOpen;
+  if (isOpen) paintFiles(row);
+  else if (view.lines.size > 0) {
+    view.lines.clear();
+    view.files.replaceChildren();
+  }
 }
 
+const isFollowed = (row) => open.has(row) || row.item.id === watched;
+const wantsFiles = (row) => row.item.blockCount > 0 && (row.view !== null || row.item.id === watched);
+
 async function refreshFiles(row) {
-  const files = await call('files', { id: row.id }).catch(() => []);
+  if (row.asking || Date.now() < row.restUntil) {
+    row.stale = true;
+    return;
+  }
+  const began = Date.now();
+  row.asking = true;
+  row.stale = false;
+  const files = await call('files', { id: row.item.id }).catch(() => []);
+  row.asking = false;
+  row.restUntil = Date.now() + (Date.now() - began) * REST_FACTOR;
   const seen = JSON.stringify(files);
   if (seen !== row.filesSeen) {
     row.filesSeen = seen;
     row.files = files;
     paint(row);
+    if (open.has(row)) arrange();
   }
-  find(row.item, files, () => paint(row));
+  findPicture(row);
 }
 
-export async function refresh() {
-  const library = await call('library');
-  const trouble = byId('trouble');
-  trouble.hidden = !library.problem;
-  trouble.textContent = library.problem;
-  byId('drop').hidden = Boolean(library.problem);
-  const present = new Set(library.items.map((item) => item.id));
-  for (const [id, row] of rows) {
-    if (!present.has(id)) {
-      row.root.remove();
-      rows.delete(id);
+function findPicture(row) {
+  if (row.view && row.item.blockCount > 0) find(row.item, row.files, () => paint(row), () => row.view !== null);
+}
+
+/* What the page has room for, measured on a row that is closed */
+function measure() {
+  const closed = shown.find((row) => row.view && !open.has(row));
+  if (closed && closed.view.root.offsetHeight > 0) {
+    const style = getComputedStyle(list);
+    size = { height: closed.view.root.offsetHeight, gap: parseFloat(style.rowGap) || 0, columns: style.gridTemplateColumns.split(' ').length };
+  }
+  return size ?? { height: 136, gap: 10, columns: 1 };
+}
+
+function put(row) {
+  row.view = build(row);
+  paint(row);
+  if (wantsFiles(row) && (row.files.length === 0 || row.stale || isFollowed(row))) refreshFiles(row);
+  else findPicture(row);
+}
+
+function take(row) {
+  if (row.view.root.contains(document.activeElement)) list.focus({ preventScroll: true });
+  row.view.root.remove();
+  row.view = null;
+  forget(row.item);
+  if (row.files.length > FILES_KEPT && !isFollowed(row)) Object.assign(row, { files: [], filesSeen: '' });
+}
+
+/* Puts the rows near what can be seen on the page, and takes the others off it */
+export function arrange(again = true) {
+  const { height, gap, columns } = measure();
+  const extras = new Map();
+  for (const row of open) {
+    if (row.view) row.extra = Math.max(0, row.view.root.offsetHeight - height);
+    const line = Math.floor(row.at / columns);
+    extras.set(line, Math.max(extras.get(line) ?? 0, row.extra));
+  }
+  const near = span({ count: order.length, columns, height, gap, extras, top: scroller.scrollTop - list.offsetTop, view: scroller.clientHeight, over: OVER_PIXELS });
+  const wanted = order.slice(near.from, near.to);
+  const staying = new Set(wanted);
+  for (const row of shown) if (row.view && !staying.has(row)) take(row);
+  wanted.forEach((row, at) => {
+    if (!row.view) put(row);
+    if (list.children[at] !== row.view.root) list.insertBefore(row.view.root, list.children[at] ?? null);
+    row.view.root.setAttribute('aria-posinset', String(row.at + 1));
+    row.view.root.setAttribute('aria-setsize', String(order.length));
+  });
+  shown = wanted;
+  list.style.paddingTop = `${near.before}px`;
+  list.style.paddingBottom = `${near.after}px`;
+  const real = measure();
+  if (again && (real.height !== height || real.gap !== gap || real.columns !== columns)) arrange(false);
+}
+
+let due = 0;
+function arrangeSoon() {
+  due ||= requestAnimationFrame(() => {
+    due = 0;
+    arrange();
+  });
+}
+scroller.addEventListener('scroll', arrangeSoon, { passive: true });
+addEventListener('resize', arrangeSoon);
+
+function drop(id) {
+  const row = rows.get(id);
+  if (!row) return;
+  if (row.view) take(row);
+  open.delete(row);
+  rows.delete(id);
+  order = order.filter((other) => other !== row);
+}
+
+/* A row whose state is new has other files ready; an open one shows how far each is */
+function renew(row, item) {
+  const before = row.item;
+  row.item = item;
+  paint(row);
+  const other = before.state !== item.state || before.blockCount !== item.blockCount;
+  if (wantsFiles(row) && (row.files.length === 0 || other || isFollowed(row))) refreshFiles(row);
+  else if (other) row.stale = true;
+}
+
+const known = { at: 0, epoch: '', arriving: null };
+
+/* Asks what is different until nothing is left to tell */
+async function catchUp() {
+  let update;
+  let moved = false;
+  do {
+    update = await call('changes', { since: known.at, epoch: known.epoch });
+    if (update.fresh) known.arriving = new Set();
+    for (const id of update.removed) {
+      moved ||= rows.has(id);
+      drop(id);
     }
+    for (const item of update.items) {
+      known.arriving?.add(item.id);
+      const row = rows.get(item.id);
+      if (row) renew(row, item);
+      else rows.set(item.id, entryOf(item));
+      moved ||= !row;
+    }
+    Object.assign(known, { at: update.at, epoch: update.epoch });
+  } while (update.more);
+  if (known.arriving) {
+    for (const id of [...rows.keys()]) if (!known.arriving.has(id)) drop(id);
+    known.arriving = null;
+    moved = true;
   }
-  for (const item of library.items) {
-    const row = rows.get(item.id) ?? build(item.id);
-    const seen = JSON.stringify(item);
-    const fresh = !rows.has(item.id);
-    const changed = row.seen !== seen;
-    rows.set(item.id, row);
-    row.item = item;
-    row.seen = seen;
-    if (fresh) byId('rows').prepend(row.root);
-    if (changed) paint(row);
-    if (item.blockCount > 0 && (changed || row.files.length === 0 || !pictureOf(item))) refreshFiles(row);
+  if (moved) {
+    order = [...rows.values()].sort((a, b) => b.item.number - a.item.number);
+    order.forEach((row, at) => { row.at = at; });
+    arrange();
   }
-  document.body.classList.toggle('empty', rows.size === 0 && !library.problem);
-  document.body.classList.toggle('busy-library', rows.size > 0);
-  return library.items;
+  const live = new Set(shown.filter((row) => row.view));
+  if (rows.has(watched)) live.add(rows.get(watched));
+  for (const row of live) {
+    if (row.stale && wantsFiles(row)) refreshFiles(row);
+    else if (!pictureOf(row.item)) findPicture(row);
+  }
+  return update.problem;
+}
+
+/* One after another, so that no older answer arrives after a newer one */
+let turnOf = Promise.resolve();
+export function refresh() {
+  const mine = turnOf.then(async () => {
+    const problem = await catchUp();
+    const trouble = byId('trouble');
+    trouble.hidden = !problem;
+    trouble.textContent = problem;
+    byId('drop').hidden = Boolean(problem);
+    document.body.classList.toggle('empty', rows.size === 0 && !problem);
+    document.body.classList.toggle('busy-library', rows.size > 0);
+  });
+  turnOf = mine.catch(() => {});
+  return mine;
 }
