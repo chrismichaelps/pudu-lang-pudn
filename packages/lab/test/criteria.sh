@@ -74,7 +74,7 @@ limits() {
   "${PSSL}" network walls > /dev/null
 }
 
-memory_safety() { TIER=0 bash "${HERE}/run.sh" address > "${WORK}.out" 2>&1 && TIER=0 bash "${HERE}/run.sh" undefined > "${WORK}.out" 2>&1; }
+memory_safety() { passes env TIER=0 bash "${HERE}/run.sh" address && passes env TIER=0 bash "${HERE}/run.sh" undefined; }
 
 fuzzing() {
   # First it has to find what was planted, then it may say that it found nothing elsewhere
