@@ -496,17 +496,44 @@ static void *heal_later(void *arg) {
   return NULL;
 }
 
+/* Milliseconds from the end of a partition to the byte that was sent during it, or NAN when none came */
+static double wait_after_return(lab_proxy *p, int fd) {
+  uint8_t byte = 1u;
+  pthread_t thread;
+  healing h = { p, 100u * LAB_MS, 0u };
+
+  proxy_block(p, 3u);
+  lab_sleep_us(50u * LAB_MS);
+
+  uint64_t begun = lab_now_us();
+
+  (void)net_write(fd, &byte, 1u, begun + LAB_SECOND);
+
+  if (platform_thread(&thread, heal_later, &h) != 0) {
+    lab_die("calibration: no thread");
+  }
+
+  int back = net_read(fd, &byte, 1u, begun + 5u * LAB_SECOND) == 0;
+  uint64_t came = lab_now_us();
+
+  (void)pthread_join(thread, NULL);
+
+  return back ? ((double)came - (double)h.healed) / 1e3 : NAN;
+}
+
 static void sockets_partition(void) {
+  enum { TIMES = 11 };
+
   server s;
   lab_link none = { .mtu = 1500u };
   uint8_t byte = 1u;
-  pthread_t thread;
+  double waits[TIMES];
+  uint32_t came = 0u;
 
   serve_begin(&s, 0u);
 
   lab_proxy *p = proxy_new(s.port, &none, &none, 1u);
   int fd = net_connect(proxy_port(p), lab_now_us() + LAB_SECOND);
-  healing h = { p, 700u * LAB_MS, 0u };
 
   row("sockets: an echo before the partition", 1.0, net_write(fd, &byte, 1u, lab_now_us() + LAB_SECOND) == 0 && net_read(fd, &byte, 1u, lab_now_us() + LAB_SECOND) == 0, 0.0, "yes or no");
   proxy_block(p, 3u);
@@ -516,21 +543,64 @@ static void sockets_partition(void) {
 
   (void)net_write(fd, &byte, 1u, begun + LAB_SECOND);
   row("sockets: anything during it", 0.0, net_read(fd, &byte, 1u, begun + 300u * LAB_MS) == 0, 0.0, "yes or no");
+  proxy_block(p, 0u);
+  (void)net_read(fd, &byte, 1u, lab_now_us() + 5u * LAB_SECOND);
 
-  if (platform_thread(&thread, heal_later, &h) != 0) {
-    lab_die("calibration: no thread");
+  for (uint32_t i = 0u; i < TIMES; ++i) {
+    double wait = wait_after_return(p, fd);
+
+    if (!isnan(wait)) {
+      waits[came++] = wait;
+    }
   }
 
-  begun = lab_now_us();
-
-  int back = net_read(fd, &byte, 1u, begun + 5u * LAB_SECOND) == 0;
-  uint64_t came = lab_now_us();
-
-  (void)pthread_join(thread, NULL);
-  row("sockets: from the return to what waited", 0.0, back ? ((double)came - (double)h.healed) / 1e3 : NAN, 60.0, "ms");
+  row("sockets: partitions after which what waited came", (double)TIMES, (double)came, 0.0, "partitions");
+  row("sockets: from the return to what waited, median", 0.0, came > 0u ? summary_of(waits, came).median : NAN, 60.0, "ms");
   net_close(fd);
   proxy_free(p);
   serve_end(&s);
+}
+
+/* How late this computer wakes a thread that only sleeps, taken while the sockets are measured */
+typedef struct {
+  pthread_t thread;
+  atomic_int stop;
+  double late[4096];
+  uint32_t count;
+} sleeper;
+
+static void *sleep_and_note(void *arg) {
+  enum { REST = 5000 };
+
+  sleeper *s = (sleeper *)arg;
+
+  while (!atomic_load(&s->stop)) {
+    uint64_t begun = lab_now_us();
+
+    lab_sleep_us(REST);
+    s->late[s->count++ % 4096u] = ((double)(lab_now_us() - begun) - (double)REST) / 1e3;
+  }
+
+  return NULL;
+}
+
+static void beside_a_sleeper(const char *name, void (*run)(void)) {
+  static sleeper s;
+
+  s.count = 0u;
+  atomic_store(&s.stop, 0);
+
+  if (platform_thread(&s.thread, sleep_and_note, &s) != 0) {
+    lab_die("calibration: no thread");
+  }
+
+  run();
+  atomic_store(&s.stop, 1);
+  (void)pthread_join(s.thread, NULL);
+
+  lab_summary late = summary_of(s.late, s.count < 4096u ? s.count : 4096u);
+
+  printf("       %s: a plain sleep of 5 ms ended late by %.2f ms (median), %.2f ms (95 of 100), %.2f ms (most)\n", name, late.median, late.p95, late.most);
 }
 
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
@@ -543,7 +613,11 @@ int main(int argc, char **argv) {
 
   for (uint32_t i = 0u; i < LAB_COUNT(PARTS); ++i) {
     if (argc < 2 || strcmp(argv[1], PARTS[i].name) == 0) {
-      PARTS[i].run();
+      if (strncmp(PARTS[i].name, "sockets", 7u) == 0) {
+        beside_a_sleeper(PARTS[i].name, PARTS[i].run);
+      } else {
+        PARTS[i].run();
+      }
     }
   }
 
