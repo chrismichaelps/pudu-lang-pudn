@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Chris M. Perez Santiago
  *
  * Private types of the session engine. Layers, lowest first: storage, router,
- * tls, web, directory, object, activity, websocket, tunnel, relay, invite, notice, drop, talk, channel, peer (wire),
+ * tls, web, directory, rank, object, activity, websocket, tunnel, relay, invite, notice, drop, talk, channel, peer (wire),
  * courier, finder, transfer, persist, gateway, session. Each file calls only down, but every one may note an activity.
  * Lock order: drop lock or channels lock, activity lock, session lock, then object lock. None but the activity lock is held
  * during I/O on a socket.
@@ -24,6 +24,7 @@
 #include "pudn_http.h"
 #include "pudn_net.h"
 #include "pudn_sdk.h"
+#include "rank.h"
 #include "router.h"
 #include "web.h"
 
@@ -51,6 +52,7 @@ typedef struct {
   uint32_t number;                  /* Counted from 1 within the object, never given twice */
   uint64_t retry_at;
   uint64_t gave_at;                 /* When it last gave a block, 0 for never */
+  sdk_rank rank;                    /* Seated while a download is connected to it */
 } sdk_peer;
 
 typedef struct {
@@ -118,6 +120,7 @@ typedef struct sdk_object {
   pudn_secure_conn *ready;          /* Greeted while resolving, for the first worker to go on with */
   sdk_peer ready_peer;
   uint32_t workers;
+  uint64_t ranked_at;               /* When its sources were last compared */
   uint32_t cursor;                  /* First block a reader is waiting for */
   uint64_t cursor_at;               /* When it last asked, 0 for never */
   uint64_t cursor_since;            /* When it first asked for this block */

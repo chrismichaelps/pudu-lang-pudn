@@ -319,6 +319,235 @@ static void test_rarest(void) {
   pudn_session_close(a);
 }
 
+/* Seats everyone who deserves it, as a download does */
+static uint32_t seat_all(sdk_candidate *all, uint32_t count, uint32_t places, uint64_t now) {
+  uint32_t seated = 0u;
+  for (uint32_t i = 0u; i < count; ++i) {
+    seated += all[i].rank->seated != 0;
+  }
+  while (seated < places) {
+    uint32_t next = sdk_rank_next(all, count, now);
+    if (next == count) {
+      break;
+    }
+    sdk_rank_seat(all[next].rank, now);
+    all[next].waits = 0;
+    ++seated;
+  }
+  return seated;
+}
+
+static void unseat_asked(sdk_candidate *all, uint32_t count, uint64_t now) {
+  for (uint32_t i = 0u; i < count; ++i) {
+    if (all[i].rank->leaves) {
+      sdk_rank_leave(all[i].rank, now);
+      all[i].waits = 1;
+    }
+  }
+}
+
+/* Twenty slow sources come before two fast ones, and only eight have a place at a time */
+static void test_rank(void) {
+  enum { SOURCES = 22, PLACES = 8, SLOW = 20 };
+  sdk_rank ranks[SOURCES];
+  sdk_candidate all[SOURCES];
+  uint64_t now = 1000u;
+  memset(ranks, 0, sizeof(ranks));
+  for (uint32_t i = 0u; i < SOURCES; ++i) {
+    all[i] = (sdk_candidate) { &ranks[i], 1, 0 };
+  }
+  CHECK(seat_all(all, SOURCES, PLACES, now) == PLACES);
+  CHECK(ranks[0].seated && ranks[PLACES - 1].seated && !ranks[PLACES].seated); /* Of equals the first come first */
+  CHECK(sdk_rank_swap(all, SOURCES, PLACES, now + 100u) == 0u); /* Too early to judge anybody */
+  for (uint32_t second = 0u; second < 20u; ++second) {
+    now += 1000u;
+    for (uint32_t i = 0u; i < SOURCES; ++i) {
+      for (uint32_t k = 0u; ranks[i].seated && k < (i < SLOW ? 1u : 40u); ++k) {
+        sdk_rank_gave(&ranks[i], 65536u);
+      }
+    }
+    CHECK(sdk_rank_swap(all, SOURCES, PLACES, now) <= SDK_RANK_SWAPS);
+    unseat_asked(all, SOURCES, now);
+    CHECK(seat_all(all, SOURCES, PLACES, now) == PLACES);
+  }
+  CHECK(ranks[SLOW].seated && ranks[SLOW + 1].seated);
+  /* Everybody was tried and nobody that waits is much faster, so all stay */
+  CHECK(sdk_rank_swap(all, SOURCES, PLACES, now) == 0u);
+  /* A source is judged again once its speed is forgotten */
+  now += SDK_RANK_KEPT_MS;
+  uint32_t slow = 0u;
+  while (!ranks[slow].seated) {
+    ++slow;
+  }
+  sdk_rank_gave(&ranks[SLOW], 50000000u);
+  sdk_rank_gave(&ranks[SLOW + 1], 50000000u);
+  CHECK(sdk_rank_swap(all, SOURCES, PLACES, now) == SDK_RANK_SWAPS);
+  CHECK(!ranks[SLOW].leaves && !ranks[SLOW + 1].leaves);
+  /* One that is needed stays, and is not asked again at once */
+  uint32_t asked = 0u;
+  while (!ranks[asked].leaves) {
+    ++asked;
+  }
+  sdk_rank_stay(&ranks[asked], now);
+  (void)sdk_rank_swap(all, SOURCES, PLACES, now + 1u);
+  CHECK(!ranks[asked].leaves && ranks[asked].seated);
+}
+
+/* A slower source that left lowers what is expected of the untried ones, which still get their turn */
+static void test_rank_untried(void) {
+  enum { SOURCES = 3 };
+  sdk_rank ranks[SOURCES];
+  sdk_candidate all[SOURCES];
+  memset(ranks, 0, sizeof(ranks));
+  for (uint32_t i = 0u; i < SOURCES; ++i) {
+    all[i] = (sdk_candidate) { &ranks[i], i != 1u, 0 };
+  }
+  for (uint32_t i = 0u; i < 2u; ++i) {
+    sdk_rank_seat(&ranks[i], 1000u);
+    sdk_rank_gave(&ranks[i], 30000u + i * 10000u);
+    sdk_rank_gave(&ranks[i], 30000u + i * 10000u);
+  }
+  sdk_rank_leave(&ranks[0], 1000u + SDK_RANK_LOOK_MS);
+  CHECK(sdk_rank_next(all, SOURCES, 1000u + SDK_RANK_LOOK_MS) == 2u);
+  CHECK(sdk_rank_swap(all, SOURCES, 1u, 1000u + SDK_RANK_LOOK_MS) == 1u && ranks[1].leaves);
+}
+
+/* Addresses where nobody answers never hold more than a few places while others work */
+static void test_rank_dead(void) {
+  enum { SOURCES = 40, PLACES = 8 };
+  sdk_rank ranks[SOURCES];
+  sdk_candidate all[SOURCES];
+  uint64_t now = 1000u;
+  memset(ranks, 0, sizeof(ranks));
+  for (uint32_t i = 0u; i < SOURCES; ++i) {
+    all[i] = (sdk_candidate) { &ranks[i], 1, 0 };
+  }
+  (void)seat_all(all, SOURCES, PLACES, now);
+  for (uint32_t second = 0u; second < 120u; ++second) {
+    uint32_t working = 0u;
+    now += 1000u;
+    for (uint32_t i = 0u; i < SOURCES; ++i) {
+      if (ranks[i].seated && i < PLACES) {
+        sdk_rank_gave(&ranks[i], 65536u);
+        ++working;
+      } else if (ranks[i].seated && now - ranks[i].seated_at >= 5000u) {
+        sdk_rank_leave(&ranks[i], now); /* It gave up, and may be tried again */
+        all[i].waits = 1;
+        all[i].failed = 1;
+      }
+    }
+    CHECK(working >= PLACES - SDK_RANK_SWAPS);
+    (void)sdk_rank_swap(all, SOURCES, PLACES, now);
+    unseat_asked(all, SOURCES, now);
+    (void)seat_all(all, SOURCES, PLACES, now);
+  }
+  for (uint32_t i = 0u; i < PLACES; ++i) {
+    CHECK(ranks[i].seated); /* Every address was tried once, and those that work have their places back */
+  }
+}
+
+static int source_at(sdk_object *o, uint32_t slot, sdk_peer *out) {
+  pthread_mutex_lock(&o->lock);
+  int found = slot < o->peer_count;
+  if (found) {
+    *out = o->peers[slot];
+  }
+  pthread_mutex_unlock(&o->lock);
+  return found;
+}
+
+static void ask_to_leave(sdk_object *o, uint32_t slot) {
+  pthread_mutex_lock(&o->lock);
+  o->peers[slot].rank.leaves = 1;
+  pthread_mutex_unlock(&o->lock);
+}
+
+/* A source that is asked to make room does so unless it alone has what is missing */
+static void test_make_room(void) {
+  char seed_id[PUDN_SDK_ID_BYTES], other_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES];
+  char address[32];
+  pudn_session *a = start("room-a", 300000u, NULL);
+  pudn_session *b = start("room-b", 300000u, NULL);
+  char *link = share(a, "folder", seed_id);
+  char *link_b = share(b, "folder", other_id);
+  pudn_session *c = start("room-c", 0u, NULL);
+  CHECK(pudn_session_add_link(c, link, NULL, id) == PUDN_SDK_OK);
+  while (info_of(c, id).done_blocks == 0u) {
+    usleep(5000);
+  }
+  sdk_object *o = sdk_object_find(c, id);
+  sdk_peer before, after;
+  CHECK(source_at(o, 0u, &before) && before.active);
+  ask_to_leave(o, 0u);
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  do {
+    usleep(5000);
+    CHECK(source_at(o, 0u, &after));
+  } while (after.rank.leaves && sdk_now_ms() < deadline);
+  CHECK(after.active && after.rank.seated_at == before.rank.seated_at && after.rank.stays_until > 0u);
+  /* Now another one has everything too */
+  uint32_t had = info_of(c, id).done_blocks;
+  snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)pudn_session_peer_port(b));
+  CHECK(pudn_session_add_peer(c, id, address) == PUDN_SDK_OK);
+  deadline = sdk_now_ms() + WAIT_MS;
+  while ((!source_at(o, 1u, &after) || after.gave_at == 0u) && sdk_now_ms() < deadline) {
+    usleep(5000);
+  }
+  ask_to_leave(o, 0u);
+  do {
+    usleep(1000);
+    CHECK(source_at(o, 0u, &after));
+  } while (after.active && after.rank.seated_at == before.rank.seated_at && sdk_now_ms() < deadline);
+  CHECK(!after.active || after.rank.seated_at != before.rank.seated_at);
+  CHECK(after.failures == 0u && !after.banned && info_of(c, id).done_blocks >= had);
+  sdk_object_release(o);
+  pudn_session_set_limits(a, 0u, 0u);
+  pudn_session_set_limits(b, 0u, 0u);
+  (void)wait_state(c, id, PUDN_STATE_SEEDING);
+  expect_same(c, id, "folder/deep/big.bin", "deep/big.bin");
+  free(link);
+  free(link_b);
+  pudn_session_close(c);
+  pudn_session_close(b);
+  pudn_session_close(a);
+}
+
+/* More slow sources than connections, and one fast source that is heard of last */
+static void test_crowded_out(void) {
+  enum { SLOW = SDK_MAX_WORKERS + 2 };
+  pudn_session *slow[SLOW];
+  char ids[SLOW][PUDN_SDK_ID_BYTES], fast_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES];
+  char address[32];
+  char *link = NULL;
+  for (uint32_t i = 0u; i < SLOW; ++i) {
+    char name[32];
+    snprintf(name, sizeof(name), "crowd-%u", (unsigned)i);
+    slow[i] = start(name, 40000u, NULL);
+    char *own = share(slow[i], "folder", ids[i]);
+    link = link != NULL ? link : own;
+    if (link != own) {
+      free(own);
+    }
+  }
+  pudn_session *fast = start("crowd-fast", 0u, NULL);
+  free(share(fast, "folder", fast_id));
+  pudn_session *c = start("crowd-c", 0u, NULL);
+  CHECK(pudn_session_add_link(c, link, NULL, id) == PUDN_SDK_OK);
+  for (uint32_t i = 1u; i <= SLOW; ++i) {
+    snprintf(address, sizeof(address), "127.0.0.1:%u", (unsigned)pudn_session_peer_port(i < SLOW ? slow[i] : fast));
+    CHECK(pudn_session_add_peer(c, id, address) == PUDN_SDK_OK);
+  }
+  pudn_object_info info = wait_state(c, id, PUDN_STATE_SEEDING);
+  CHECK(info_of(fast, fast_id).uploaded_bytes > info.total_bytes / 4u);
+  expect_same(c, id, "folder/deep/big.bin", "deep/big.bin");
+  free(link);
+  pudn_session_close(c);
+  pudn_session_close(fast);
+  for (uint32_t i = 0u; i < SLOW; ++i) {
+    pudn_session_close(slow[i]);
+  }
+}
+
 /* b takes only one file and stays partial; c then gets that file from b alone */
 static void test_selection_and_swarm(void) {
   char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES], third[PUDN_SDK_ID_BYTES];
@@ -2117,6 +2346,9 @@ int main(int argc, char **argv) {
     { "transfer, pause, restart, remove", test_transfer_and_restart },
     { "file selection and partial seeding", test_selection_and_swarm },
     { "blocks by how many hold them", test_choice }, { "the rarest block first", test_rarest },
+    { "the fastest sources get the places", test_rank }, { "an untried source gets its turn", test_rank_untried },
+    { "addresses where nobody answers", test_rank_dead },
+    { "a source makes room, or is needed", test_make_room }, { "a fast source behind many slow ones", test_crowded_out },
     { "what a session did, block by block", test_activity },
     { "only what changed among many objects", test_changes }, { "new objects after a crash", test_added_file },
     { "gateway access and early seek", test_gateway },

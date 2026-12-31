@@ -40,6 +40,7 @@
 #define RELAY_SOON_MS 2000u
 #define VERIFY_ROUNDS 3
 #define STEP_MS 100
+#define RANK_EVERY_MS 1000u         /* How often the sources of a full download are compared */
 #define GREETING_BYTES 65536u       /* Answers to a greeting, for how long to wait */
 
 typedef struct {
@@ -71,6 +72,7 @@ typedef struct {
 typedef struct {
   sdk_object *object;
   const sdk_peer *peer;
+  uint32_t slot;                    /* Its place among the sources, the same as long as it is active */
   uint8_t *data;
   size_t cap;
   uint8_t *map;
@@ -273,6 +275,40 @@ static int32_t is_over(void *object) {
   return sdk_object_stopped(o) || is_complete(o);
 }
 
+/* No other connected source has what this one has, and it is missing. The object is locked. */
+static int is_needed(const pull_job *job) {
+  const sdk_object *o = job->object;
+  for (uint32_t b = 0u; b < o->desc->block_count; ++b) {
+    if (job->counted[b] && !o->have[b] && o->want[b] && sdk_choice_holders(o->choice, b) == 1u) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+/* The source was asked to make room for another, and can */
+static int is_let_go(const pull_job *job) {
+  sdk_object *o = job->object;
+  pthread_mutex_lock(&o->lock);
+  sdk_rank *rank = &o->peers[job->slot].rank;
+  if (rank->leaves && is_needed(job)) {
+    sdk_rank_stay(rank, sdk_now_ms());
+  }
+  int leaves = rank->leaves;
+  pthread_mutex_unlock(&o->lock);
+  return leaves;
+}
+
+/* Nothing more is to come from this source, now or at all */
+static int32_t is_done_with(void *pull) {
+  const pull_job *job = (const pull_job *)pull;
+  return is_over(job->object) || is_let_go(job);
+}
+
+static void wait_at_most(const pull_job *job, uint32_t ms) {
+  pudn_net_set_deadline(ms, is_done_with, (void *)(uintptr_t)job);
+}
+
 /* The source has nothing to give for a block it was asked for */
 static void note_unanswered(const pull_job *job, uint32_t block) {
   sdk_activity_note(job->object, ACTIVITY_UNANSWERED, (activity_facts) { .party = job->peer->number, .index = block });
@@ -319,6 +355,7 @@ static int32_t accept_block(const pull_job *job, uint32_t block, const uint8_t *
   for (uint32_t i = 0u; i < o->peer_count; ++i) {
     if (o->peers[i].number == job->peer->number) {
       o->peers[i].gave_at = sdk_now_ms();
+      sdk_rank_gave(&o->peers[i].rank, len);
       o->peers[i].failures = 0u; /* A bad line is no reason to wait longer for a source that delivers */
     }
   }
@@ -341,9 +378,9 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
   int maps = 0;                     /* Questions for the map that are open */
   int32_t rc = PUDN_SDK_OK;
   window_open(&w, o->desc->max_block_bytes);
-  while (rc == PUDN_SDK_OK && !sdk_object_stopped(o)) {
+  while (rc == PUDN_SDK_OK && !sdk_object_stopped(o) && !is_let_go(job)) {
     uint32_t block = 0u;
-    pudn_net_set_deadline(pudn_net_wait_ms(job->cap), is_over, o);
+    wait_at_most(job, pudn_net_wait_ms(job->cap));
     while (rc == PUDN_SDK_OK && w.open < w.size && pick_block(o, map, &seed, &w, &block)) {
       window_ask(&w, block);
       sdk_activity_note(o, ACTIVITY_ASK, (activity_facts) { .party = job->peer->number, .index = block, .size = w.size });
@@ -356,7 +393,7 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
     }
     if (!heard) {
       heard = 1;
-      pudn_net_set_deadline(pudn_net_wait_ms(GREETING_BYTES), is_over, o);
+      wait_at_most(job, pudn_net_wait_ms(GREETING_BYTES));
       rc = sdk_peer_hear(o, conn, job->peer->kind, map, o->desc->block_count);
       if (rc == PUDN_SDK_OK) {
         note_connected(job);
@@ -480,6 +517,7 @@ static void finish_peer(sdk_object *o, uint32_t slot, int32_t rc, uint64_t delay
   uint64_t now = sdk_now_ms();
   p->retry_at = now + (rc == PUDN_SDK_OK ? delay : retry_wait(p, rc, now));
   p->active = 0;
+  sdk_rank_leave(&p->rank, now);
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
 }
@@ -514,7 +552,7 @@ static int32_t pull_wire(const pull_job *job) {
   int32_t rc = PUDN_SDK_OK;
   pudn_net_set_pacer(sdk_peer_pace, o->session);
   if (heard) {
-    pudn_net_set_deadline(pudn_net_wait_ms(GREETING_BYTES), is_over, o);
+    wait_at_most(job, pudn_net_wait_ms(GREETING_BYTES));
     if (sdk_peer_hear(o, &conn, job->peer->kind, job->map, o->desc->block_count) != PUDN_SDK_OK) {
       close(conn.fd); /* It was kept too long */
       heard = 0;
@@ -529,7 +567,7 @@ static int32_t pull_wire(const pull_job *job) {
       pudn_net_set_pacer(NULL, NULL);
       return rc;
     }
-    pudn_net_set_deadline(pudn_net_wait_ms(GREETING_BYTES), is_over, o);
+    wait_at_most(job, pudn_net_wait_ms(GREETING_BYTES));
     memset(job->map, 1, o->desc->block_count);
     rc = relayed && sdk_mirror_meet(mirror, conn.tx_key) ? PUDN_SDK_ERR_NOT_FOUND : sdk_peer_greet(o, &conn, job->peer->kind);
   }
@@ -617,7 +655,7 @@ static int32_t read_web_block(const pull_job *job, sdk_web *web, uint32_t block,
       rc = PUDN_SDK_ERR_NET;
       break;
     }
-    pudn_net_set_deadline(until - now < patient_ms ? (uint32_t)(until - now) : patient_ms, is_over, o);
+    wait_at_most(job, until - now < patient_ms ? (uint32_t)(until - now) : patient_ms);
     rc = sdk_web_read(web, job->data + at, left < WEB_CHUNK_BYTES ? left : WEB_CHUNK_BYTES, &got);
     *silent = rc != PUDN_SDK_OK && pudn_net_is_expired() && sdk_now_ms() < until;
     sdk_peer_pace(o->session, 0, got);
@@ -644,7 +682,7 @@ static int32_t pull_web(const pull_job *job) {
   if (rc == PUDN_SDK_OK) {
     note_connected(job);
   }
-  while (rc == PUDN_SDK_OK && !is_over(o) && sdk_now_ms() - useful_at < WORKER_IDLE_MS) {
+  while (rc == PUDN_SDK_OK && !is_over(o) && !is_let_go(job) && sdk_now_ms() - useful_at < WORKER_IDLE_MS) {
     uint32_t block = 0u;
     if (!pick_block(o, job->map, &seed, &line, &block)) {
       nap(o, STEP_MS);
@@ -718,9 +756,11 @@ static void *worker_main(void *arg) {
   uint8_t *data = (uint8_t *)malloc(cap);
   uint8_t *map = (uint8_t *)calloc(o->desc->block_count, 1u);
   uint8_t *counted = (uint8_t *)calloc(o->desc->block_count, 1u);
-  const pull_job pull = { o, &peer, data, cap, map, counted, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u) };
+  const pull_job pull = { o, &peer, job.slot, data, cap, map, counted, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u) };
   sdk_activity_note(o, ACTIVITY_DIAL, (activity_facts) { .party = peer.number });
   int32_t rc = data != NULL && map != NULL && counted != NULL ? source_of(peer.kind)->pull(&pull) : PUDN_SDK_ERR_OOM;
+  /* One that made room did not fail, whatever the end of its connection looked like */
+  rc = rc == PUDN_SDK_ERR_NET && counted != NULL && is_let_go(&pull) ? PUDN_SDK_OK : rc;
   if (map != NULL && counted != NULL) {
     memset(map, 0, o->desc->block_count);
     count_holder(&pull);
@@ -739,21 +779,41 @@ static void *worker_main(void *arg) {
   return NULL;
 }
 
-/* Claim a peer that is free, trusted, and due for another try */
-static int claim_peer(sdk_object *o, uint32_t *slot) {
-  uint64_t now = sdk_now_ms();
-  int found = 0;
-  pthread_mutex_lock(&o->lock);
-  for (uint32_t i = 0u; !found && i < o->peer_count; ++i) {
+/* The sources as the ranking sees them: free, trusted, and due for another try, or not. The object is locked. */
+static uint32_t list_candidates(sdk_object *o, uint64_t now, sdk_candidate all[SDK_MAX_PEERS]) {
+  for (uint32_t i = 0u; i < o->peer_count; ++i) {
     sdk_peer *p = &o->peers[i];
-    if (!p->active && !p->banned && p->retry_at <= now) {
-      p->active = 1;
-      *slot = i;
-      found = 1;
-    }
+    all[i] = (sdk_candidate) { &p->rank, !p->active && !p->banned && p->retry_at <= now, p->failures > 0u };
+  }
+  return o->peer_count;
+}
+
+/* Claim the source that deserves a connection most */
+static int claim_peer(sdk_object *o, uint32_t *slot) {
+  sdk_candidate all[SDK_MAX_PEERS];
+  uint64_t now = sdk_now_ms();
+  pthread_mutex_lock(&o->lock);
+  uint32_t count = list_candidates(o, now, all);
+  uint32_t next = sdk_rank_next(all, count, now);
+  if (next < count) {
+    o->peers[next].active = 1;
+    sdk_rank_seat(&o->peers[next].rank, now);
+    *slot = next;
   }
   pthread_mutex_unlock(&o->lock);
-  return found;
+  return next < count;
+}
+
+/* With every connection in use, the slowest sources make room for others that wait */
+static void rank_peers(sdk_object *o) {
+  sdk_candidate all[SDK_MAX_PEERS];
+  uint64_t now = sdk_now_ms();
+  pthread_mutex_lock(&o->lock);
+  if (now - o->ranked_at >= RANK_EVERY_MS) {
+    o->ranked_at = now;
+    (void)sdk_rank_swap(all, list_candidates(o, now, all), SDK_MAX_WORKERS, now);
+  }
+  pthread_mutex_unlock(&o->lock);
 }
 
 static uint32_t worker_count(sdk_object *o) {
@@ -1046,6 +1106,7 @@ static void download_object(sdk_object *o) {
     }
     while (wanted > 0u && !sdk_object_stopped(o)) {
       start_workers(o);
+      rank_peers(o);
       nap(o, STEP_MS);
       count_missing(o, &wanted, &all);
     }
