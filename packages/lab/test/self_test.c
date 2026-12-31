@@ -537,6 +537,8 @@ static int child(const char *what) {
   }
 
   if (strcmp(what, "crash") == 0) {
+    /* The system ends the program, also when an instrument handles this signal */
+    (void)signal(SIGSEGV, SIG_DFL);
     (void)raise(SIGSEGV);
   }
 
