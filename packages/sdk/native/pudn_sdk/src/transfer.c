@@ -769,7 +769,7 @@ static int32_t look_for_place(void *user, int fd, const pudn_bundle_file *file) 
   p->cleaned += finding == LOCATION_FOUND;
   p->unchecked += finding == LOCATION_UNKNOWN;
   if (finding == LOCATION_UNKNOWN && p->object->location == PUDN_LOCATION_REMOVE) {
-    snprintf(p->refused, sizeof(p->refused), "Whether %s tells where it was taken could not be checked.",
+    snprintf(p->refused, sizeof(p->refused), "Whether %.89s tells where it was taken could not be checked.",
              strlen(file->rel_path) < 90u ? file->rel_path : "one of the files");
     return PUDN_PLAYER_ERR_INTEGRITY;
   }
