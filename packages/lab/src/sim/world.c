@@ -324,18 +324,56 @@ static void close_line(world *w, uint32_t index, int strike) {
   world_connect(w, c->a);
 }
 
-/* Which block to ask for next, or NOBODY */
-static uint32_t choose_block(world *w, uint32_t index, int also_asked) {
-  const connection *c = &w->connections[index];
-  const sim_node *a = &w->nodes[c->a];
+/* The block that the fewest connected sources hold, by chance among equals, or NOBODY */
+static uint32_t choose_rarest(world *w, uint32_t index, int also_asked) {
+  const sim_node *a = &w->nodes[w->connections[index].a];
   const uint64_t *map = map_of(w, index);
   const uint64_t *mine = mine_of(w, index);
-  uint32_t start = w->scenario->order == ORDER_SEQUENTIAL ? 0u : lab_random_below(&w->choice_random, w->words);
   uint32_t best = NOBODY;
   uint32_t least = UINT32_MAX;
-  uint32_t tries = w->scenario->order == ORDER_RAREST ? 6u : 1u;
+  uint32_t equals = 0u;
 
-  for (uint32_t i = 0u; i < w->words && tries > 0u; ++i) {
+  for (uint32_t word = 0u; word < w->words; ++word) {
+    uint64_t open = map[word] & ~a->have[word] & ~mine[word] & (also_asked ? ~0ull : ~a->asked[word]);
+
+    for (; open != 0u; open &= open - 1u) {
+      uint32_t block = word * 64u + (uint32_t)__builtin_ctzll(open);
+      uint32_t copies = 0u;
+
+      for (uint32_t j = 0u; j < a->held_count; ++j) {
+        copies += (uint32_t)bit_get(map_of(w, a->held[j]), block);
+      }
+
+      if (copies > least) {
+        continue;
+      }
+
+      equals = copies < least ? 1u : equals + 1u;
+      least = copies;
+
+      if (equals == 1u || lab_random_below(&w->choice_random, equals) == 0u) {
+        best = block;
+      }
+    }
+  }
+
+  return best;
+}
+
+/* Which block to ask for next, or NOBODY */
+static uint32_t choose_block(world *w, uint32_t index, int also_asked) {
+  const sim_node *a = &w->nodes[w->connections[index].a];
+  const uint64_t *map = map_of(w, index);
+  const uint64_t *mine = mine_of(w, index);
+
+  if (w->scenario->order == ORDER_RAREST) {
+    return choose_rarest(w, index, also_asked);
+  }
+
+  int by_chance = w->scenario->order == ORDER_RANDOM;
+  uint32_t start = by_chance ? lab_random_below(&w->choice_random, w->words) : 0u;
+
+  for (uint32_t i = 0u; i < w->words; ++i) {
     uint32_t word = (start + i) % w->words;
     uint64_t open = map[word] & ~a->have[word] & ~mine[word] & (also_asked ? ~0ull : ~a->asked[word]);
 
@@ -343,29 +381,17 @@ static uint32_t choose_block(world *w, uint32_t index, int also_asked) {
       continue;
     }
 
-    if (w->scenario->order != ORDER_SEQUENTIAL) {
+    if (by_chance) {
       uint32_t by = lab_random_below(&w->choice_random, 64u);
       uint64_t upper = open >> by << by;
 
       open = upper != 0u ? upper : open;
     }
 
-    uint32_t block = word * 64u + (uint32_t)__builtin_ctzll(open);
-    uint32_t copies = 0u;
-
-    for (uint32_t j = 0u; tries > 1u && j < a->held_count; ++j) {
-      copies += (uint32_t)bit_get(map_of(w, a->held[j]), block);
-    }
-
-    if (copies < least) {
-      least = copies;
-      best = block;
-    }
-
-    --tries;
+    return word * 64u + (uint32_t)__builtin_ctzll(open);
   }
 
-  return best;
+  return NOBODY;
 }
 
 static void ask(world *w, uint32_t index, int also_asked) {
