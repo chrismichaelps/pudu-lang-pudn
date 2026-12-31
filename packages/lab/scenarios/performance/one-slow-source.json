@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "one-slow-source",
+  "title": "Forty peers and one slow source",
+  "category": "performance",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 3600000,
+  "object": { "size": 16777216, "blockSize": 65536, "order": "rarest" },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "upload": 500000 },
+    { "group": "people", "roles": [ "peer" ], "count": 40 }
+  ],
+  "topology": { "kind": "partial-mesh", "degree": 8 },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 40 }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "real-distant-and-uneven",
+  "title": "A transfer over a distant line whose delay varies",
+  "category": "network",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "implementation": "pudn" },
+    { "group": "consumer", "roles": [ "consumer" ], "implementation": "pudn" }
+  ],
+  "links": [
+    { "with": { "latencyMs": 300, "jitterMs": 60, "loss": 0.005 } }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

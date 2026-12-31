@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "real-loss-ten-percent",
+  "title": "A transfer over a line that loses one packet in ten",
+  "category": "network",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 120000,
+  "object": { "size": 1048576, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "implementation": "pudn" },
+    { "group": "consumer", "roles": [ "consumer" ], "implementation": "pudn" }
+  ],
+  "links": [
+    { "with": { "latencyMs": 20, "loss": 0.1 } }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

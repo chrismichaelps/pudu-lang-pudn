@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "half-the-crowd-crashes",
+  "title": "Half of a thousand peers crash at once and come back",
+  "category": "recovery",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 3600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "count": 5 },
+    { "group": "people", "roles": [ "peer" ], "count": 1000 }
+  ],
+  "topology": { "kind": "partial-mesh", "degree": 8 },
+  "links": [
+    { "profile": "residential" }
+  ],
+  "faults": [
+    { "action": "crash", "group": "people", "share": 0.5, "atMs": 1500, "forMs": 5000 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "honest-restart" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1000 }
+  ]
+}
