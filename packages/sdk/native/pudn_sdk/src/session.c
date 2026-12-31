@@ -216,6 +216,7 @@ static void release_session(pudn_session *s) {
   sdk_changes_close(&s->changes);
   pthread_mutex_destroy(&s->pace_lock);
   sdk_mirror_close(&s->mirror);
+  pthread_mutex_destroy(&s->own_host.lock);
   sdk_gate_destroy(&s->gate);
   pthread_mutex_destroy(&s->save_lock);
   pthread_cond_destroy(&s->idle);
@@ -249,6 +250,7 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   pthread_mutex_init(&s->save_lock, NULL);
   pthread_mutex_init(&s->pace_lock, NULL);
   sdk_mirror_open(&s->mirror);
+  pthread_mutex_init(&s->own_host.lock, NULL);
   sdk_gate_init(&s->gate);
   pthread_cond_init(&s->idle, NULL);
   s->lock_fd = -1;
@@ -795,6 +797,12 @@ int32_t pudn_session_descriptor(pudn_session *s, const char *id, char **out) {
 }
 
 /* Address of one file for a player; an empty file picks the main media */
+/* Where a player on this machine finds the content, up to the name of a file */
+void sdk_object_stream(const sdk_object *o, pudn_buf *url) {
+  const pudn_session *s = o->session;
+  pudn_buf_printf(url, "http://%s:%u/stream/%s/%s/", PUDN_PLAYER_LOOPBACK_HOST, (unsigned)s->gateway_port, s->stream_token, o->id);
+}
+
 int32_t pudn_session_stream_url(pudn_session *s, const char *id, const char *file, char **out) {
   pudn_buf url = { NULL, 0u, 0u, 0 };
   sdk_object *o = find_ready(s, id);
@@ -807,12 +815,20 @@ int32_t pudn_session_stream_url(pudn_session *s, const char *id, const char *fil
     known |= strcmp(o->desc->files[i].rel_path, path) == 0;
   }
   if (known) {
-    pudn_buf_printf(&url, "http://%s:%u/stream/%s/%s/", PUDN_PLAYER_LOOPBACK_HOST, (unsigned)s->gateway_port, s->stream_token, o->id);
+    sdk_object_stream(o, &url);
     pudn_percent_encode(&url, path, 1);
   }
   sdk_object_release(o);
   *out = url.data;
   return !known ? PUDN_SDK_ERR_ARG : url.failed ? PUDN_SDK_ERR_OOM : PUDN_SDK_OK;
+}
+
+char *sdk_object_place(sdk_object *o) {
+  pthread_mutex_lock(&o->lock);
+  const char *path = o->part != NULL ? o->part : o->path;
+  char *copy = path != NULL ? sdk_strdup(path) : NULL;
+  pthread_mutex_unlock(&o->lock);
+  return copy;
 }
 
 /* Where the content is now, finished or not */
@@ -821,10 +837,7 @@ int32_t pudn_session_path(pudn_session *s, const char *id, char **out) {
   if (o == NULL) {
     return PUDN_SDK_ERR_NOT_FOUND;
   }
-  pthread_mutex_lock(&o->lock);
-  const char *path = o->part != NULL ? o->part : o->path;
-  *out = path != NULL ? sdk_strdup(path) : NULL;
-  pthread_mutex_unlock(&o->lock);
+  *out = sdk_object_place(o);
   sdk_object_release(o);
   return *out != NULL ? PUDN_SDK_OK : PUDN_SDK_ERR_NOT_FOUND;
 }

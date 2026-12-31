@@ -137,6 +137,14 @@ typedef struct sdk_object {
   uint64_t changed_at;
 } sdk_object;
 
+/* This machine's address on its network. Asking the system is slow beside writing a link, so an answer serves for a while */
+typedef struct {
+  pthread_mutex_t lock;
+  char host[PUDN_NET_HOST_BYTES];
+  int known;
+  uint64_t asked_at;                /* 0 for never */
+} sdk_own_host;
+
 /* One consumer of object bytes, remembering the last block it verified */
 typedef struct {
   sdk_object *object;
@@ -165,6 +173,7 @@ struct pudn_session {
   _Atomic uint32_t callers;
   sdk_activity *activity;
   sdk_changes changes;
+  sdk_own_host own_host;
 
   char *state_dir;
   char *download_dir;
@@ -249,6 +258,8 @@ int32_t sdk_object_read_block(sdk_object *o, uint32_t block, uint8_t *out);
 int32_t sdk_reader_read(void *user, uint64_t offset, size_t len, uint8_t *out);
 void sdk_reader_free(sdk_reader *reader);
 void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind);
+char *sdk_object_place(sdk_object *o); /* The caller frees it */
+void sdk_object_stream(const sdk_object *o, pudn_buf *url);
 void sdk_object_put(pudn_buf *buf, sdk_object *o); /* As JSON, for whoever shows it */
 void sdk_object_info(sdk_object *o, pudn_object_info *out);
 void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link);

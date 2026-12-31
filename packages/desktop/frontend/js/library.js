@@ -365,18 +365,24 @@ function renew(row, item) {
 
 const known = { at: 0, epoch: '', arriving: null };
 
+const NOTHING = { at: 0, epoch: '', fresh: true, more: false, removed: [], objects: [] };
+
 /* Asks what is different until nothing is left to tell */
 async function catchUp() {
+  let problem;
   let update;
   let moved = false;
   do {
-    update = await call('changes', { since: known.at, epoch: known.epoch });
+    const told = await call('changes', { since: known.at, epoch: known.epoch });
+    problem = told.problem;
+    update = problem ? NOTHING : JSON.parse(told.changes);
     if (update.fresh) known.arriving = new Set();
     for (const id of update.removed) {
       moved ||= rows.has(id);
       drop(id);
     }
-    for (const item of update.items) {
+    for (const object of update.objects) {
+      const item = { ...object, peers: object.peersActive };
       known.arriving?.add(item.id);
       const row = rows.get(item.id);
       if (row) renew(row, item);
@@ -401,7 +407,7 @@ async function catchUp() {
     if (row.stale && wantsFiles(row)) refreshFiles(row);
     else if (!pictureOf(row.item)) findPicture(row);
   }
-  return update.problem;
+  return problem;
 }
 
 /* One after another, so that no older answer arrives after a newer one */

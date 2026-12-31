@@ -76,18 +76,19 @@ static void put_text(pudn_buf *buf, const char *key, const char *value) {
 void sdk_object_put(pudn_buf *buf, sdk_object *o) {
   pudn_object_info i;
   pudn_buf link = { NULL, 0u, 0u, 0 };
-  char *path = NULL;
-  char *url = NULL;
+  pudn_buf url = { NULL, 0u, 0u, 0 };
   sdk_object_info(o, &i);
   (void)sdk_object_link(o, &link);
-  (void)pudn_session_path(o->session, i.id, &path);
-  (void)pudn_session_stream_url(o->session, i.id, NULL, &url);
+  char *path = sdk_object_place(o);
+  if (sdk_object_is_ready(o)) {
+    sdk_object_stream(o, &url);
+  }
   pudn_buf_printf(buf, "{\"id\":\"%s\",\"number\":%u,\"state\":\"%s\"", i.id, o->work, pudn_state_name(i.state));
   put_text(buf, "name", i.name);
   put_text(buf, "objectId", i.object_id);
   put_text(buf, "link", link.data != NULL ? link.data : "");
   put_text(buf, "path", path != NULL ? path : "");
-  put_text(buf, "streamUrl", url != NULL ? url : "");
+  put_text(buf, "streamUrl", url.data != NULL ? url.data : "");
   put_text(buf, "error", i.error);
   put_text(buf, "publisherKey", i.publisher_key);
   pudn_buf_printf(buf, ",\"signed\":%s,\"downloaded\":%s,\"totalBytes\":%llu,\"doneBytes\":%llu,\"blockCount\":%u,\"doneBlocks\":%u,"
@@ -98,8 +99,8 @@ void sdk_object_put(pudn_buf *buf, sdk_object *o) {
                   (unsigned long long)i.down_rate, (unsigned long long)i.up_rate, (unsigned long long)i.uploaded_bytes,
                   sdk_location_name(i.location), i.cleaned_files, i.unchecked_files);
   pudn_buf_free(&link);
+  pudn_buf_free(&url);
   free(path);
-  free(url);
 }
 
 static int32_t take_buf(pudn_buf *buf, char **out) {

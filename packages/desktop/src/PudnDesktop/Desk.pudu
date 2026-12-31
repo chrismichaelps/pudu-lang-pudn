@@ -127,20 +127,19 @@ fn listed(desk: &Desk) -> Result[Array[Wire.Item], Str] {
   Ok(objects.map(|info: Model.ObjectInfo| Wire.itemOf(&info)))
 }
 
-/** The items that are different since an earlier answer; begin with `0` and an empty `epoch`. */
+/** What is different since an earlier answer, as the engine tells it; begin with `0` and an empty `epoch`. */
 @since("0.1.0")
 export fn changes(desk: &Desk, since: Int, epoch: Str) -> Wire.Update {
   match changed(desk, since, epoch) {
-    case Ok(update) => update
-    case Err(problem) => Wire.Update{epoch: "", at: 0, fresh: true, more: false, removed: [], items: [], problem: problem}
+    case Ok(text) => Wire.Update{changes: text, problem: ""}
+    case Err(problem) => Wire.Update{changes: "", problem: problem}
   }
 }
 
-fn changed(desk: &Desk, since: Int, epoch: Str) -> Result[Wire.Update, Str] {
+fn changed(desk: &Desk, since: Int, epoch: Str) -> Result[Str, Str] {
   let session = held(desk)?
-  let found = told(Session.changes(&session, since, epoch))?
 
-  Ok(Wire.updateOf(&found))
+  told(Session.changesText(&session, since, epoch))
 }
 
 /** Files of one item; none until they are known. */

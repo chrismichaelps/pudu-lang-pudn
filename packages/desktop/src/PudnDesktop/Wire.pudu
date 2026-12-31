@@ -7,7 +7,7 @@ module PudnDesktop.Wire
 
 import Std.Desktop.Shape {Describe}
 import Std.Json {Decode, Encode}
-import PudnSdk.Model {Changes, FileInfo, ObjectInfo}
+import PudnSdk.Model {FileInfo, ObjectInfo}
 
 /**
  * @PudnDesktop.Wire.Item — one row of the library; rates are bytes per second
@@ -18,7 +18,6 @@ import PudnSdk.Model {Changes, FileInfo, ObjectInfo}
 @since("0.1.0")
 export type Item = {
   id: Str,
-  number: Int,
   objectId: Str,
   state: Str,
   name: Str,
@@ -52,22 +51,9 @@ export type FileItem = {
   streamUrl: Str
 } derives Encode, Decode, Describe
 
-/**
- * @PudnDesktop.Wire.Update — the items that are different since an earlier answer, or the `problem` that keeps the library from opening
- *
- * `fresh` replaces everything told before, and `more` means that another part is ready at once.
- */
-
+/** @PudnDesktop.Wire.Update — the engine's `changes` as JSON for the page to read, or the `problem` that keeps the library from opening */
 @since("0.1.0")
-export type Update = {
-  epoch: Str,
-  at: Int,
-  fresh: Bool,
-  more: Bool,
-  removed: Array[Str],
-  items: Array[Item],
-  problem: Str
-} derives Encode, Decode, Describe
+export type Update = { changes: Str, problem: Str } derives Encode, Decode, Describe
 
 /** @PudnDesktop.Wire.Library — every item, or the `problem` that keeps the library from opening */
 @since("0.1.0")
@@ -134,7 +120,6 @@ export type Choice = { dialog: Str } derives Decode, Describe
 export fn itemOf(info: &ObjectInfo) -> Item {
   Item {
     id: info.id,
-    number: info.number,
     objectId: info.objectId,
     state: info.state,
     name: info.name,
@@ -152,20 +137,6 @@ export fn itemOf(info: &ObjectInfo) -> Item {
     uploadRate: info.uploadRate,
     cleanedFiles: info.cleanedFiles,
     uncheckedFiles: info.uncheckedFiles
-  }
-}
-
-/** What the page is told of `changes`. */
-@since("0.1.0")
-export fn updateOf(changes: &Changes) -> Update {
-  Update {
-    epoch: changes.epoch,
-    at: changes.at,
-    fresh: changes.fresh,
-    more: changes.more,
-    removed: changes.removed,
-    items: changes.objects.map(|info: ObjectInfo| itemOf(&info)),
-    problem: ""
   }
 }
 

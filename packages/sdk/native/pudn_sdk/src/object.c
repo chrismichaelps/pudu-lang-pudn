@@ -763,9 +763,27 @@ static void add_link_peer(pudn_parsed_uri *link, const char *address) {
   }
 }
 
+#define OWN_HOST_MS 2000u
+
+static int own_host(pudn_session *s, char host[PUDN_NET_HOST_BYTES]) {
+  sdk_own_host *own = &s->own_host;
+  uint64_t now = sdk_now_ms();
+  pthread_mutex_lock(&own->lock);
+  if (own->asked_at == 0u || now - own->asked_at >= OWN_HOST_MS) {
+    own->known = pudn_net_lan_address(own->host) == PUDN_PLAYER_OK;
+    own->asked_at = now;
+  }
+  int known = own->known;
+  if (known) {
+    memcpy(host, own->host, sizeof(own->host));
+  }
+  pthread_mutex_unlock(&own->lock);
+  return known;
+}
+
 /* How others reach whatever this session has to give */
 void sdk_object_ways(sdk_object *o, pudn_parsed_uri *link) {
-  const pudn_session *s = o->session;
+  pudn_session *s = o->session;
   pudn_endpoint self;
   char text[PUDN_NET_ENDPOINT_BYTES];
   link->peer_count = 0u;
@@ -782,7 +800,7 @@ void sdk_object_ways(sdk_object *o, pudn_parsed_uri *link) {
     self.port = s->peer_port;
     snprintf(self.host, sizeof(self.host), "%s", PUDN_PLAYER_LOOPBACK_HOST);
   }
-  if (s->local_only || pudn_net_lan_address(self.host) == PUDN_PLAYER_OK) {
+  if (s->local_only || own_host(s, self.host)) {
     pudn_endpoint_format(&self, text);
     add_link_peer(link, text);
   }

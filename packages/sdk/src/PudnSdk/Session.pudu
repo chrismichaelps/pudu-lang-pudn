@@ -167,13 +167,20 @@ export fn list(session: &Session) -> Result[Array[ObjectInfo], SdkError] {
 
 @since("0.1.0")
 export fn changes(session: &Session, since: Int, epoch: Str) -> Result[Changes, SdkError] {
-  acceptable(&[epoch])?
-  let Some(from) = convertInteger[UInt64](since) else { return Err(Problem.problem(Problem.InvalidInput, "a change number cannot be negative")) }
-  let text = Engine.takeText(unsafe(foreign) { Engine.changesJson(session.handle, from, epoch) })?
+  let text = changesText(session, since, epoch)?
   let decoded: Result[Changes, Json.DecodeError] = Changes.decode(&parsed(text)?)
   let Ok(found) = decoded else { return Err(unreadable()) }
 
   Ok(found)
+}
+
+/** The answer of `changes` as JSON, for a program that hands it on without reading it. */
+@since("0.1.0")
+export fn changesText(session: &Session, since: Int, epoch: Str) -> Result[Str, SdkError] {
+  acceptable(&[epoch])?
+  let Some(from) = convertInteger[UInt64](since) else { return Err(Problem.problem(Problem.InvalidInput, "a change number cannot be negative")) }
+
+  Engine.takeText(unsafe(foreign) { Engine.changesJson(session.handle, from, epoch) })
 }
 
 /** Current report of one object. */
