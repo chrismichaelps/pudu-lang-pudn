@@ -33,7 +33,7 @@ fi
 ENGINE=()
 for name in "${SOURCES[@]}"; do ENGINE+=("${PLAYER_DIR}/src/${name}.c"); done
 while IFS= read -r file; do ENGINE+=("${file}"); done < <(find "${ACCEL_DIR}/src" -name '*.c' | sort)
-for name in storage location router tls web directory object activity websocket tunnel relay gate mirror invite notice circle drop talk channel peer courier finder transfer persist gateway session flat; do ENGINE+=("${SDK_DIR}/src/${name}.c"); done
+for name in storage location router tls web directory object activity websocket tunnel relay gate mirror choice invite notice circle drop talk channel peer courier finder transfer persist gateway session flat; do ENGINE+=("${SDK_DIR}/src/${name}.c"); done
 INCLUDES=(-I"${SDK_DIR}/include" -I"${SDK_DIR}/src" -I"${PLAYER_DIR}/include" -I"${ACCEL_DIR}/include")
 
 mkdir -p "${OUT_DIR}/obj"

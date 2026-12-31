@@ -17,6 +17,7 @@
 #include "directory.h"
 #include "gate.h"
 #include "mirror.h"
+#include "choice.h"
 #include "location.h"
 #include "pudn_format.h"
 #include "pudn_http.h"
@@ -104,6 +105,7 @@ typedef struct sdk_object {
   uint8_t *in_flight;               /* How many workers asked for each block */
   uint64_t *asked_at;               /* When each block was last asked for */
   uint8_t *want;                    /* 0 for blocks only unselected files use */
+  sdk_choice *choice;               /* Follows have, want and in_flight, see sdk_object_sort */
   uint32_t done_blocks;
   uint64_t done_bytes;
   uint64_t hashed_bytes;
@@ -234,6 +236,8 @@ int sdk_object_is_offered(sdk_object *o);
 uint32_t sdk_object_read_ahead(const sdk_object *o);
 void sdk_object_select(sdk_object *o, const uint32_t *files, uint32_t count);
 int sdk_object_mark(sdk_object *o, uint32_t block, int have);
+/* Under the lock of the object, after have, want or in_flight of a block changed */
+void sdk_object_sort(sdk_object *o, uint32_t block);
 int32_t sdk_object_find_block(const sdk_object *o, const char *digest, uint32_t *block);
 int32_t sdk_object_read_block(sdk_object *o, uint32_t block, uint8_t *out);
 int32_t sdk_reader_read(void *user, uint64_t offset, size_t len, uint8_t *out);
@@ -260,6 +264,9 @@ int32_t sdk_object_link(sdk_object *o, pudn_buf *out);
 int32_t sdk_peer_dial(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn);
 int32_t sdk_peer_descriptor(sdk_object *o, const sdk_peer *peer, pudn_secure_conn *conn, char **json, size_t *len);
 int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t cap);
+/* The two halves of it, for a question that goes out between others */
+int32_t sdk_peer_ask_map(sdk_object *o, pudn_secure_conn *conn);
+void sdk_peer_read_map(const uint8_t *bits, size_t len, uint8_t *map, size_t cap);
 int32_t sdk_peer_greet(sdk_object *o, pudn_secure_conn *conn, peer_kind kind);
 int32_t sdk_peer_hear(sdk_object *o, pudn_secure_conn *conn, peer_kind kind, uint8_t *map, size_t cap);
 void sdk_peer_serve(pudn_session *s, int fd, int relayed, sdk_pass pass);

@@ -64,6 +64,7 @@ void sdk_object_free(sdk_object *o) {
   free(o->in_flight);
   free(o->asked_at);
   free(o->want);
+  sdk_choice_free(o->choice);
   pthread_cond_destroy(&o->changed);
   pthread_mutex_destroy(&o->lock);
   free(o);
@@ -245,13 +246,15 @@ int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *js
   uint8_t *in_flight = (uint8_t *)calloc(desc->block_count, 1u);
   uint64_t *asked_at = (uint64_t *)calloc(desc->block_count, sizeof(*asked_at));
   uint8_t *want = (uint8_t *)malloc(desc->block_count);
+  sdk_choice *choice = sdk_choice_new(desc->block_count);
   pudn_parsed_uri uri;
-  if (index == NULL || have == NULL || in_flight == NULL || asked_at == NULL || want == NULL || pudn_publish_link(desc, json, len, &uri) != PUDN_PLAYER_OK) {
+  if (index == NULL || have == NULL || in_flight == NULL || asked_at == NULL || want == NULL || choice == NULL || pudn_publish_link(desc, json, len, &uri) != PUDN_PLAYER_OK) {
     free(index);
     free(have);
     free(in_flight);
     free(asked_at);
     free(want);
+    sdk_choice_free(choice);
     free(json);
     pudn_descriptor_free(desc);
     return PUDN_SDK_ERR_OOM;
@@ -273,6 +276,7 @@ int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *js
   o->asked_at = asked_at;
   memset(want, 1, desc->block_count);
   o->want = want;
+  o->choice = choice;
   o->json = json;
   o->json_len = len;
   o->desc = desc;
@@ -281,6 +285,7 @@ int32_t sdk_object_set_descriptor(sdk_object *o, pudn_descriptor *desc, char *js
       o->have[i] = 1u; /* An empty block is complete by definition */
       o->done_blocks++;
     }
+    sdk_object_sort(o, i);
   }
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
@@ -321,6 +326,10 @@ int sdk_object_is_offered(sdk_object *o) {
   return offered;
 }
 
+void sdk_object_sort(sdk_object *o, uint32_t block) {
+  sdk_choice_set(o->choice, block, o->have[block] || !o->want[block] ? CHOICE_NONE : o->in_flight[block] > 0u ? CHOICE_ASKED : CHOICE_FREE);
+}
+
 /* Returns whether that changed anything */
 int sdk_object_mark(sdk_object *o, uint32_t block, int have) {
   uint64_t len = o->desc->offsets[block + 1u] - o->desc->offsets[block];
@@ -337,6 +346,7 @@ int sdk_object_mark(sdk_object *o, uint32_t block, int have) {
     o->done_bytes -= len;
     changed = 1;
   }
+  sdk_object_sort(o, block);
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
   atomic_store(&o->session->dirty, 1);
@@ -365,6 +375,9 @@ void sdk_object_select(sdk_object *o, const uint32_t *files, uint32_t count) {
         o->want[b] = 1u;
       }
     }
+  }
+  for (uint32_t b = 0u; b < d->block_count; ++b) {
+    sdk_object_sort(o, b);
   }
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
@@ -447,6 +460,7 @@ static int32_t await_block(sdk_object *o, uint32_t block) {
   for (uint32_t i = block; i < o->desc->block_count && i <= block + sdk_object_read_ahead(o); ++i) {
     unselected |= !o->want[i]; /* Reading a file is a request for it */
     o->want[i] = 1u;
+    sdk_object_sort(o, i);
   }
   pthread_mutex_unlock(&o->lock);
   if (unselected) {

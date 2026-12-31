@@ -194,6 +194,131 @@ static void test_transfer_and_restart(void) {
   pudn_session_close(a);
 }
 
+/* The groups agree with a plain recount after every step, and the rarest is one that nothing free is rarer than */
+static void test_choice(void) {
+  enum { BLOCKS = 60, SOURCES = 20 };
+  sdk_choice *c = sdk_choice_new(BLOCKS);
+  uint8_t map[BLOCKS], held[SOURCES][BLOCKS];
+  choice_state states[BLOCKS];
+  uint32_t holders[BLOCKS] = { 0u };
+  uint32_t block = 0u, count = 1u, random = 5u;
+  CHECK(c != NULL);
+  memset(map, 1, sizeof(map));
+  memset(held, 0, sizeof(held));
+  for (uint32_t i = 0u; i < BLOCKS; ++i) {
+    states[i] = CHOICE_NONE;
+  }
+  CHECK(!sdk_choice_rarest(c, map, 0u, &block) && sdk_choice_asked(c, &count) != NULL && count == 0u);
+  for (uint32_t step = 0u; step < 20000u; ++step) {
+    random = random * 1664525u + 1013904223u;
+    uint32_t b = (random >> 8) % BLOCKS, s = (random >> 16) % SOURCES;
+    if (step % 3u == 0u) {
+      states[b] = (choice_state)((random >> 24) % 3u);
+      sdk_choice_set(c, b, states[b]);
+    } else {
+      (held[s][b] ? sdk_choice_lose : sdk_choice_gain)(c, b);
+      holders[b] += held[s][b] ? -1u : 1u;
+      held[s][b] ^= 1u;
+    }
+    map[(random >> 12) % BLOCKS] ^= 1u;
+    uint32_t least = UINT32_MAX, asked = 0u;
+    for (uint32_t i = 0u; i < BLOCKS; ++i) {
+      uint32_t rank = holders[i] == 0u ? SDK_CHOICE_HOLDERS + 1u : holders[i] < SDK_CHOICE_HOLDERS ? holders[i] : SDK_CHOICE_HOLDERS;
+      least = states[i] == CHOICE_FREE && map[i] && rank < least ? rank : least;
+      asked += states[i] == CHOICE_ASKED;
+      CHECK(sdk_choice_holders(c, i) == holders[i]);
+    }
+    int found = sdk_choice_rarest(c, map, random, &block);
+    CHECK(found == (least != UINT32_MAX));
+    if (found) {
+      uint32_t rank = holders[block] == 0u ? SDK_CHOICE_HOLDERS + 1u : holders[block] < SDK_CHOICE_HOLDERS ? holders[block] : SDK_CHOICE_HOLDERS;
+      CHECK(states[block] == CHOICE_FREE && map[block] && rank == least);
+    }
+    const uint32_t *list = sdk_choice_asked(c, &count);
+    uint32_t open = 0u;
+    for (uint32_t i = 0u; i < BLOCKS; ++i) {
+      open += states[i] != CHOICE_NONE;
+    }
+    CHECK(count == asked && sdk_choice_open(c) == open);
+    for (uint32_t i = 0u; i < count; ++i) {
+      CHECK(states[list[i]] == CHOICE_ASKED);
+    }
+  }
+  sdk_choice_free(c);
+}
+
+/* What two sources hold waits while there is something that only one of them does */
+static void test_rarest(void) {
+  char seed_id[PUDN_SDK_ID_BYTES], half_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES];
+  pudn_session *a = start("rare-a", 0u, NULL);
+  char *link = share(a, "folder", seed_id);
+  pudn_session *b = start("rare-b", 0u, NULL);
+  uint32_t big = 0u;
+  CHECK(pudn_session_add_link(b, link, NULL, half_id) == PUDN_SDK_OK);
+  while (info_of(b, half_id).block_count == 0u) {
+    usleep(10000);
+  }
+  CHECK(pudn_session_select(b, half_id, &big, 1u) == PUDN_SDK_OK);
+  (void)wait_state(b, half_id, PUDN_STATE_PARTIAL);
+  pudn_session_set_limits(a, 0u, 400000u);
+  pudn_session_set_limits(b, 0u, 400000u);
+  char *link_b = NULL;
+  CHECK(pudn_session_share_link(b, half_id, &link_b) == PUDN_SDK_OK);
+  pudn_session *c = start("rare-c", 0u, NULL);
+  CHECK(pudn_session_add_link(c, link_b, NULL, id) == PUDN_SDK_OK);
+  sdk_object *o = NULL;
+  uint32_t ones = 0u, twos = 0u, total = 0u;
+  uint64_t deadline = sdk_now_ms() + WAIT_MS;
+  while ((ones == 0u || twos == 0u) && sdk_now_ms() < deadline) {
+    usleep(5000);
+    o = o != NULL ? o : sdk_object_find(c, id);
+    ones = twos = 0u;
+    pthread_mutex_lock(&o->lock);
+    total = o->desc != NULL ? o->desc->block_count : 0u;
+    for (uint32_t i = 0u; i < total; ++i) {
+      ones += sdk_choice_holders(o->choice, i) == 1u;
+      twos += sdk_choice_holders(o->choice, i) == 2u;
+    }
+    pthread_mutex_unlock(&o->lock);
+  }
+  CHECK(ones > 0u && twos > ones);
+  /* The full source is asked for its own blocks before those that are elsewhere too */
+  uint8_t map[256];
+  uint32_t next = 0u;
+  CHECK(total <= sizeof(map));
+  memset(map, 1, sizeof(map));
+  pthread_mutex_lock(&o->lock);
+  uint32_t free_ones = 0u;
+  for (uint32_t i = 0u; i < total; ++i) {
+    free_ones += !o->have[i] && o->in_flight[i] == 0u && sdk_choice_holders(o->choice, i) == 1u;
+  }
+  CHECK(free_ones == 0u || (sdk_choice_rarest(o->choice, map, 3u, &next) && sdk_choice_holders(o->choice, next) == 1u));
+  pthread_mutex_unlock(&o->lock);
+  pudn_session_set_limits(a, 0u, 0u);
+  pudn_session_set_limits(b, 0u, 0u);
+  (void)wait_state(c, id, PUDN_STATE_SEEDING);
+  expect_same(c, id, "folder/small.mp4", "small.mp4");
+  /* Nobody is counted any more once every connection has ended */
+  deadline = sdk_now_ms() + WAIT_MS;
+  uint32_t left = 1u;
+  while (left > 0u && sdk_now_ms() < deadline) {
+    usleep(5000);
+    left = 0u;
+    pthread_mutex_lock(&o->lock);
+    for (uint32_t i = 0u; i < total; ++i) {
+      left += sdk_choice_holders(o->choice, i);
+    }
+    pthread_mutex_unlock(&o->lock);
+  }
+  CHECK(left == 0u);
+  sdk_object_release(o);
+  free(link);
+  free(link_b);
+  pudn_session_close(c);
+  pudn_session_close(b);
+  pudn_session_close(a);
+}
+
 /* b takes only one file and stays partial; c then gets that file from b alone */
 static void test_selection_and_swarm(void) {
   char seed_id[PUDN_SDK_ID_BYTES], id[PUDN_SDK_ID_BYTES], third[PUDN_SDK_ID_BYTES];
@@ -1859,6 +1984,7 @@ int main(int argc, char **argv) {
   static const struct { const char *name; void (*run)(void); } TESTS[] = {
     { "transfer, pause, restart, remove", test_transfer_and_restart },
     { "file selection and partial seeding", test_selection_and_swarm },
+    { "blocks by how many hold them", test_choice }, { "the rarest block first", test_rarest },
     { "what a session did, block by block", test_activity },
     { "gateway access and early seek", test_gateway },
     { "relay-only download", test_relay },

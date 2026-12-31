@@ -160,6 +160,12 @@ int32_t sdk_peer_descriptor(sdk_object *o, const sdk_peer *peer, pudn_secure_con
   return PUDN_SDK_OK;
 }
 
+void sdk_peer_read_map(const uint8_t *bits, size_t len, uint8_t *map, size_t cap) {
+  for (size_t i = 0u; i < cap; ++i) {
+    map[i] = i / 8u < len ? (bits[i / 8u] >> (i % 8u)) & 1u : 0u;
+  }
+}
+
 static int32_t read_map(pudn_secure_conn *conn, uint8_t *map, size_t cap) {
   uint8_t bits[PUDN_PLAYER_MAX_BLOCKS / 8u];
   uint8_t kind = 0u;
@@ -167,10 +173,12 @@ static int32_t read_map(pudn_secure_conn *conn, uint8_t *map, size_t cap) {
   if (pudn_secure_recv_frame(conn, &kind, bits, sizeof(bits), &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_MAP) {
     return PUDN_SDK_ERR_NET;
   }
-  for (size_t i = 0u; i < cap; ++i) {
-    map[i] = i / 8u < got ? (bits[i / 8u] >> (i % 8u)) & 1u : 0u;
-  }
+  sdk_peer_read_map(bits, got, map, cap);
   return PUDN_SDK_OK;
+}
+
+int32_t sdk_peer_ask_map(sdk_object *o, pudn_secure_conn *conn) {
+  return send_object(o, conn, PUDN_WIRE_MAP) == PUDN_PLAYER_OK ? PUDN_SDK_OK : PUDN_SDK_ERR_NET;
 }
 
 /* Fill one byte per block; a peer without maps is assumed to have them all */
@@ -179,7 +187,7 @@ int32_t sdk_peer_map(sdk_object *o, pudn_secure_conn *conn, uint8_t *map, size_t
     memset(map, 1, cap);
     return PUDN_SDK_OK;
   }
-  return send_object(o, conn, PUDN_WIRE_MAP) == PUDN_PLAYER_OK ? read_map(conn, map, cap) : PUDN_SDK_ERR_NET;
+  return sdk_peer_ask_map(o, conn) == PUDN_SDK_OK ? read_map(conn, map, cap) : PUDN_SDK_ERR_NET;
 }
 
 static void learn_peers(sdk_object *o, char *csv, const char *told_by) {

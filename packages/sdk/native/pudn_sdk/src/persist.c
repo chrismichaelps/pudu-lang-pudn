@@ -244,6 +244,9 @@ static void restore_descriptor(sdk_object *o, const char *have, const char *want
   }
   if (o->part != NULL && want != NULL) {
     get_bits(want, o->want, count);
+    for (uint32_t i = 0u; i < count; ++i) {
+      sdk_object_sort(o, i);
+    }
   }
   free(flags);
 }

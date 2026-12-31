@@ -26,6 +26,8 @@
 #define WEB_SKIP_BYTES (256u * 1024u) /* A reader further ahead than this is not made to wait for what lies between */
 #define WORKER_IDLE_MS 10000u       /* Leave a peer that has nothing for us */
 #define WORKER_MAP_MS 1000u
+#define MAP_AGAIN_MS 3000u          /* How often a busy peer that lacks blocks is asked what it has by now */
+#define MAP_QUESTION UINT32_MAX     /* In the place of a block, in the list of open requests */
 #define WORKER_MIN_FRAME_BYTES 16384u
 #define DUPLICATE_AFTER_MS 2000u    /* Ask a second peer for a block a reader waits on */
 #define STALE_MOST_MS 5000u         /* Ask a second peer once nothing else is left */
@@ -72,6 +74,7 @@ typedef struct {
   uint8_t *data;
   size_t cap;
   uint8_t *map;
+  uint8_t *counted;                 /* The blocks this source is counted as a holder of */
   uint32_t seed;
 } pull_job;
 
@@ -163,19 +166,22 @@ static int is_ours(const pull_window *w, uint32_t block) {
  * DESCRIPTION
  *      Blocks just ahead of a reader come first. The very one it waits for may
  *      be asked of a second peer when the first is slow, and so may those right
- *      behind it, all at once, if this peer is quick. Otherwise a random
- *      starting point keeps peers downloading together from all holding the
- *      same blocks. Once every block is asked for, the ones that are late are
- *      asked of a second peer, so a slow one cannot hold up the end.
+ *      behind it, all at once, if this peer is quick. Otherwise, or once the
+ *      reader has enough ahead, the block that the fewest connected sources
+ *      hold is next, so none is lost with the one source that has it, and peers
+ *      downloading together get different blocks to trade. Once every block is
+ *      asked for, the ones that are late are asked of a second peer, the oldest
+ *      first, so a slow one cannot hold up the end.
  */
 static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const pull_window *w, uint32_t *out) {
   uint64_t now = sdk_now_ms();
   uint32_t total = o->desc->block_count;
   uint64_t late = patience(w);
+  uint32_t random = (uint32_t)next_random(seed);
   int found = 0;
   pthread_mutex_lock(&o->lock);
   int reading = o->cursor_at != 0u && now - o->cursor_at < SDK_INTEREST_MS;
-  uint32_t start = reading ? o->cursor : (uint32_t)next_random(seed) % total;
+  uint32_t start = reading ? o->cursor : 0u;
   uint32_t ahead = reading ? sdk_object_read_ahead(o) : 0u;
   if (reading && is_wanted(o, map, o->cursor) && o->in_flight[o->cursor] == 1u && now - o->cursor_since > DUPLICATE_AFTER_MS && !is_ours(w, o->cursor)) {
     *out = o->cursor;
@@ -188,16 +194,20 @@ static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const p
       found = 1;
     }
   }
-  for (uint32_t i = 0u; !found && i < total; ++i) {
-    uint32_t b = (start + i) % total;
-    if (is_wanted(o, map, b) && o->in_flight[b] == 0u && (o->want[b] || i < ahead)) {
+  for (uint32_t b = start; !found && b < total && b - start < ahead; ++b) {
+    if (is_wanted(o, map, b) && o->in_flight[b] == 0u) {
       *out = b;
       found = 1;
     }
   }
-  for (uint32_t i = 0u; !found && i < total; ++i) {
-    uint32_t b = (start + i) % total;
-    if (is_wanted(o, map, b) && o->want[b] && o->in_flight[b] == 1u && now - o->asked_at[b] > late && !is_ours(w, b)) {
+  found = found || sdk_choice_rarest(o->choice, map, random, out);
+  uint32_t asked_count = 0u;
+  const uint32_t *asked = sdk_choice_asked(o->choice, &asked_count);
+  uint64_t oldest = now;
+  for (uint32_t i = 0u, taken = found; !taken && i < asked_count; ++i) {
+    uint32_t b = asked[i];
+    if (map[b] && o->in_flight[b] == 1u && now - o->asked_at[b] > late && o->asked_at[b] < oldest && !is_ours(w, b)) {
+      oldest = o->asked_at[b];
       *out = b;
       found = 1;
     }
@@ -205,6 +215,7 @@ static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const p
   if (found) {
     o->in_flight[*out]++;
     o->asked_at[*out] = now;
+    sdk_object_sort(o, *out);
   }
   pthread_mutex_unlock(&o->lock);
   return found;
@@ -213,6 +224,32 @@ static int pick_block(sdk_object *o, const uint8_t *map, uint32_t *seed, const p
 static void unpick(sdk_object *o, uint32_t block) {
   pthread_mutex_lock(&o->lock);
   o->in_flight[block]--;
+  sdk_object_sort(o, block);
+  pthread_mutex_unlock(&o->lock);
+}
+
+/* The source lacks a block after all */
+static void forget_holder(const pull_job *job, uint32_t block) {
+  pthread_mutex_lock(&job->object->lock);
+  if (job->counted[block]) {
+    sdk_choice_lose(job->object->choice, block);
+  }
+  pthread_mutex_unlock(&job->object->lock);
+  job->counted[block] = 0u;
+  job->map[block] = 0u;
+}
+
+/* Counts this source among the holders of what its map lists now, and no longer of what it listed before */
+static void count_holder(const pull_job *job) {
+  sdk_object *o = job->object;
+  pthread_mutex_lock(&o->lock);
+  for (uint32_t b = 0u; b < o->desc->block_count; ++b) {
+    uint8_t holds = job->map[b] != 0u;
+    if (holds != job->counted[b]) {
+      (holds ? sdk_choice_gain : sdk_choice_lose)(o->choice, b);
+      job->counted[b] = holds;
+    }
+  }
   pthread_mutex_unlock(&o->lock);
 }
 
@@ -247,6 +284,7 @@ static void note_connected(const pull_job *job) {
   for (uint32_t i = 0u; i < job->object->desc->block_count; ++i) {
     has += job->map[i] != 0u;
   }
+  count_holder(job);
   sdk_activity_note(job->object, ACTIVITY_CONNECT, (activity_facts) { .party = job->peer->number, .index = has });
 }
 
@@ -300,6 +338,7 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
   pull_window w;
   uint64_t useful_at = sdk_now_ms();
   uint64_t mapped_at = useful_at;
+  int maps = 0;                     /* Questions for the map that are open */
   int32_t rc = PUDN_SDK_OK;
   window_open(&w, o->desc->max_block_bytes);
   while (rc == PUDN_SDK_OK && !sdk_object_stopped(o)) {
@@ -333,18 +372,35 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
       if (now - mapped_at > WORKER_MAP_MS) {
         mapped_at = now;
         rc = sdk_peer_map(o, conn, map, o->desc->block_count);
+        count_holder(job);
       }
       continue;
     }
+    if (maps == 0 && w.open < WINDOW_MOST && now - mapped_at > MAP_AGAIN_MS && (conn->caps_mask & PUDN_CAP_MAP) != 0u && memchr(map, 0, o->desc->block_count) != NULL) {
+      rc = sdk_peer_ask_map(o, conn);
+      if (rc != PUDN_SDK_OK) {
+        break;
+      }
+      window_ask(&w, MAP_QUESTION);
+      maps = 1;
+    }
     uint8_t kind = 0u;
     size_t got = 0u;
-    if (pudn_secure_recv_frame(conn, &kind, job->data, job->cap, &got) != PUDN_PLAYER_OK || kind != PUDN_WIRE_BLOCK) {
+    int is_map = w.blocks[0] == MAP_QUESTION;
+    if (pudn_secure_recv_frame(conn, &kind, job->data, job->cap, &got) != PUDN_PLAYER_OK || kind != (is_map ? PUDN_WIRE_MAP : PUDN_WIRE_BLOCK)) {
       rc = PUDN_SDK_ERR_NET;
       break;
     }
-    block = window_answered(&w, got);
+    block = window_answered(&w, is_map ? 0u : got);
+    if (is_map) {
+      sdk_peer_read_map(job->data, got, map, o->desc->block_count);
+      count_holder(job);
+      mapped_at = sdk_now_ms();
+      maps = 0;
+      continue;
+    }
     if (got == 0u) {
-      map[block] = 0u;
+      forget_holder(job, block);
       note_unanswered(job, block);
     } else {
       rc = accept_block(job, block, job->data, got);
@@ -353,8 +409,10 @@ static int32_t pull_blocks(const pull_job *job, pudn_secure_conn *conn, int hear
     unpick(o, block);
   }
   while (w.open > 0u) {
-    note_unanswered(job, w.blocks[--w.open]);
-    unpick(o, w.blocks[w.open]);
+    if (w.blocks[--w.open] != MAP_QUESTION) {
+      note_unanswered(job, w.blocks[w.open]);
+      unpick(o, w.blocks[w.open]);
+    }
   }
   return rc;
 }
@@ -522,7 +580,8 @@ static uint32_t claim_run(sdk_object *o, uint32_t first) {
   pthread_mutex_lock(&o->lock);
   while (end < d->block_count && !o->have[end] && o->want[end] && o->in_flight[end] == 0u && d->offsets[end + 1u] - d->offsets[first] <= WEB_RUN_BYTES) {
     o->in_flight[end] = 1u;
-    o->asked_at[end++] = now;
+    o->asked_at[end] = now;
+    sdk_object_sort(o, end++);
   }
   pthread_mutex_unlock(&o->lock);
   return end;
@@ -658,11 +717,17 @@ static void *worker_main(void *arg) {
   size_t cap = o->desc->max_block_bytes > WORKER_MIN_FRAME_BYTES ? o->desc->max_block_bytes : WORKER_MIN_FRAME_BYTES;
   uint8_t *data = (uint8_t *)malloc(cap);
   uint8_t *map = (uint8_t *)calloc(o->desc->block_count, 1u);
-  const pull_job pull = { o, &peer, data, cap, map, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u) };
+  uint8_t *counted = (uint8_t *)calloc(o->desc->block_count, 1u);
+  const pull_job pull = { o, &peer, data, cap, map, counted, (uint32_t)sdk_now_ms() ^ (job.slot * 2654435761u) };
   sdk_activity_note(o, ACTIVITY_DIAL, (activity_facts) { .party = peer.number });
-  int32_t rc = data != NULL && map != NULL ? source_of(peer.kind)->pull(&pull) : PUDN_SDK_ERR_OOM;
+  int32_t rc = data != NULL && map != NULL && counted != NULL ? source_of(peer.kind)->pull(&pull) : PUDN_SDK_ERR_OOM;
+  if (map != NULL && counted != NULL) {
+    memset(map, 0, o->desc->block_count);
+    count_holder(&pull);
+  }
   free(data);
   free(map);
+  free(counted);
   note_parted(o, &peer, rc);
   finish_peer(o, job.slot, rc, RETRY_BASE_MS);
   pthread_mutex_lock(&o->lock);
@@ -920,13 +985,9 @@ static int32_t open_storage(sdk_object *o) {
 }
 
 static void count_missing(sdk_object *o, uint32_t *wanted, uint32_t *all) {
-  *wanted = 0u;
-  *all = 0u;
   pthread_mutex_lock(&o->lock);
-  for (uint32_t i = 0u; i < o->desc->block_count; ++i) {
-    *all += !o->have[i];
-    *wanted += !o->have[i] && o->want[i];
-  }
+  *all = o->desc->block_count - o->done_blocks;
+  *wanted = sdk_choice_open(o->choice);
   pthread_mutex_unlock(&o->lock);
 }
 
