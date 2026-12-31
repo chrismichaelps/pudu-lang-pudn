@@ -69,7 +69,7 @@ The category is one of the folders of `scenarios/`. The tier of a scenario is de
 
 `pssl scenario check` validates every file. `pssl scenario show NAME` prints one with its parts joined, and `pssl scenario new NAME` prints a file to begin from.
 
-Six scenarios were added on 2026-12-30 and all passed. Four run real programs: `real-loss-five-percent`, `real-loss-ten-percent`, `real-distant-and-uneven`, and `real-half-crash`. Two are simulated: `half-the-crowd-crashes` and `one-slow-source`. The comparison of choice orders in `one-slow-source` is simulated evidence only. The model's rarest-first rule looks at six candidates and not all, so the comparison does not yet decide whether rarest first is faster than random choice in the engine.
+Six scenarios were added on 2026-12-30 and all passed. Four run real programs: `real-loss-five-percent`, `real-loss-ten-percent`, `real-distant-and-uneven`, and `real-half-crash`. Two are simulated: `half-the-crowd-crashes` and `one-slow-source`. The comparison of choice orders in `one-slow-source` is simulated evidence. The model now applies the exact rarest-first rule, which counts every block and chooses among equal blocks by chance (`choose_rarest` in `src/sim/world.c`). For seeds 1 to 5 the median completion of a run was 75.8, 64.7, 59.6, 64.3, and 60.6 seconds for random choice, with a mean of 65.0 seconds, and 71.7, 61.3, 56.6, 64.3, and 55.7 seconds for exact rarest first, with a mean of 61.9 seconds. Rarest first was faster in four seeds, equal in one, and about 5 per cent faster on average. Five seeds of one scenario are limited evidence. The earlier rule, which looked at six candidates, had shown no gain.
 
 ## Tiers
 
