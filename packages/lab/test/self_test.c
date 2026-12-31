@@ -851,7 +851,8 @@ static void test_walls(void) {
 
   (void)lab_format(outside, sizeof(outside), "OUTSIDE=%s-outside", g_folder);
 
-  const char *env[] = { "PATH=/usr/bin:/bin", outside, NULL };
+  /* The search for leaks at the end of a program examines the process by a call that the walls refuse */
+  const char *env[] = { "PATH=/usr/bin:/bin", outside, "ASAN_OPTIONS=detect_leaks=0", NULL };
   lab_process *p = start_child("outside", usual_limits(), 1, env);
 
   if (p == NULL) {
@@ -863,6 +864,10 @@ static void test_walls(void) {
   (void)process_wait(p, 10u * LAB_SECOND);
 
   char *said = process_output(p, &len);
+
+  if (strstr(said, "file ") == NULL) {
+    fprintf(stderr, "  behind the walls: %s\n", said);
+  }
 
   EXPECT(!files || strstr(said, "file refused") != NULL);
   EXPECT(!files || strstr(said, "attributes refused") != NULL);
