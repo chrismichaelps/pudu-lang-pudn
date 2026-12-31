@@ -7,6 +7,7 @@ module PudnDesktop.Wire
 
 import Std.Desktop.Shape {Describe}
 import Std.Json {Decode, Encode}
+import PudnSdk.Managing as Managing
 import PudnSdk.Model {FileInfo, ObjectInfo}
 
 /**
@@ -47,6 +48,7 @@ export type FileItem = {
   length: Int,
   doneBytes: Int,
   selected: Bool,
+  priority: Str,
   playable: Bool,
   streamUrl: Str
 } derives Encode, Decode, Describe
@@ -62,7 +64,12 @@ export type Library = { items: Array[Item], problem: Str } derives Encode, Decod
 /**
  * @PudnDesktop.Wire.Preferences — rates are bytes per second, 0 for no limit; an empty `relay` means none
  *
- * `leaveOutPlace` shares photos and films without the place they were taken at.
+ * `leaveOutPlace` shares photos and films without the place they were taken at. `signShares` lets others see
+ * that things come from the same person. `chooseFirst` holds a new download until its files are chosen.
+ * `downloadsAtOnce` 0 lets the engine say. A finished download is shared until `goalRatio` percent of it or
+ * `goalSeconds` are reached, 0 for neither. The slow speeds count while a person wants them, and also from
+ * minute `slowFrom` of the day until `slowUntil` when `slowByTime` is on. New `.pudn` files in `watchFolder`
+ * are added by themselves; an empty one means none.
  */
 
 @since("0.1.0")
@@ -72,16 +79,32 @@ export type Preferences = {
   uploadLimit: Int,
   announce: Bool,
   relay: Str,
-  leaveOutPlace: Bool
+  leaveOutPlace: Bool,
+  signShares: Bool,
+  chooseFirst: Bool,
+  notifyDone: Bool,
+  downloadsAtOnce: Int,
+  goalRatio: Int,
+  goalSeconds: Int,
+  slowDownload: Int,
+  slowUpload: Int,
+  slowByTime: Bool,
+  slowFrom: Int,
+  slowUntil: Int,
+  watchFolder: Str
 } derives Encode, Decode, Describe
 
 /** @PudnDesktop.Wire.Network — whether people outside this network can find and reach the app */
 @since("0.1.0")
 export type Network = { directory: Bool, nodes: Int, routerOpen: Bool, address: Str } derives Encode, Decode, Describe
 
-/** @PudnDesktop.Wire.Added — what came of adding things outside the page, such as from a dialog */
+/** @PudnDesktop.Wire.Added — what came of adding things outside the page, such as from a dialog; `links` lead to people and channels, which the page asks about */
 @since("0.1.0")
-export type Added = { ids: Array[Str], problems: Array[Str] } derives Encode, Decode, Describe
+export type Added = { ids: Array[Str], problems: Array[Str], links: Array[Str] } derives Encode, Decode, Describe
+
+/** Nothing added yet. */
+@since("0.2.0")
+export fn nothingAdded() -> Added { Added{ids: [], problems: [], links: []} }
 
 /** @PudnDesktop.Wire.Text — a link or a path */
 @since("0.1.0")
@@ -114,6 +137,96 @@ export type Picture = { id: Str, jpeg: Str } derives Decode, Describe
 /** @PudnDesktop.Wire.Choice — which system dialog to show */
 @since("0.1.0")
 export type Choice = { dialog: Str } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Dialogue — which system dialog to show for some items */
+@since("0.2.0")
+export type Dialogue = { ids: Array[Str] } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Wish — an item, and something to do with it that needs no more than a name */
+@since("0.2.0")
+export type Wish = { id: Str, wish: Str } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Speeds — bytes per second for one item, 0 for no limit */
+@since("0.2.0")
+export type Speeds = { id: Str, download: Int, upload: Int } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Goal — how much one item is shared once it is here: percent of its size, and seconds */
+@since("0.2.0")
+export type Goal = { id: Str, ratio: Int, seconds: Int } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Ranking — how much files are wanted: `skip`, `low`, `normal` or `high` */
+@since("0.2.0")
+export type Ranking = { id: Str, priority: Str, indexes: Array[Int] } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Named — an item, and a label or an address for it */
+@since("0.2.0")
+export type Named = { id: Str, text: Str } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Pace — whether the slower speeds count now */
+@since("0.2.0")
+export type Pace = { slow: Bool } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Source — somebody, or a web server, that an item may come from; `rate` is in bytes per second */
+@since("0.2.0")
+export type Source = {
+  number: Int,
+  kind: Str,
+  address: Str,
+  active: Bool,
+  banned: Bool,
+  failures: Int,
+  givenBytes: Int,
+  rate: Int
+} derives Encode, Decode, Describe
+
+/** @PudnDesktop.Wire.Details — a digit of `map` tells from 0 to 9 how much of a stretch is here; `copies` is in hundredths, and `folder` is where the files are or will be */
+@since("0.2.0")
+export type Details = { folder: Str, sharedSeconds: Int, copies: Int, map: Str, sources: Array[Source] } derives Encode, Decode, Describe
+
+/**
+ * @PudnDesktop.Wire.Meeting — how to meet somebody, and what to give them
+ *
+ * `way` is `give`, `take`, `visit`, `contact`, `device`, `gather` or `join`, and `to` the code, link, contact or device it is about.
+ */
+
+@since("0.2.0")
+export type Meeting = {
+  way: Str,
+  to: Str,
+  paths: Array[Str],
+  objects: Array[Str],
+  note: Str,
+  many: Bool,
+  confirm: Bool,
+  remember: Bool
+} derives Decode, Describe
+
+/** @PudnDesktop.Wire.Answer — what a person decided about somebody, a contact, or a drop */
+@since("0.2.0")
+export type Answer = { answer: Str, id: Str, text: Str, on: Bool } derives Decode, Describe
+
+/** @PudnDesktop.Wire.ChannelStep — a step about a channel; what it publishes is at `path`, or is the item `object` */
+@since("0.2.0")
+export type ChannelStep = { step: Str, channel: Str, text: Str, path: Str, object: Str, take: Bool } derives Decode, Describe
+
+/** @PudnDesktop.Wire.Parting — a channel to forget, and whether its key may go too */
+@since("0.2.0")
+export type Parting = { channel: Str, loseKey: Bool } derives Decode, Describe
+
+/** The page's view of a source. */
+@since("0.2.0")
+export fn sourceOf(source: &Managing.Source) -> Source {
+  Source {
+    number: source.number,
+    kind: source.kind,
+    address: source.address,
+    active: source.active,
+    banned: source.banned,
+    failures: source.failures,
+    givenBytes: source.givenBytes,
+    rate: source.rate
+  }
+}
 
 /** The library row for an object. */
 @since("0.1.0")
@@ -151,6 +264,7 @@ export fn fileOf(info: &FileInfo) -> FileItem {
     length: info.length,
     doneBytes: info.doneBytes,
     selected: info.selected,
+    priority: info.priority,
     playable: info.playable,
     streamUrl: info.streamUrl
   }

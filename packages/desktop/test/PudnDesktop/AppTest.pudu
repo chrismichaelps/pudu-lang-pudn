@@ -14,12 +14,17 @@ import Std.Path as Path
 import Std.Test as Test
 import PudnDesktop.Desk as Desk
 import PudnDesktop.Intake as Intake
+import PudnDesktop.Meeting as Meeting
 import PudnDesktop.Places as Places
+import PudnDesktop.Rules as Rules
 import PudnDesktop.Shell as Shell
+import PudnDesktop.Watch as Watch
 import PudnDesktop.Wire as Wire
 
 const OBJECT: Str = "pudn:obj:v1:sha256-v1:0a1b2c"
 const LINK: Str = "pudn://v1/pudn:obj:v1:sha256-v1:0a1b2c"
+const PERSON: Str = "pudn://drop/v1/ABCDEFGHJKMN"
+const CHANNEL: Str = "pudn://channel/v1/0a1b2c"
 const JPEG: Array[UInt8] = [255u8, 216u8, 255u8, 224u8]
 const NOT_JPEG: Array[UInt8] = [60u8, 115u8, 118u8, 103u8]
 
@@ -37,7 +42,8 @@ fn intakeFacts(folder: Str) -> Facts {
     ("a descriptor is known by its extension", Intake.kindOf(described) == Intake.Descriptor),
     ("files and folders on this computer can be shared", Intake.kindOf(film) == Intake.LocalPath && Intake.kindOf(folder) == Intake.LocalPath),
     ("a missing or relative path is refused", Intake.kindOf(film + ".gone") == Intake.Unsupported && Intake.kindOf("film.mp4") == Intake.Unsupported),
-    ("the system may open links, never plain files, through the app", Shell.isOpenable(LINK) && !Shell.isOpenable(film) && !Shell.isOpenable("--help"))
+    ("the system may open links, never plain files, through the app", Intake.isOpenable(LINK) && !Intake.isOpenable(film) && !Intake.isOpenable("--help")),
+    ("links to people and channels are for a person to answer", Intake.kindOf(PERSON) == Intake.Person && Intake.kindOf(CHANNEL) == Intake.Channel && Intake.needsAnswer(PERSON) && !Intake.needsAnswer(LINK))
   ]
 }
 
@@ -64,7 +70,9 @@ fn placesFacts(places: &Places.Places) -> Facts {
     ("preferences start as installed", first == Places.defaults(places)),
     ("preferences are read back as saved", saved == Ok(()) && readBack == wanted),
     ("preferences of an older app are kept, and places are left out", upgraded.downloadDir == "/films" && upgraded.downloadLimit == 7 && upgraded.leaveOutPlace),
+    ("what an older app did not know is as installed", upgraded.downloadsAtOnce == first.downloadsAtOnce && upgraded.notifyDone && upgraded.watchFolder.isEmpty()),
     ("a relative folder and a negative limit are refused", refusedPreferences(places, &Wire.Preferences{..wanted, downloadDir: "here"}) && refusedPreferences(places, &Wire.Preferences{..wanted, uploadLimit: -1})),
+    ("a time past the day and a relative folder to watch are refused", refusedPreferences(places, &Wire.Preferences{..wanted, slowFrom: 1440}) && refusedPreferences(places, &Wire.Preferences{..wanted, watchFolder: "here"})),
     ("a picture is kept and shown", kept && shown.endsWith(picture)),
     ("only pictures are kept, and only inside the folder", !wrong && !escaping),
     ("a removed picture is gone", Places.poster(places, OBJECT).isEmpty()),
@@ -74,13 +82,94 @@ fn placesFacts(places: &Places.Places) -> Facts {
 
 /** Adding a plain file would share it, so one that is only left in the inbox must not be taken. */
 fn inboxFacts(places: &Places.Places, folder: Str) -> Facts {
+  let desk = Desk.open(places)
   let described = Path.join(folder, "film.pudn")
-  let left = [Path.join(folder, "film.mp4"), folder, "--help", described].map(|text: Str| Places.handOver(places, text))
-  let taken = Shell.waiting(places)
+  let left = [Path.join(folder, "film.mp4"), folder, "--help", described, PERSON].map(|text: Str| Places.handOver(places, text))
+  let taken = Desk.collect(&desk)
+  let after = Desk.collect(&desk)
+
+  Desk.close(&desk)
 
   [
-    ("a described object left by the system is opened", left == [true, true, true, true] && taken == [described]),
-    ("what was refused does not come back", Shell.waiting(places).isEmpty())
+    ("a description left by the system is opened, and one that says nothing is told of", left == [true, true, true, true, true] && taken.ids.isEmpty() && taken.problems.length() == 1),
+    ("a link to a person is left for the page to ask about", taken.links == [PERSON]),
+    ("what was refused does not come back", after == Wire.nothingAdded())
+  ]
+}
+
+fn watchFacts(places: &Places.Places, folder: Str) -> Facts {
+  let watched = Path.join(folder, "watched")
+  let first = Path.join(watched, "one.pudn")
+  let _ = Io.makeDirectory(watched)
+  let _ = Io.write(first, "one")
+  let _ = Io.write(Path.join(watched, "film.mp4"), "film")
+  let found = Watch.arrivals(places, watched)
+  let again = Watch.arrivals(places, watched)
+  let _ = Io.write(Path.join(watched, "two.pudn"), "two")
+
+  [
+    ("a description in the watched folder is found once, and nothing else there", found == [first] && again.isEmpty()),
+    ("a newer one is found alone", Watch.arrivals(places, watched) == [Path.join(watched, "two.pudn")]),
+    ("no folder means nothing to find", Watch.arrivals(places, "").isEmpty() && Watch.arrivals(places, Path.join(folder, "gone")).isEmpty())
+  ]
+}
+
+fn failed[T](outcome: &Result[T, Str]) -> Bool {
+  match outcome {
+    case Ok(_) => false
+    case Err(problem) => !problem.isEmpty()
+  }
+}
+
+/** Whether the page is told every one of `words` about the library. */
+fn tells(desk: &Desk.Desk, words: Array[Str]) -> Bool {
+  let known = Desk.changes(desk, 0, "").changes
+
+  List.all(&words, |word: Str| known.contains(word))
+}
+
+/** What is decided about one item holds, and what cannot be decided gets a sentence. */
+fn ruleFacts(desk: &Desk.Desk, id: Str) -> Facts {
+  let labelled = Rules.label(desk, &Wire.Named{id: id, text: "Films"}) == Ok(()) && tells(desk, ["\"label\":\"Films\""])
+  let limited = Rules.limit(desk, &Wire.Speeds{id: id, download: 1000000, upload: 2000000}) == Ok(()) && tells(desk, ["\"downloadLimit\":1000000", "\"uploadLimit\":2000000"])
+  let aimed = Rules.goal(desk, &Wire.Goal{id: id, ratio: 150, seconds: 60}) == Ok(()) && tells(desk, ["\"ownGoal\":true", "\"goalRatio\":150"])
+  let usual = Rules.plain(desk, &Wire.Wish{id: id, wish: "usual-goal"}) == Ok(()) && tells(desk, ["\"ownGoal\":false"])
+  let checked = Rules.plain(desk, &Wire.Wish{id: id, wish: "check"}) == Ok(())
+  let detailed = match Rules.details(desk, id) {
+    case Ok(found) => found.sources.isEmpty() && found.folder.startsWith("/")
+    case Err(_) => false
+  }
+
+  [
+    ("a label holds", labelled),
+    ("speeds of its own hold", limited),
+    ("a goal of its own holds, and gives way to the usual one", aimed && usual),
+    ("files can be checked, and their details read", checked && detailed),
+    ("the slower speeds can be kept to and left", Rules.pace(desk, true) == Ok(()) && Rules.pace(desk, false) == Ok(())),
+    ("what cannot be decided gets a sentence", failed(&Rules.plain(desk, &Wire.Wish{id: id, wish: "sing"})) && failed(&Rules.rank(desk, &Wire.Ranking{id: id, priority: "sometime", indexes: []})) && failed(&Rules.limit(desk, &Wire.Speeds{id: id, download: -1, upload: 0}))),
+    ("originals stay where the person keeps them", Rules.moveAll(desk, &[id], Env.temporaryDirectory()).problems.length() == 1)
+  ]
+}
+
+const NOBODY: Wire.Meeting = Wire.Meeting{way: "", to: "", paths: [], objects: [], note: "", many: false, confirm: false, remember: false}
+const NO_STEP: Wire.ChannelStep = Wire.ChannelStep{step: "", channel: "", text: "", path: "", object: "", take: false}
+
+fn holdsText(outcome: &Result[Str, Str], text: Str) -> Bool {
+  match outcome {
+    case Ok(found) => found.contains(text)
+    case Err(_) => false
+  }
+}
+
+fn meetingFacts(desk: &Desk.Desk, id: Str) -> Facts {
+  let named = Meeting.answer(desk, &Wire.Answer{answer: "introduce", id: "", text: "Tester", on: false}) == Ok(())
+  let offered = Meeting.meet(desk, &Wire.Meeting{..NOBODY, way: "give", objects: [id]}) == Ok(())
+  let opened = Meeting.onChannel(desk, &Wire.ChannelStep{..NO_STEP, step: "open", text: "News", object: id}) == Ok(())
+
+  [
+    ("something is offered under a code, in a person's name", named && offered && holdsText(&Meeting.board(desk), "\"way\":\"give\"") && holdsText(&Meeting.board(desk), "Tester")),
+    ("a channel of one's own is listed", opened && holdsText(&Meeting.channels(desk), "News")),
+    ("an unknown way, answer or step gets a sentence", failed(&Meeting.meet(desk, &NOBODY)) && failed(&Meeting.answer(desk, &Wire.Answer{answer: "", id: "", text: "", on: false})) && failed(&Meeting.onChannel(desk, &NO_STEP)))
   ]
 }
 
@@ -147,6 +236,10 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
     case Ok(item) => becomes(&desk, item.id, |now: Wire.Item| now.cleanedFiles == 1) && Desk.remove(&desk, item.id, false) == Ok(())
     case Err(_) => false
   }
+  let decided = match added {
+    case Ok(item) => ruleFacts(&desk, item.id).concat(meetingFacts(&desk, item.id))
+    case Err(_) => [("the item to decide about is there", false)]
+  }
   let removed = match added {
     case Ok(item) => Desk.remove(&desk, item.id, true) == Ok(()) && Desk.library(&desk).items.isEmpty()
     case Err(_) => false
@@ -165,14 +258,14 @@ fn deskFacts(places: &Places.Places, film: Str) -> Facts {
     ("a photo is shared without its place", withoutPlace),
     ("the developer tools are told what the library does", told && refusedNumber),
     ("removing a shared file never deletes it", removed && Io.exists(film))
-  ]
+  ].concat(decided)
 }
 
 fn facts() -> Facts {
   let Ok(folder) = Fs.temporaryDirectoryIn(Env.temporaryDirectory(), "pudn-desktop-") else { return [("a folder for the tests can be made", false)] }
   let places = Places.Places{home: Path.join(folder, "home"), downloads: Path.join(folder, "downloads")}
 
-  List.flatten(&[intakeFacts(folder), placesFacts(&places), inboxFacts(&places, folder), recordingFacts(&places, folder), safetyFacts(), deskFacts(&places, Path.join(folder, "film.mp4"))])
+  List.flatten(&[intakeFacts(folder), placesFacts(&places), inboxFacts(&places, folder), watchFacts(&places, folder), recordingFacts(&places, folder), safetyFacts(), deskFacts(&places, Path.join(folder, "film.mp4"))])
 }
 
 fn main() -> Int {

@@ -12,6 +12,7 @@ import Std.Fs as Fs
 import Std.Io as Io
 import Std.Json as Json
 import Std.List as List
+import Std.Option as Option
 import Std.Path as Path
 import PudnDesktop.Wire {Preferences}
 
@@ -29,6 +30,15 @@ export const MAX_POSTER_TEXT: Int = 1000000
 
 /** Longest recording the developer tools open; the engine never gives one half as long. */
 const MAX_RECORDING_TEXT: Int = 64000000
+
+/** Downloads that run together as first installed. */
+const DOWNLOADS_AT_ONCE: Int = 8
+
+/** Slower speed as first installed, in bytes per second. */
+const SLOW_RATE: Int = 500000
+
+/** Minutes in a day. */
+const DAY_MINUTES: Int = 1440
 
 const RECORDING_FILE: Str = "recording.json"
 const STATE_FOLDER: Str = "state"
@@ -67,7 +77,26 @@ export fn stateDir(places: &Places) -> Str { Path.join(places.home, STATE_FOLDER
 /** Preferences as first installed. */
 @since("0.1.0")
 export fn defaults(places: &Places) -> Preferences {
-  Preferences{downloadDir: places.downloads, downloadLimit: 0, uploadLimit: 0, announce: true, relay: "", leaveOutPlace: true}
+  Preferences {
+    downloadDir: places.downloads,
+    downloadLimit: 0,
+    uploadLimit: 0,
+    announce: true,
+    relay: "",
+    leaveOutPlace: true,
+    signShares: false,
+    chooseFirst: false,
+    notifyDone: true,
+    downloadsAtOnce: DOWNLOADS_AT_ONCE,
+    goalRatio: 0,
+    goalSeconds: 0,
+    slowDownload: SLOW_RATE,
+    slowUpload: SLOW_RATE,
+    slowByTime: false,
+    slowFrom: 480,
+    slowUntil: 1080,
+    watchFolder: ""
+  }
 }
 
 /** Saved preferences; the defaults when there are none or they cannot be read. */
@@ -75,18 +104,21 @@ export fn defaults(places: &Places) -> Preferences {
 export fn preferences(places: &Places) -> Preferences {
   let Ok(text) = Io.read(Path.join(places.home, PREFERENCES_FILE)) else { return defaults(places) }
   let Ok(raw) = Json.decode(text) else { return defaults(places) }
-  let decoded: Result[Preferences, Json.DecodeError] = Preferences.decode(&completed(&raw))
+  let decoded: Result[Preferences, Json.DecodeError] = Preferences.decode(&completed(&raw, &defaults(places)))
   let Ok(saved) = decoded else { return defaults(places) }
 
   saved
 }
 
-/** Preferences saved before the app could leave places out, with that choice as first installed. */
-fn completed(raw: &Json.Json) -> Json.Json {
-  match Json.field(raw, "leaveOutPlace") {
-    case Some(_) => *raw
-    case None => Json.withField(raw, "leaveOutPlace", Json.Boolean(true))
+/** Preferences that an older app saved, with every choice it did not know as first installed. */
+fn completed(raw: &Json.Json, first: &Preferences) -> Json.Json {
+  var whole = *raw
+
+  for (key, value) in Option.unwrapOr(Json.asObject(&first.encode()), []) {
+    if Json.field(raw, key) == None { whole = Json.withField(&whole, key, value) }
   }
+
+  whole
 }
 
 /** Checks and saves preferences; the error is a sentence to show. */
@@ -94,7 +126,13 @@ fn completed(raw: &Json.Json) -> Json.Json {
 export fn savePreferences(places: &Places, wanted: &Preferences) -> Result[(), Str] {
   if !Path.isAbsolute(wanted.downloadDir) { return Err("Choose a folder for downloads.") }
 
-  if wanted.downloadLimit < 0 || wanted.uploadLimit < 0 { return Err("A speed limit cannot be negative.") }
+  if List.any(&[wanted.downloadLimit, wanted.uploadLimit, wanted.slowDownload, wanted.slowUpload], |rate: Int| rate < 0) { return Err("A speed limit cannot be negative.") }
+
+  if wanted.downloadsAtOnce < 0 || wanted.goalRatio < 0 || wanted.goalSeconds < 0 { return Err("Downloads and goals cannot be negative.") }
+
+  if List.any(&[wanted.slowFrom, wanted.slowUntil], |minute: Int| minute < 0 || minute >= DAY_MINUTES) { return Err("Choose times of the day for the slower speeds.") }
+
+  if !wanted.watchFolder.isEmpty() && !Path.isAbsolute(wanted.watchFolder) { return Err("Choose a folder to watch.") }
 
   let Ok(_) = Io.makeDirectory(places.home) else { return Err("PUDN cannot write to {places.home}.") }
 
@@ -199,6 +237,15 @@ export fn handOver(places: &Places, text: Str) -> Bool {
 
   match Fs.writeTextAtomically(name, text) {
     case Ok(_) => true
+    case Err(_) => false
+  }
+}
+
+/** Whether something is left here to take. */
+@since("0.2.0")
+export fn hasHandedOver(places: &Places) -> Bool {
+  match Io.list(inbox(places)) {
+    case Ok(names) => !names.isEmpty()
     case Err(_) => false
   }
 }

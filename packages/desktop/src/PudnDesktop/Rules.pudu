@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Rules — how a person wants single items, and all of them together, to be treated */
+@since("0.2.0")
+module PudnDesktop.Rules
+
+import Std.List as List
+import PudnDesktop.Desk as Desk
+import PudnDesktop.Wire as Wire
+import PudnSdk.Managing as Managing
+import PudnSdk.Session as Session
+
+/** Factory table from what the page calls a plain decision to the decision itself. */
+const PLAIN: Array[(Str, Managing.Decision)] = [
+  ("start", Managing.Hurry),
+  ("check", Managing.Check),
+  ("first", Managing.Turn(Managing.First)),
+  ("earlier", Managing.Turn(Managing.Earlier)),
+  ("later", Managing.Turn(Managing.Later)),
+  ("last", Managing.Turn(Managing.Last)),
+  ("usual-goal", Managing.AsUsual)
+]
+
+fn decided(desk: &Desk.Desk, id: Str, decision: &Managing.Decision) -> Result[(), Str] {
+  let session = Desk.sessionOf(desk)?
+  Desk.told(Session.manage(&session, id, decision))?
+  Ok(())
+}
+
+/** Carries out a decision that needs nothing but its name. */
+@since("0.2.0")
+export fn plain(desk: &Desk.Desk, wanted: &Wire.Wish) -> Result[(), Str] {
+  let matching = PLAIN.filter(|entry: (Str, Managing.Decision)| entry[0] == wanted.wish)
+  let Some(found) = List.first(&matching) else { return Err("PUDN cannot do that with an item.") }
+
+  decided(desk, wanted.id, &found[1])
+}
+
+/** Gives an item speeds of its own, 0 for none. */
+@since("0.2.0")
+export fn limit(desk: &Desk.Desk, wanted: &Wire.Speeds) -> Result[(), Str] {
+  if wanted.download < 0 || wanted.upload < 0 { return Err("A speed limit cannot be negative.") }
+
+  decided(desk, wanted.id, &Managing.Limits(wanted.download, wanted.upload))
+}
+
+/** Gives an item a goal of its own, after which it is no longer shared; two noughts share it for ever. */
+@since("0.2.0")
+export fn goal(desk: &Desk.Desk, wanted: &Wire.Goal) -> Result[(), Str] {
+  if wanted.ratio < 0 || wanted.seconds < 0 { return Err("A goal cannot be negative.") }
+
+  decided(desk, wanted.id, &Managing.Until(Managing.Goal{ratio: wanted.ratio, seconds: wanted.seconds}))
+}
+
+/** Says how much files are wanted; no indexes means all of them. */
+@since("0.2.0")
+export fn rank(desk: &Desk.Desk, wanted: &Wire.Ranking) -> Result[(), Str] {
+  let Some(priority) = Managing.priorityCalled(wanted.priority) else { return Err("PUDN does not know that priority.") }
+
+  decided(desk, wanted.id, &Managing.Rank(priority, wanted.indexes))
+}
+
+/** Gives an item a label; an empty one takes it away. */
+@since("0.2.0")
+export fn label(desk: &Desk.Desk, wanted: &Wire.Named) -> Result[(), Str] { decided(desk, wanted.id, &Managing.Label(wanted.text)) }
+
+/** Takes the files of items to another folder. */
+@since("0.2.0")
+export fn moveAll(desk: &Desk.Desk, ids: &Array[Str], folder: Str) -> Wire.Added {
+  var outcome = Wire.nothingAdded()
+
+  for id in *ids {
+    if let Err(problem) = decided(desk, id, &Managing.MoveTo(folder)) { outcome = Wire.Added{..outcome, problems: outcome.problems.push(problem)} }
+  }
+
+  outcome
+}
+
+/** Names somebody in `host:port` form, or a web address, that has the files of an item. */
+@since("0.2.0")
+export fn addSource(desk: &Desk.Desk, wanted: &Wire.Named) -> Result[(), Str] {
+  let session = Desk.sessionOf(desk)?
+  let address = wanted.text.trim()
+
+  if address.startsWith("https://") || address.startsWith("http://") { return Desk.told(Session.addSource(&session, wanted.id, address)) }
+
+  Desk.told(Session.addPeer(&session, wanted.id, address))
+}
+
+/** Where an item comes from, and how much of it is here along its length. */
+@since("0.2.0")
+export fn details(desk: &Desk.Desk, id: Str) -> Result[Wire.Details, Str] {
+  let session = Desk.sessionOf(desk)?
+  let found = Desk.told(Session.details(&session, id))?
+
+  Ok(Wire.Details {
+      folder: found.folder,
+      sharedSeconds: found.sharedSeconds,
+      copies: found.copies,
+      map: found.map,
+      sources: found.sources.map(|source: Managing.Source| Wire.sourceOf(&source))
+    })
+}
+
+/** Keeps to the slower speeds of the preferences, or to the usual ones. */
+@since("0.2.0")
+export fn pace(desk: &Desk.Desk, slow: Bool) -> Result[(), Str] {
+  let session = Desk.sessionOf(desk)?
+  let wanted = Desk.preferencesOf(desk)
+  let (download, upload) = if slow { (wanted.slowDownload, wanted.slowUpload) } else { (wanted.downloadLimit, wanted.uploadLimit) }
+
+  Desk.told(Session.setLimits(&session, download, upload))
+}

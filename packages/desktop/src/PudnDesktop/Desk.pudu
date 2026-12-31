@@ -12,6 +12,7 @@ import Std.Process as Process
 import PudnDesktop.Intake as Intake
 import PudnDesktop.Places as Places
 import PudnDesktop.Wire as Wire
+import PudnSdk.Managing as Managing
 import PudnSdk.Model as Model
 import PudnSdk.Problem as Problem
 import PudnSdk.Problem {SdkError}
@@ -39,10 +40,21 @@ export fn open(places: &Places.Places) -> Desk {
   let wanted = Places.preferences(places)
   let session = Session.open(&optionsFor(places, &wanted))
 
-  if let Ok(opened) = session { let _ = Session.setLimits(&opened, wanted.downloadLimit, wanted.uploadLimit) }
+  if let Ok(opened) = session { let _ = applied(&opened, &wanted) }
 
   Desk{session: session, places: *places}
 }
+
+/** Tells the session the preferences that can change while it is open; it does not keep them itself. */
+fn applied(session: &Session.Session, wanted: &Wire.Preferences) -> Result[(), SdkError] {
+  Session.setLimits(session, wanted.downloadLimit, wanted.uploadLimit)?
+  Session.setQueue(session, wanted.downloadsAtOnce, 0)?
+  Session.setUsualGoal(session, &Managing.Goal{ratio: wanted.goalRatio, seconds: wanted.goalSeconds})
+}
+
+/** What a person set. */
+@since("0.2.0")
+export fn preferencesOf(desk: &Desk) -> Wire.Preferences { Places.preferences(&desk.places) }
 
 fn optionsFor(places: &Places.Places, wanted: &Wire.Preferences) -> Session.SessionOptions {
   Session.SessionOptions {
@@ -80,14 +92,18 @@ fn sentence(problem: &SdkError) -> Str {
   }
 }
 
-fn held(desk: &Desk) -> Result[Session.Session, Str] {
+/** The open session, or why there is none, in a sentence to show. */
+@since("0.2.0")
+export fn sessionOf(desk: &Desk) -> Result[Session.Session, Str] {
   match desk.session {
     case Ok(session) => Ok(session)
     case Err(problem) => Err(sentence(&problem))
   }
 }
 
-fn told[T](outcome: Result[T, SdkError]) -> Result[T, Str] {
+/** What came of a call, with a sentence to show when it failed. */
+@since("0.2.0")
+export fn told[T](outcome: Result[T, SdkError]) -> Result[T, Str] {
   match outcome {
     case Ok(value) => Ok(value)
     case Err(problem) => Err(sentence(&problem))
@@ -97,7 +113,7 @@ fn told[T](outcome: Result[T, SdkError]) -> Result[T, Str] {
 /** How the app stands towards people outside this network. */
 @since("0.1.0")
 export fn network(desk: &Desk) -> Result[Wire.Network, Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let found = told(Session.network(&session))?
 
   Ok(Wire.Network{directory: found.directory, nodes: found.nodes, routerOpen: found.routerOpen, address: found.address})
@@ -106,7 +122,7 @@ export fn network(desk: &Desk) -> Result[Wire.Network, Str] {
 /** What the engine did after report `since`, block by block, for the developer tools. */
 @since("0.1.0")
 export fn activity(desk: &Desk, since: Int, epoch: Str) -> Result[Str, Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
 
   told(Session.activity(&session, since, epoch))
 }
@@ -121,7 +137,7 @@ export fn library(desk: &Desk) -> Wire.Library {
 }
 
 fn listed(desk: &Desk) -> Result[Array[Wire.Item], Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let objects = told(Session.list(&session))?
 
   Ok(objects.map(|info: Model.ObjectInfo| Wire.itemOf(&info)))
@@ -137,7 +153,7 @@ export fn changes(desk: &Desk, since: Int, epoch: Str) -> Wire.Update {
 }
 
 fn changed(desk: &Desk, since: Int, epoch: Str) -> Result[Str, Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
 
   told(Session.changesText(&session, since, epoch))
 }
@@ -145,7 +161,7 @@ fn changed(desk: &Desk, since: Int, epoch: Str) -> Result[Str, Str] {
 /** Files of one item; none until they are known. */
 @since("0.1.0")
 export fn files(desk: &Desk, id: Str) -> Result[Array[Wire.FileItem], Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let info = told(Session.get(&session, id))?
 
   if !Model.isReady(&info) { return Ok([]) }
@@ -158,7 +174,7 @@ export fn files(desk: &Desk, id: Str) -> Result[Array[Wire.FileItem], Str] {
 /** Adds a link, a `.pudn` file, or anything on this computer. */
 @since("0.1.0")
 export fn add(desk: &Desk, text: Str) -> Result[Wire.Item, Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let adder = adderFor(Intake.kindOf(text))?
   let info = told(adder(&session, text.trim(), &Places.preferences(&desk.places)))?
 
@@ -171,23 +187,27 @@ fn adderFor(kind: Intake.Kind) -> Result[Adder, Str] {
     case Intake.Link => Ok(addLink)
     case Intake.Descriptor => Ok(addDescriptor)
     case Intake.LocalPath => Ok(addPath)
+    case Intake.Person | Intake.Channel => Err("Open that link from the window.")
     case Intake.Unsupported => Err("That is not a PUDN link or a file on this computer.")
   }
 }
 
+/** A download waits for its files to be chosen when the person wants that. */
+fn startOf(wanted: &Wire.Preferences) -> Managing.Start { if wanted.chooseFirst { Managing.Held } else { Managing.Started } }
+
 fn addLink(session: &Session.Session, link: Str, wanted: &Wire.Preferences) -> Result[Model.ObjectInfo, SdkError] {
-  Session.addLink(session, link, Some(wanted.downloadDir))
+  Session.addLinkAs(session, link, Some(wanted.downloadDir), startOf(wanted))
 }
 
 fn addPath(session: &Session.Session, path: Str, wanted: &Wire.Preferences) -> Result[Model.ObjectInfo, SdkError] {
   let location = if wanted.leaveOutPlace { Model.LeaveOutIfKnown } else { Model.KeepLocation }
 
-  Session.share(session, path, &Model.ShareOptions{..Model.defaultShare(), location: location})
+  Session.share(session, path, &Model.ShareOptions{..Model.defaultShare(), location: location, sign: wanted.signShares})
 }
 
 fn addDescriptor(session: &Session.Session, path: Str, wanted: &Wire.Preferences) -> Result[Model.ObjectInfo, SdkError] {
   match Io.read(path) {
-    case Ok(text) => Session.addDescriptor(session, text, Some(wanted.downloadDir))
+    case Ok(text) => Session.addDescriptorAs(session, text, Some(wanted.downloadDir), startOf(wanted))
     case Err(why) => Err(Problem.problem(Problem.FileProblem, why))
   }
 }
@@ -195,9 +215,14 @@ fn addDescriptor(session: &Session.Session, path: Str, wanted: &Wire.Preferences
 /** Adds several things, and says what came of each. */
 @since("0.1.0")
 export fn addAll(desk: &Desk, texts: &Array[Str]) -> Wire.Added {
-  var added = Wire.Added{ids: [], problems: []}
+  var added = Wire.nothingAdded()
 
   for text in *texts {
+    if Intake.needsAnswer(text) {
+      added = Wire.Added{..added, links: added.links.push(text.trim())}
+      continue
+    }
+
     match add(desk, text) {
       case Ok(item) => { added = Wire.Added{..added, ids: added.ids.push(item.id)} }
       case Err(problem) => { added = Wire.Added{..added, problems: added.problems.push(problem)} }
@@ -207,10 +232,14 @@ export fn addAll(desk: &Desk, texts: &Array[Str]) -> Wire.Added {
   added
 }
 
+/** Adds what the system or another copy of the app was asked to open. Anything else is left out, because adding a plain file would share it. */
+@since("0.2.0")
+export fn collect(desk: &Desk) -> Wire.Added { addAll(desk, &Places.takeHandedOver(&desk.places).filter(|text: Str| Intake.isOpenable(text))) }
+
 /** Stops an item from moving data. */
 @since("0.1.0")
 export fn pause(desk: &Desk, id: Str) -> Result[(), Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
 
   told(Session.pause(&session, id))
 }
@@ -218,7 +247,7 @@ export fn pause(desk: &Desk, id: Str) -> Result[(), Str] {
 /** Continues an item, or tries it again after an error. */
 @since("0.1.0")
 export fn resume(desk: &Desk, id: Str) -> Result[(), Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
 
   told(Session.resume(&session, id))
 }
@@ -226,7 +255,7 @@ export fn resume(desk: &Desk, id: Str) -> Result[(), Str] {
 /** Downloads only some files; an empty list means all of them. */
 @since("0.1.0")
 export fn select(desk: &Desk, id: Str, indexes: &Array[Int]) -> Result[(), Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
 
   told(Session.select(&session, id, indexes))
 }
@@ -234,7 +263,7 @@ export fn select(desk: &Desk, id: Str, indexes: &Array[Int]) -> Result[(), Str] 
 /** Forgets an item; a file that was shared from this computer always stays. */
 @since("0.1.0")
 export fn remove(desk: &Desk, id: Str, deleteData: Bool) -> Result[(), Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let info = told(Session.get(&session, id))?
   told(Session.remove(&session, id, deleteData))?
   Places.dropPoster(&desk.places, info.objectId)
@@ -244,7 +273,7 @@ export fn remove(desk: &Desk, id: Str, deleteData: Bool) -> Result[(), Str] {
 /** Kept picture of an item, or nothing. */
 @since("0.1.0")
 export fn poster(desk: &Desk, id: Str) -> Result[Str, Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let info = told(Session.get(&session, id))?
 
   Ok(Places.poster(&desk.places, info.objectId))
@@ -253,7 +282,7 @@ export fn poster(desk: &Desk, id: Str) -> Result[Str, Str] {
 /** Keeps a picture for an item. */
 @since("0.1.0")
 export fn keepPoster(desk: &Desk, id: Str, jpeg: Str) -> Result[Bool, Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let info = told(Session.get(&session, id))?
 
   Ok(Places.keepPoster(&desk.places, info.objectId, jpeg))
@@ -262,7 +291,7 @@ export fn keepPoster(desk: &Desk, id: Str, jpeg: Str) -> Result[Bool, Str] {
 /** Writes the `.pudn` file of an item. */
 @since("0.1.0")
 export fn writeDescriptor(desk: &Desk, id: Str, path: Str) -> Result[(), Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let text = told(Session.descriptor(&session, id))?
 
   match Io.write(path, text) {
@@ -274,7 +303,7 @@ export fn writeDescriptor(desk: &Desk, id: Str, path: Str) -> Result[(), Str] {
 /** Name an item has, for a dialog that saves it. */
 @since("0.1.0")
 export fn nameOf(desk: &Desk, id: Str) -> Result[Str, Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let info = told(Session.get(&session, id))?
 
   Ok(info.name)
@@ -283,7 +312,7 @@ export fn nameOf(desk: &Desk, id: Str) -> Result[Str, Str] {
 /** Shows an item in the system's file browser. */
 @since("0.1.0")
 export fn reveal(desk: &Desk, id: Str) -> Result[(), Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let info = told(Session.get(&session, id))?
   let path = present(info.path)?
   let (program, arguments) = match Device.platform() {
@@ -307,7 +336,7 @@ export fn isSafeToOpen(path: Str) -> Bool {
 /** Opens one finished file in the program the system uses for it. */
 @since("0.1.0")
 export fn openFile(desk: &Desk, id: Str, index: Int) -> Result[(), Str] {
-  let session = held(desk)?
+  let session = sessionOf(desk)?
   let info = told(Session.get(&session, id))?
   let found = told(Session.files(&session, id))?
   let matching = found.filter(|file: Model.FileInfo| file.index == index)
@@ -346,7 +375,7 @@ fn started(program: Str, arguments: &Array[Str]) -> Result[(), Str] {
 export fn setPreferences(desk: &Desk, wanted: &Wire.Preferences) -> Result[Wire.Preferences, Str] {
   Places.savePreferences(&desk.places, wanted)?
 
-  if let Ok(session) = desk.session { told(Session.setLimits(&session, wanted.downloadLimit, wanted.uploadLimit))? }
+  if let Ok(session) = desk.session { told(applied(&session, wanted))? }
 
   Ok(*wanted)
 }

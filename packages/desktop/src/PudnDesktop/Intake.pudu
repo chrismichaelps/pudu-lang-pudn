@@ -16,6 +16,12 @@ import Std.Show {Show}
 @since("0.1.0")
 export const LINK_PREFIX: Str = "pudn://"
 
+/** Start of a link that leads to a person. */
+const PERSON_PREFIX: Str = LINK_PREFIX + "drop/"
+
+/** Start of a link that leads to a channel. */
+const CHANNEL_PREFIX: Str = LINK_PREFIX + "channel/"
+
 /** Extension of a file that describes an object. */
 @since("0.1.0")
 export const DESCRIPTOR_EXTENSION: Str = "pudn"
@@ -23,6 +29,8 @@ export const DESCRIPTOR_EXTENSION: Str = "pudn"
 /** @PudnDesktop.Intake.Kind — what a piece of text turned out to be */
 @since("0.1.0")
 export type Kind =
+  | Person
+  | Channel
   | Link
   | Descriptor
   | LocalPath
@@ -31,6 +39,8 @@ derives Show, Ord
 
 /** Factory table from what the text looks like to its `Kind`, most specific first. */
 const RULES: Array[(fn(Str) -> Bool, Kind)] = [
+  (|text: Str| text.startsWith(PERSON_PREFIX), Person),
+  (|text: Str| text.startsWith(CHANNEL_PREFIX), Channel),
   (isLink, Link),
   (isDescriptor, Descriptor),
   (isLocal, LocalPath)
@@ -44,6 +54,14 @@ export fn kindOf(text: Str) -> Kind {
 
   Option.unwrapOr(List.first(&matching.map(|rule: (fn(Str) -> Bool, Kind)| rule[1])), Unsupported)
 }
+
+/** Whether `text` leads to somebody or to a channel, which a person decides about in the window. */
+@since("0.2.0")
+export fn needsAnswer(text: Str) -> Bool { kindOf(text) == Person || kindOf(text) == Channel }
+
+/** Whether another program may have this added: a link or a description, and no plain file, because adding one would share it. */
+@since("0.2.0")
+export fn isOpenable(text: Str) -> Bool { needsAnswer(text) || kindOf(text) == Link || kindOf(text) == Descriptor }
 
 fn isLink(text: Str) -> Bool { text.startsWith(LINK_PREFIX) }
 

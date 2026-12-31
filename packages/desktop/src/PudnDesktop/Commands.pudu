@@ -11,7 +11,9 @@ import Std.Desktop.Native as Native
 import Std.Desktop.Webview as Webview
 import PudnDesktop.Desk as Desk
 import PudnDesktop.Intake as Intake
+import PudnDesktop.Meeting as Meeting
 import PudnDesktop.Places as Places
+import PudnDesktop.Rules as Rules
 import PudnDesktop.Wire as Wire
 
 /** Event that tells the page what a dialog, a link, or another copy of the app added. */
@@ -21,6 +23,22 @@ export const ADDED_EVENT: Str = "added"
 /** Event that tells the page the download folder a person chose. */
 @since("0.1.0")
 export const FOLDER_EVENT: Str = "folder"
+
+/** Event that tells the page the folder to watch that a person chose. */
+@since("0.2.0")
+export const WATCH_EVENT: Str = "watch"
+
+/** Event that gives the page the files a person chose to send. */
+@since("0.2.0")
+export const GIFT_EVENT: Str = "gift"
+
+/** Event that gives the page the file or folder a person chose for a channel. */
+@since("0.2.0")
+export const EDITION_EVENT: Str = "edition"
+
+/** Event that tells the page to collect what the system or another copy of the app left. */
+@since("0.2.0")
+export const WAITING_EVENT: Str = "waiting"
 
 /** Event that tells the page a menu item was chosen. */
 @since("0.1.0")
@@ -49,6 +67,22 @@ export const SHARE_TICKET: Str = "share"
 @since("0.1.0")
 export const FOLDER_TICKET: Str = "folder"
 
+/** Ticket of the dialog that chooses the folder to watch. */
+@since("0.2.0")
+export const WATCH_TICKET: Str = "watch"
+
+/** Ticket of the dialogs that choose something to send. */
+@since("0.2.0")
+export const GIFT_TICKET: Str = "gift"
+
+/** Ticket of the dialogs that choose something for a channel. */
+@since("0.2.0")
+export const EDITION_TICKET: Str = "edition"
+
+/** Start of the ticket of the dialog that chooses where files move; the items follow, with commas between them. */
+@since("0.2.0")
+export const MOVE_TICKET: Str = "move:"
+
 /** Start of the ticket of the dialog that saves a `.pudn` file; the item follows. */
 @since("0.1.0")
 export const SAVE_TICKET: Str = "save:"
@@ -58,13 +92,18 @@ export const SAVE_TICKET: Str = "save:"
 export const MAIN_VIEW: Str = "main"
 
 /** Things the page may ask the system for directly. */
-const SYSTEM_GRANTS: Array[Str] = ["os:clipboard-write", "window:fullscreen", "window:size", "window:always-on-top", "window:state"]
+const SYSTEM_GRANTS: Array[Str] = ["os:clipboard-write", "window:fullscreen", "window:size", "window:always-on-top", "window:state", "window:badge", "os:notify"]
 
 /** Factory table from a dialog's name to the record that shows it. */
 const DIALOGS: Array[(Str, Array[Str])] = [
   ("files", Native.openFiles(SHARE_TICKET, "Choose files to share", true, false)),
   ("folder", Native.openFiles(SHARE_TICKET, "Choose a folder to share", false, true)),
   ("downloads", Native.openFiles(FOLDER_TICKET, "Choose where downloads go", false, true)),
+  ("watch", Native.openFiles(WATCH_TICKET, "Choose a folder to watch", false, true)),
+  ("gift-files", Native.openFiles(GIFT_TICKET, "Choose files to send", true, false)),
+  ("gift-folder", Native.openFiles(GIFT_TICKET, "Choose a folder to send", false, true)),
+  ("edition-file", Native.openFiles(EDITION_TICKET, "Choose a file to publish", false, false)),
+  ("edition-folder", Native.openFiles(EDITION_TICKET, "Choose a folder to publish", false, true)),
   ("recording", Native.openFiles(OPEN_RECORDING_TICKET, "Open a recording", false, false))
 ]
 
@@ -121,6 +160,25 @@ fn commandsFor(desk: Desk.Desk) -> Array[Ipc.Command] {
         answered(Places.holdRecording(&desk.places, given.text))?
         show(Native.saveFile(SAVE_RECORDING_TICKET, "Save a recording", RECORDING_NAME))
       }),
+    Ipc.command("wish", fn(wanted: Wire.Wish, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Rules.plain(&desk, &wanted)) }),
+    Ipc.command("limit", fn(wanted: Wire.Speeds, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Rules.limit(&desk, &wanted)) }),
+    Ipc.command("goal", fn(wanted: Wire.Goal, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Rules.goal(&desk, &wanted)) }),
+    Ipc.command("rank", fn(wanted: Wire.Ranking, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Rules.rank(&desk, &wanted)) }),
+    Ipc.command("label", fn(wanted: Wire.Named, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Rules.label(&desk, &wanted)) }),
+    Ipc.command("addSource", fn(wanted: Wire.Named, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Rules.addSource(&desk, &wanted)) }),
+    Ipc.command("pace", fn(wanted: Wire.Pace, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Rules.pace(&desk, wanted.slow)) }),
+    Ipc.command("details", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Wire.Details, Ipc.Failure] { answered(Rules.details(&desk, target.id)) }),
+    Ipc.command("moveTo", fn(wanted: Wire.Dialogue, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] {
+        show(Native.openFiles(MOVE_TICKET + wanted.ids.join(","), "Choose where to move the files", false, true))
+      }),
+    Ipc.command("meet", fn(wanted: Wire.Meeting, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Meeting.meet(&desk, &wanted)) }),
+    Ipc.command("answer", fn(wanted: Wire.Answer, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Meeting.answer(&desk, &wanted)) }),
+    Ipc.command("onChannel", fn(wanted: Wire.ChannelStep, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Meeting.onChannel(&desk, &wanted)) }),
+    Ipc.command("forgetChannel", fn(wanted: Wire.Parting, call: &Ipc.Call) -> Result[Bool, Ipc.Failure] { done(Meeting.forgetChannel(&desk, wanted.channel, wanted.loseKey)) }),
+    Ipc.command("channelSecret", fn(target: Wire.Target, call: &Ipc.Call) -> Result[Str, Ipc.Failure] { answered(Meeting.channelSecret(&desk, target.id)) }),
+    Ipc.query("board", fn(call: &Ipc.Call) -> Result[Str, Ipc.Failure] { answered(Meeting.board(&desk)) }),
+    Ipc.query("channels", fn(call: &Ipc.Call) -> Result[Str, Ipc.Failure] { answered(Meeting.channels(&desk)) }),
+    Ipc.query("collect", fn(call: &Ipc.Call) -> Result[Wire.Added, Ipc.Failure] { Ok(Desk.collect(&desk)) }),
     Ipc.query("network", fn(call: &Ipc.Call) -> Result[Wire.Network, Ipc.Failure] { answered(Desk.network(&desk)) }),
     Ipc.query("preferences", fn(call: &Ipc.Call) -> Result[Wire.Preferences, Ipc.Failure] { Ok(Places.preferences(&desk.places)) }),
     Ipc.command("setPreferences", fn(wanted: Wire.Preferences, call: &Ipc.Call) -> Result[Wire.Preferences, Ipc.Failure] { answered(Desk.setPreferences(&desk, &wanted)) })
@@ -130,7 +188,7 @@ fn commandsFor(desk: Desk.Desk) -> Array[Ipc.Command] {
 /** Commands and events over `desk`. */
 @since("0.1.0")
 export fn registry(desk: &Desk.Desk) -> Result[Ipc.Registry, Str] {
-  let events = [Ipc.event[Wire.Added](ADDED_EVENT), Ipc.event[Str](FOLDER_EVENT), Ipc.event[Str](MENU_EVENT), Ipc.event[Str](RECORDING_EVENT)]
+  let events = [Ipc.event[Wire.Added](ADDED_EVENT), Ipc.event[Str](FOLDER_EVENT), Ipc.event[Str](MENU_EVENT), Ipc.event[Str](RECORDING_EVENT), Ipc.event[Str](WATCH_EVENT), Ipc.event[Array[Str]](GIFT_EVENT), Ipc.event[Str](EDITION_EVENT), Ipc.event[Bool](WAITING_EVENT)]
 
   match Ipc.registry(&commandsFor(*desk), &events) {
     case Ok(found) => Ok(found)

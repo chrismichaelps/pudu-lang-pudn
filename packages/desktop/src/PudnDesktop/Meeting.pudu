@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Meeting — sending to people and devices, and channels, from the window */
+@since("0.2.0")
+module PudnDesktop.Meeting
+
+import Std.Json as Json
+import Std.List as List
+import Std.Option as Option
+import PudnDesktop.Desk as Desk
+import PudnDesktop.Wire as Wire
+import PudnSdk.Channels as Channels
+import PudnSdk.Model as Model
+import PudnSdk.Sending as Sending
+import PudnSdk.Session as Session
+
+/** Seconds a contact who is away is looked for. */
+const CONTACT_SECONDS: Int = 604800
+
+/** Seconds a device of a circle has to answer. */
+const DEVICE_SECONDS: Int = 3600
+
+/** @PudnDesktop.Meeting.Way — turns what is wanted at a meeting into what the session is asked */
+type Way = fn(&Desk.Desk, &Wire.Meeting) -> Sending.Action
+
+/** Factory table from what the page calls a way to meet to what the session is asked. */
+const WAYS: Array[(Str, Way)] = [
+  ("give", |desk: &Desk.Desk, wanted: &Wire.Meeting| Sending.Give(giftOf(desk, wanted), termsOf(desk, wanted))),
+  ("take", |desk: &Desk.Desk, wanted: &Wire.Meeting| Sending.Take(termsOf(desk, wanted))),
+  ("visit", |desk: &Desk.Desk, wanted: &Wire.Meeting| Sending.Visit(wanted.to, giftOf(desk, wanted), termsOf(desk, wanted))),
+  ("contact", |desk: &Desk.Desk, wanted: &Wire.Meeting| Sending.SendTo([wanted.to], giftOf(desk, wanted), CONTACT_SECONDS)),
+  ("device", |desk: &Desk.Desk, wanted: &Wire.Meeting| Sending.Hand(wanted.to, giftOf(desk, wanted), DEVICE_SECONDS)),
+  ("gather", |desk: &Desk.Desk, wanted: &Wire.Meeting| Sending.Gather(circleTerms(desk))),
+  ("join", |desk: &Desk.Desk, wanted: &Wire.Meeting| Sending.Join(wanted.to, circleTerms(desk)))
+]
+
+/** Factory table from what the page calls an answer to what the session is asked. */
+const ANSWERS: Array[(Str, fn(&Desk.Desk, &Wire.Answer) -> Sending.Action)] = [
+  ("accept", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Reply(given.id, Sending.Accept(Some(Desk.preferencesOf(desk).downloadDir), given.on))),
+  ("decline", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Reply(given.id, Sending.Decline)),
+  ("close", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Close(given.id)),
+  ("rename", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Rename(given.id, given.text)),
+  ("trust", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Trust(given.id, given.on)),
+  ("forget", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Forget(given.id)),
+  ("introduce", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Introduce(given.text))
+]
+
+/** Factory table from what the page calls a step to the step about a channel. */
+const STEPS: Array[(Str, fn(&Desk.Desk, &Wire.ChannelStep) -> Channels.Step)] = [
+  ("open", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Open(given.text, editionOf(desk, given))),
+  ("restore", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Restore(given.text)),
+  ("publish", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Publish(given.channel, editionOf(desk, given))),
+  ("withdraw", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Withdraw(given.channel)),
+  ("end", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.End(given.channel)),
+  ("follow", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Follow(given.text, wantsOf(desk, given.take))),
+  ("change", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Change(given.channel, wantsOf(desk, given.take))),
+  ("fetch", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Fetch(given.channel)),
+  ("check", |desk: &Desk.Desk, given: &Wire.ChannelStep| Channels.Check(given.channel))
+]
+
+fn made[T](table: &Array[(Str, T)], name: Str) -> Result[T, Str] {
+  match List.first(&table.filter(|entry: (Str, T)| entry[0] == name)) {
+    case Some(found) => Ok(found[1])
+    case None => Err("PUDN cannot do that.")
+  }
+}
+
+/** Photos are given the way the preferences say, with or without the place they were taken at. */
+fn locationOf(desk: &Desk.Desk) -> Model.Location { if Desk.preferencesOf(desk).leaveOutPlace { Model.LeaveOutIfKnown } else { Model.KeepLocation } }
+
+fn giftOf(desk: &Desk.Desk, wanted: &Wire.Meeting) -> Sending.Gift {
+  Sending.Gift {
+    paths: wanted.paths,
+    objects: wanted.objects,
+    note: if wanted.note.trim().isEmpty() { None } else { Some(wanted.note.trim()) },
+    location: locationOf(desk)
+  }
+}
+
+fn termsOf(desk: &Desk.Desk, wanted: &Wire.Meeting) -> Sending.Terms {
+  let base = if wanted.many { Sending.always() } else { Sending.once() }
+
+  Sending.Terms{..base, confirm: wanted.confirm, remember: wanted.remember, folder: Some(Desk.preferencesOf(desk).downloadDir)}
+}
+
+fn circleTerms(desk: &Desk.Desk) -> Sending.Terms { Sending.Terms{..Sending.always(), folder: Some(Desk.preferencesOf(desk).downloadDir)} }
+
+fn editionOf(desk: &Desk.Desk, given: &Wire.ChannelStep) -> Channels.Edition {
+  if given.path.isEmpty() { Channels.Held(given.object) } else { Channels.Path(given.path, locationOf(desk)) }
+}
+
+fn wantsOf(desk: &Desk.Desk, take: Bool) -> Channels.Wants {
+  let base = if take { Channels.everything() } else { Channels.onlyShow() }
+
+  Channels.Wants{..base, folder: Some(Desk.preferencesOf(desk).downloadDir)}
+}
+
+/** Everything about sending, as JSON for the page to read. */
+@since("0.2.0")
+export fn board(desk: &Desk.Desk) -> Result[Str, Str] {
+  let session = Desk.sessionOf(desk)?
+  let found = Desk.told(Session.drops(&session))?
+
+  Ok(Json.encode(&found.encode()))
+}
+
+/** Offers, asks, or sends, in the way that is wanted. */
+@since("0.2.0")
+export fn meet(desk: &Desk.Desk, wanted: &Wire.Meeting) -> Result[(), Str] {
+  let session = Desk.sessionOf(desk)?
+  let way = made(&WAYS, wanted.way)?
+
+  Desk.told(Session.perform(&session, &way(desk, wanted)))
+}
+
+/** Answers somebody, or changes what is known about them. */
+@since("0.2.0")
+export fn answer(desk: &Desk.Desk, given: &Wire.Answer) -> Result[(), Str] {
+  let session = Desk.sessionOf(desk)?
+  let action = made(&ANSWERS, given.answer)?
+
+  Desk.told(Session.perform(&session, &action(desk, given)))
+}
+
+/** Every channel, as JSON for the page to read. */
+@since("0.2.0")
+export fn channels(desk: &Desk.Desk) -> Result[Str, Str] {
+  let session = Desk.sessionOf(desk)?
+  let found = Desk.told(Session.channels(&session))?
+
+  Ok(Json.encode(&Channels.ChannelList{channels: found}.encode()))
+}
+
+/** Takes a step about a channel. */
+@since("0.2.0")
+export fn onChannel(desk: &Desk.Desk, given: &Wire.ChannelStep) -> Result[(), Str] {
+  let session = Desk.sessionOf(desk)?
+  let step = made(&STEPS, given.step)?
+  Desk.told(Session.onChannel(&session, &step(desk, given)))?
+  Ok(())
+}
+
+/** The key of a channel of our own, for a person to keep in a safe place. */
+@since("0.2.0")
+export fn channelSecret(desk: &Desk.Desk, key: Str) -> Result[Str, Str] {
+  let session = Desk.sessionOf(desk)?
+
+  Desk.told(Session.channelSecret(&session, key))
+}
+
+/** Forgets a channel; one of our own that has not ended only goes when `loseKey` says its key may go too. */
+@since("0.2.0")
+export fn forgetChannel(desk: &Desk.Desk, key: Str, loseKey: Bool) -> Result[(), Str] {
+  let session = Desk.sessionOf(desk)?
+
+  Desk.told(Session.forgetChannel(&session, key, loseKey))
+}

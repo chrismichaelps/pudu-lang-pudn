@@ -18,6 +18,8 @@ import PudnDesktop.Desk as Desk
 import PudnDesktop.Intake as Intake
 import PudnDesktop.Native.Opened as Opened
 import PudnDesktop.Places as Places
+import PudnDesktop.Rules as Rules
+import PudnDesktop.Watch as Watch
 import PudnDesktop.Wire as Wire
 
 /** Window size when first opened, in logical pixels. */
@@ -47,30 +49,17 @@ export const PAGE_POLICY: Str = "default-src 'self' pudu:; script-src 'self'; st
 @since("0.1.0")
 export fn run(places: &Places.Places) -> Result[(), Str] {
   let desk = Desk.open(places)
-  let given = Env.all().filter(|argument: Str| isOpenable(argument))
+  let given = Env.all().filter(|argument: Str| Intake.isOpenable(argument))
 
-  if Desk.isHeldElsewhere(&desk) && !given.isEmpty() {
-    for text in given { let _ = Places.handOver(places, text) }
+  for text in given { let _ = Places.handOver(places, text) }
 
-    return Ok(())
-  }
+  if Desk.isHeldElsewhere(&desk) && !given.isEmpty() { return Ok(()) }
 
-  let _ = Desk.addAll(&desk, &given)
   let _ = Opened.collectInto(Places.inbox(places))
   let outcome = shown(&desk)
 
   Desk.close(&desk)
   outcome
-}
-
-/** Whether a program argument is something to add, and not an option or the program itself. */
-@since("0.1.0")
-export fn isOpenable(argument: Str) -> Bool {
-  match Intake.kindOf(argument) {
-    case Intake.Link => true
-    case Intake.Descriptor => true
-    case _ => false
-  }
 }
 
 fn shown(desk: &Desk.Desk) -> Result[(), Str] {
@@ -114,9 +103,13 @@ const MENUS: Array[Native.Entry] = [
       Native.Item("share-files", "cmd+o", "Share Files…"),
       Native.Item("share-folder", "cmd+shift+o", "Share Folder…"),
       Native.Divider,
+      Native.Item("people", "cmd+d", "Send and Receive…"),
+      Native.Item("channels", "cmd+shift+c", "Channels…"),
+      Native.Divider,
       Native.Item("settings", "cmd+,", "Settings…")
     ]),
   Native.Submenu("View", [
+      Native.Item("find", "cmd+f", "Find"),
       Native.Item("back", "cmd+[", "Back"),
       Native.Item("forward", "cmd+]", "Forward"),
       Native.Divider,
@@ -139,7 +132,10 @@ const MENUS: Array[Native.Entry] = [
     ]),
   Native.Submenu("Transfers", [
       Native.Item("resume-all", "", "Resume All"),
-      Native.Item("pause-all", "", "Pause All")
+      Native.Item("pause-all", "", "Pause All"),
+      Native.Divider,
+      Native.Item("details", "cmd+i", "Details"),
+      Native.Item("slow", "cmd+shift+l", "Slower Speeds")
     ]),
   Native.Submenu("Help", [Native.Item("shortcuts", "cmd+/", "Keyboard Shortcuts")])
 ]
@@ -153,7 +149,10 @@ fn menu() -> Result[Array[Str], Str] {
 
 fn reaction(desk: &Desk.Desk, view: &App.Session, event: &Webview.Event) -> Array[Array[Str]] {
   match *event {
-    case Webview.DeepLinkOpened(link) => announced(view, &Desk.addAll(desk, &[link]))
+    case Webview.DeepLinkOpened(link) => {
+      let _ = Places.handOver(&desk.places, link)
+      []
+    }
     case Webview.DialogAnswered(ticket, paths) => replied(desk, view, ticket, &paths)
     case Webview.Chosen(name) => Ipc.emit(&view.views, Commands.MENU_EVENT, &name)
     case _ => []
@@ -171,6 +170,14 @@ fn replied(desk: &Desk.Desk, view: &App.Session, ticket: Str, paths: &Array[Str]
 
   if ticket == Commands.FOLDER_TICKET { return Ipc.emit(&view.views, Commands.FOLDER_EVENT, &(*paths)[0]) }
 
+  if ticket == Commands.WATCH_TICKET { return Ipc.emit(&view.views, Commands.WATCH_EVENT, &(*paths)[0]) }
+
+  if ticket == Commands.GIFT_TICKET { return Ipc.emit(&view.views, Commands.GIFT_EVENT, paths) }
+
+  if ticket == Commands.EDITION_TICKET { return Ipc.emit(&view.views, Commands.EDITION_EVENT, &(*paths)[0]) }
+
+  if ticket.startsWith(Commands.MOVE_TICKET) { return announced(view, &Rules.moveAll(desk, &ticket.drop(Commands.MOVE_TICKET.length()).split(","), (*paths)[0])) }
+
   if !ticket.startsWith(Commands.SAVE_TICKET) { return [] }
 
   complained(view, &Desk.writeDescriptor(desk, ticket.drop(Commands.SAVE_TICKET.length()), (*paths)[0]))
@@ -180,7 +187,7 @@ fn replied(desk: &Desk.Desk, view: &App.Session, ticket: Str, paths: &Array[Str]
 fn complained(view: &App.Session, outcome: &Result[(), Str]) -> Array[Array[Str]] {
   match *outcome {
     case Ok(_) => []
-    case Err(problem) => announced(view, &Wire.Added{ids: [], problems: [problem]})
+    case Err(problem) => announced(view, &Wire.Added{..Wire.nothingAdded(), problems: [problem]})
   }
 }
 
@@ -190,21 +197,15 @@ fn opened(view: &App.Session, paths: &Array[Str]) -> Array[Array[Str]] {
 
   match Places.recordingAt(path) {
     case Ok(text) => Ipc.emit(&view.views, Commands.RECORDING_EVENT, &text)
-    case Err(problem) => Ipc.emit(&view.views, Commands.RECORDING_EVENT, &"").concat(announced(view, &Wire.Added{ids: [], problems: [problem]}))
+    case Err(problem) => Ipc.emit(&view.views, Commands.RECORDING_EVENT, &"").concat(announced(view, &Wire.Added{..Wire.nothingAdded(), problems: [problem]}))
   }
 }
 
 fn announced(view: &App.Session, added: &Wire.Added) -> Array[Array[Str]] { Ipc.emit(&view.views, Commands.ADDED_EVENT, added) }
 
-/** What was left for the running app to open. Nothing else is taken, because adding any other file would share it. */
-@since("0.1.0")
-export fn waiting(places: &Places.Places) -> Array[Str] { Places.takeHandedOver(places).filter(|text: Str| isOpenable(text)) }
-
-/** Adds what another copy of the app, or the system, was asked to open. */
+/** Tells the page when something was left to open, or is new in the watched folder. The page then collects it, so that nothing is taken before it can say so. */
 fn collected(desk: &Desk.Desk, view: &App.Session) -> Array[Array[Str]] {
-  let texts = waiting(&desk.places)
+  for path in Watch.arrivals(&desk.places, Desk.preferencesOf(desk).watchFolder) { let _ = Places.handOver(&desk.places, path) }
 
-  if texts.isEmpty() { return [] }
-
-  announced(view, &Desk.addAll(desk, &texts))
+  if Places.hasHandedOver(&desk.places) { Ipc.emit(&view.views, Commands.WAITING_EVENT, &true) } else { [] }
 }

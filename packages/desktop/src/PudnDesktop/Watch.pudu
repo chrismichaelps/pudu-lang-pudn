@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Chris M. Perez Santiago
+
+/** @PudnDesktop.Watch — a folder whose new `.pudn` files are added by themselves */
+@since("0.2.0")
+module PudnDesktop.Watch
+
+import Std.Fs as Fs
+import Std.Io as Io
+import Std.Json as Json
+import Std.Path as Path
+import PudnDesktop.Intake as Intake
+import PudnDesktop.Places as Places
+
+const SEEN_FILE: Str = "watched.json"
+
+/** @PudnDesktop.Watch.Seen — the files that were there before, each with the time it was changed, which tells a new one with an old name apart */
+type Seen = { files: Array[Str] } derives Json.Encode, Json.Decode
+
+/**
+ * The `.pudn` files in `folder` that were not told of before, each with its whole path.
+ *
+ * Only their names and times are kept, and the files stay as they are.
+ */
+
+@since("0.2.0")
+export fn arrivals(places: &Places.Places, folder: Str) -> Array[Str] {
+  if !Path.isAbsolute(folder) || !directoryExists(folder) { return [] }
+
+  let Ok(names) = Io.list(folder) else { return [] }
+  let present = names.filter(|name: Str| Path.hasExtension(name, Intake.DESCRIPTOR_EXTENSION)).map(|name: Str| Path.join(folder, name))
+  let marks = present.map(|path: Str| markOf(path))
+  let before = seen(places)
+
+  if marks == before { return [] }
+
+  let news = present.filter(|path: Str| !before.contains(markOf(path)))
+  let _ = remember(places, &marks)
+  news
+}
+
+fn markOf(path: Str) -> Str {
+  match Fs.modifiedAt(path) {
+    case Ok(time) => "{time} {path}"
+    case Err(_) => path
+  }
+}
+
+fn seenFile(places: &Places.Places) -> Str { Path.join(places.home, SEEN_FILE) }
+
+fn seen(places: &Places.Places) -> Array[Str] {
+  let Ok(text) = Io.read(seenFile(places)) else { return [] }
+  let Ok(raw) = Json.decode(text) else { return [] }
+  let decoded: Result[Seen, Json.DecodeError] = Seen.decode(&raw)
+
+  match decoded {
+    case Ok(kept) => kept.files
+    case Err(_) => []
+  }
+}
+
+fn remember(places: &Places.Places, marks: &Array[Str]) -> Result[(), Fs.FsError] {
+  let _ = Io.makeDirectory(places.home)
+
+  Fs.writeTextAtomically(seenFile(places), Json.encode(&Seen{files: *marks}.encode()))
+}
