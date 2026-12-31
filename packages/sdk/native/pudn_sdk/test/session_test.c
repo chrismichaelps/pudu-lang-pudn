@@ -1968,6 +1968,138 @@ static void test_activity(void) {
   pudn_session_close(a);
 }
 
+typedef struct {
+  char epoch[PUDN_SDK_TOKEN_BYTES];
+  uint64_t at;
+  int fresh, more;
+  uint32_t objects, removed;
+} heard;
+
+/* One answer, and the place to ask from next */
+static char *hear(pudn_session *s, heard *h) {
+  char *text = NULL;
+  CHECK(pudn_session_changes_json(s, h->at, h->epoch, &text) == PUDN_SDK_OK);
+  pudn_json_doc *doc = pudn_json_parse(text, strlen(text));
+  CHECK(doc != NULL);
+  const pudn_json_node *root = pudn_json_root(doc);
+  const pudn_json_node *gone = pudn_json_get(doc, root, "removed");
+  snprintf(h->epoch, sizeof(h->epoch), "%s", pudn_json_str(doc, root, "epoch"));
+  CHECK(pudn_json_u64(doc, root, "at", &h->at) == PUDN_PLAYER_OK);
+  h->fresh = pudn_json_bool(doc, root, "fresh", 0);
+  h->more = pudn_json_bool(doc, root, "more", 0);
+  h->objects = times(text, "\"streamUrl\":");
+  h->removed = 0u;
+  for (const pudn_json_node *n = pudn_json_first(doc, gone); n != NULL; n = pudn_json_next(doc, n)) {
+    ++h->removed;
+  }
+  pudn_json_free(doc);
+  return text;
+}
+
+static void hear_all(pudn_session *s, heard *h, uint32_t *objects) {
+  *objects = 0u;
+  do {
+    free(hear(s, h));
+    *objects += h->objects;
+  } while (h->more);
+}
+
+#define MANY 700u
+
+/* More objects than one answer holds, told once and then only where they differ */
+static void test_changes(void) {
+  static char ids[MANY][PUDN_SDK_ID_BYTES];
+  char leaf[64];
+  uint32_t told = 0u;
+  pudn_session *s = start("many", 0u, NULL);
+  char *folder = at("many-files");
+  CHECK(sdk_make_folder(folder) == PUDN_SDK_OK);
+  for (uint32_t i = 0u; i < MANY; ++i) {
+    snprintf(leaf, sizeof(leaf), "many-files/%u.txt", i);
+    write_random(leaf, 64u, i + 11u);
+    char *path = at(leaf);
+    CHECK(pudn_session_add_path(s, path, NULL, ids[i]) == PUDN_SDK_OK);
+    free(path);
+  }
+  for (uint32_t i = 0u; i < MANY; ++i) {
+    (void)wait_state(s, ids[i], PUDN_STATE_SEEDING);
+  }
+  heard h = { "", 0u, 0, 0, 0u, 0u };
+  free(hear(s, &h));
+  CHECK(h.fresh && h.more && h.objects == 500u);
+  hear_all(s, &h, &told);
+  CHECK(!h.fresh && told == MANY - 500u);
+  hear_all(s, &h, &told);
+  CHECK(!h.fresh && told == 0u && h.removed == 0u);
+  heard other = { "", 0u, 0, 0, 0u, 0u };
+  hear_all(s, &other, &told);
+  CHECK(told == MANY); /* Another reader takes nothing from the first */
+
+  CHECK(pudn_session_pause(s, ids[3]) == PUDN_SDK_OK);
+  char *text = hear(s, &h);
+  CHECK(!h.fresh && h.objects == 1u && strstr(text, ids[3]) != NULL && strstr(text, "\"state\":\"paused\"") != NULL);
+  free(text);
+  CHECK(pudn_session_remove(s, ids[5], 0) == PUDN_SDK_OK);
+  text = hear(s, &h);
+  CHECK(h.objects == 0u && h.removed == 1u && strstr(text, ids[5]) != NULL);
+  free(text);
+  heard stranger = h;
+  snprintf(stranger.epoch, sizeof(stranger.epoch), "%s", "another");
+  free(hear(s, &stranger));
+  CHECK(stranger.fresh);
+  /* Removals that are no longer remembered make the answer begin anew */
+  heard late = h;
+  for (uint32_t i = 10u; i < 10u + SDK_CHANGES_GONE + 1u; ++i) {
+    CHECK(pudn_session_remove(s, ids[i], 0) == PUDN_SDK_OK);
+  }
+  free(hear(s, &late));
+  CHECK(late.fresh);
+  pudn_session_close(s);
+  free(folder);
+}
+
+/* What was added stays when the program ends before the next whole save */
+static void test_added_file(void) {
+  char id[PUDN_SDK_ID_BYTES], late[PUDN_SDK_ID_BYTES];
+  uint32_t count = 0u;
+  static pudn_object_info all[4];
+  pudn_session *s = start("added", 0u, NULL);
+  free(share(s, "folder/small.mp4", id));
+  pudn_session_close(s);
+  char *state = at("added-state/session.json");
+  char *added = at("added-state/added.jsonl");
+  CHECK(access(added, F_OK) != 0);
+  s = start("added", 0u, NULL);
+  char *path = at("mutable.bin");
+  CHECK(pudn_session_add_path(s, path, NULL, late) == PUDN_SDK_OK);
+  sdk_object *o = sdk_object_find(s, late);
+  CHECK(o != NULL);
+  char *before = at("added-state/before");
+  CHECK(sdk_persist_save(s) == PUDN_SDK_OK && access(added, F_OK) != 0);
+  CHECK(sdk_persist_add(o) == PUDN_SDK_OK && rename(added, before) == 0);
+  sdk_object_release(o);
+  CHECK(pudn_session_remove(s, late, 0) == PUDN_SDK_OK);
+  pudn_session_close(s);
+  /* The line comes back with a cut one after it, as a crash leaves them */
+  CHECK(rename(before, added) == 0);
+  FILE *fp = fopen(added, "ab");
+  CHECK(fp != NULL && fputs("\n{\"id\":\"0123", fp) >= 0 && fclose(fp) == 0);
+  s = start("added", 0u, NULL);
+  CHECK(pudn_session_list(s, all, 4u, &count) == PUDN_SDK_OK && count == 2u);
+  (void)wait_state(s, late, PUDN_STATE_SEEDING);
+  CHECK(sdk_persist_save(s) == PUDN_SDK_OK && access(added, F_OK) != 0);
+  pudn_session_close(s);
+  /* Without a session file the added ones are all there is */
+  s = start("added", 0u, NULL);
+  CHECK(pudn_session_list(s, all, 4u, &count) == PUDN_SDK_OK && count == 2u);
+  pudn_session_close(s);
+  CHECK(access(state, F_OK) == 0);
+  free(before);
+  free(path);
+  free(state);
+  free(added);
+}
+
 int main(int argc, char **argv) {
   if (argc != 2 && argc != 3) {
     return 2;
@@ -1986,6 +2118,7 @@ int main(int argc, char **argv) {
     { "file selection and partial seeding", test_selection_and_swarm },
     { "blocks by how many hold them", test_choice }, { "the rarest block first", test_rarest },
     { "what a session did, block by block", test_activity },
+    { "only what changed among many objects", test_changes }, { "new objects after a crash", test_added_file },
     { "gateway access and early seek", test_gateway },
     { "relay-only download", test_relay },
     { "what a relay may carry", test_relay_limits },

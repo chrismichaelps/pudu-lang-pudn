@@ -64,6 +64,7 @@ void sdk_object_free(sdk_object *o) {
   free(o->in_flight);
   free(o->asked_at);
   free(o->want);
+  free(o->peers);
   sdk_choice_free(o->choice);
   pthread_cond_destroy(&o->changed);
   pthread_mutex_destroy(&o->lock);
@@ -627,6 +628,21 @@ int sdk_relay_is_ours(pudn_session *s, const char *relay) {
   return 0;
 }
 
+/* One empty entry after the last, 0 when there is no memory. Most objects know few peers */
+static int make_room(sdk_object *o) {
+  if (o->peer_count == o->peer_room) {
+    uint32_t room = o->peer_room == 0u ? 2u : o->peer_room * 2u;
+    sdk_peer *peers = (sdk_peer *)realloc(o->peers, room * sizeof(*peers));
+    if (peers == NULL) {
+      return 0;
+    }
+    o->peers = peers;
+    o->peer_room = room;
+  }
+  memset(&o->peers[o->peer_count], 0, sizeof(o->peers[0]));
+  return 1;
+}
+
 static void add_peer(sdk_object *o, const char *address, peer_kind kind, int told) {
   char text[PUDN_URI_SOURCE_BYTES] = "";
   if (!read_address(o, address, kind, text)) {
@@ -646,7 +662,7 @@ static void add_peer(sdk_object *o, const char *address, peer_kind kind, int tol
       memset(&o->peers[i], 0, sizeof(o->peers[i]));
     }
   } else if (i == o->peer_count) {
-    memset(&o->peers[o->peer_count++], 0, sizeof(o->peers[0]));
+    i = make_room(o) ? o->peer_count++ : SDK_MAX_PEERS;
   }
   if (i < SDK_MAX_PEERS && o->peers[i].address[0] == '\0') {
     memcpy(o->peers[i].address, text, sizeof(text));

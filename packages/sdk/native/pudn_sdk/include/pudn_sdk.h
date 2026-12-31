@@ -16,10 +16,10 @@ extern "C" {
 #endif
 
 #define PUDN_SDK_VERSION "0.1.0"
-#define PUDN_SDK_ABI_VERSION 9
+#define PUDN_SDK_ABI_VERSION 10
 #define PUDN_SDK_ID_BYTES 17u      /* 16 hex digits and a NUL */
 #define PUDN_SDK_TOKEN_BYTES 65u   /* 64 hex digits and a NUL */
-#define PUDN_SDK_MAX_OBJECTS 512u
+#define PUDN_SDK_MAX_OBJECTS 16384u
 #define PUDN_SDK_DEFAULT_PEER_PORT 47700u
 #define PUDN_SDK_DEFAULT_GATEWAY_PORT 47780u
 #define PUDN_SDK_DEFAULT_RELAY_PORT 47790u
@@ -158,6 +158,13 @@ int32_t pudn_session_stream_url(pudn_session *session, const char *id, const cha
 int32_t pudn_session_path(pudn_session *session, const char *id, char **out);
 int32_t pudn_session_status_json(pudn_session *session, char **out);
 int32_t pudn_session_objects_json(pudn_session *session, char **out);
+/*
+ * The objects that are different since an earlier answer. Begin with since 0 and
+ * an empty epoch, and pass back at and epoch of each answer. An answer with
+ * fresh set replaces everything told before; one with more set has another part
+ * waiting. An object is told again whenever anything in it changed.
+ */
+int32_t pudn_session_changes_json(pudn_session *session, uint64_t since, const char *epoch, char **out);
 int32_t pudn_session_files_json(pudn_session *session, const char *id, char **out);
 int32_t pudn_session_object_json(pudn_session *session, const char *id, char **out);
 /*

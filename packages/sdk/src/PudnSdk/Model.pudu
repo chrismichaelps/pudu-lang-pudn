@@ -44,12 +44,14 @@ const STATE_BY_NAME: Array[(Str, ObjectState)] = [
 /**
  * @PudnSdk.Model.ObjectInfo — one shared or downloading object; rates are bytes per second
  *
+ * `number` tells the order in which this session took its objects up.
  * `cleanedFiles` named the place they were taken at, which is left out. `uncheckedFiles` may name one.
  */
 
 @since("0.1.0")
 export type ObjectInfo = {
   id: Str,
+  number: Int,
   state: Str,
   name: Str,
   objectId: Str,
@@ -128,6 +130,23 @@ export type RelayStatus = {
 /** @PudnSdk.Model.ObjectList — reply that lists every object */
 @since("0.1.0")
 export type ObjectList = { objects: Array[ObjectInfo] } derives Show, Ord, Encode, Decode
+
+/**
+ * @PudnSdk.Model.Changes — the objects that are different since an earlier answer
+ *
+ * `fresh` replaces everything told before. `more` means that another part is ready at once. `removed`
+ * holds the ids of objects that are gone. Pass `at` and `epoch` back to go on from here.
+ */
+
+@since("0.1.0")
+export type Changes = {
+  epoch: Str,
+  at: Int,
+  fresh: Bool,
+  more: Bool,
+  removed: Array[Str],
+  objects: Array[ObjectInfo]
+} derives Show, Ord, Encode, Decode
 
 /** @PudnSdk.Model.FileList — reply that lists the files of one object */
 @since("0.1.0")

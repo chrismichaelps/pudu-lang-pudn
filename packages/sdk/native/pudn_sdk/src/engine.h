@@ -17,6 +17,7 @@
 #include "directory.h"
 #include "gate.h"
 #include "mirror.h"
+#include "changes.h"
 #include "choice.h"
 #include "location.h"
 #include "pudn_format.h"
@@ -110,7 +111,8 @@ typedef struct sdk_object {
   uint64_t done_bytes;
   uint64_t hashed_bytes;
 
-  sdk_peer peers[SDK_MAX_PEERS];
+  sdk_peer *peers;                  /* Moves when it grows, so nobody keeps a pointer into it without the lock */
+  uint32_t peer_room;
   uint32_t peer_count;
   uint32_t peer_numbers;
   pudn_secure_conn *ready;          /* Greeted while resolving, for the first worker to go on with */
@@ -130,6 +132,9 @@ typedef struct sdk_object {
   uint64_t downloaded, uploaded;
   uint64_t last_down, last_up;
   uint64_t down_rate, up_rate;
+
+  uint64_t told_print;              /* What was told of it last, guarded by the lock of the changes */
+  uint64_t changed_at;
 } sdk_object;
 
 /* One consumer of object bytes, remembering the last block it verified */
@@ -159,6 +164,7 @@ struct pudn_session {
   _Atomic uint32_t works;           /* How many numbers for reports are given */
   _Atomic uint32_t callers;
   sdk_activity *activity;
+  sdk_changes changes;
 
   char *state_dir;
   char *download_dir;
@@ -243,6 +249,7 @@ int32_t sdk_object_read_block(sdk_object *o, uint32_t block, uint8_t *out);
 int32_t sdk_reader_read(void *user, uint64_t offset, size_t len, uint8_t *out);
 void sdk_reader_free(sdk_reader *reader);
 void sdk_object_add_peer(sdk_object *o, const char *address, peer_kind kind);
+void sdk_object_put(pudn_buf *buf, sdk_object *o); /* As JSON, for whoever shows it */
 void sdk_object_info(sdk_object *o, pudn_object_info *out);
 void sdk_object_add_hints(sdk_object *o, const pudn_parsed_uri *link);
 /* The same for places that somebody else named */
@@ -312,6 +319,7 @@ void sdk_transfer_start(sdk_object *o);
 
 /* persist.c */
 int32_t sdk_persist_save(pudn_session *s);
+int32_t sdk_persist_add(sdk_object *o);
 int32_t sdk_persist_load(pudn_session *s);
 int32_t sdk_persist_secret(pudn_session *s, const char *name, char out[PUDN_SDK_TOKEN_BYTES]);
 int32_t sdk_persist_descriptor(sdk_object *o);

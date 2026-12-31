@@ -90,6 +90,7 @@ fn controlling(seeder: &Session.Session, viewer: &Session.Session, source: Str, 
   let partial = Session.awaitDone(viewer, added.id, WAIT_MILLIS)?
   Session.pause(viewer, added.id)?
   let paused = Model.stateOf(&Session.get(viewer, added.id)?)
+  let known = Session.changes(viewer, 0, "")?
   Session.resume(viewer, added.id)?
   Session.setLimits(viewer, 0, 0)?
   let limit = Session.setLimits(viewer, -1, 0)
@@ -99,8 +100,13 @@ fn controlling(seeder: &Session.Session, viewer: &Session.Session, source: Str, 
   let named = Session.get(seeder, shared.id)?.link
   let notWeb = Session.addSource(seeder, shared.id, "ftp://files.example/show/")
   Session.remove(viewer, added.id, true)?
+  let after = Session.changes(viewer, known.at, known.epoch)?
+  let strange = Session.changes(viewer, -1, "")
 
   Ok([
+      ("changes begin with every object", known.fresh && !known.more && known.objects.map(|info: ObjectInfo| info.id) == [added.id]),
+      ("changes tell what was removed", !after.fresh && after.objects.isEmpty() && after.removed.contains(added.id)),
+      ("a negative change number is refused", failedAs(&strange, Problem.InvalidInput)),
       ("waiting ends when no peer is known", failedAs(&lonely, Problem.TimedOut)),
       ("a descriptor and a peer are enough to download", Model.isDone(&partial)),
       ("pause is reported", paused == Model.Paused),

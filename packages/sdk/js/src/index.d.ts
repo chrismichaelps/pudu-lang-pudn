@@ -22,6 +22,8 @@ export interface ObjectInfo {
   error: string;
   publisherKey: string;
   signed: boolean;
+  /** The order in which the session took its objects up. */
+  number: number;
   downloaded: boolean;
   totalBytes: number;
   doneBytes: number;

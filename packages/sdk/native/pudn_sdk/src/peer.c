@@ -677,8 +677,10 @@ void sdk_peer_announce(pudn_session *s) {
   sdk_object_snapshot_free(list, count);
 }
 
+#define OFFERS_MOST 512u            /* As many as a relay remembers of one session */
+
 typedef struct {
-  uint8_t ids[PUDN_SDK_MAX_OBJECTS][32];
+  uint8_t ids[OFFERS_MOST][32];
   uint32_t count;
 } id_set;
 
@@ -707,7 +709,7 @@ static int sync_offers(pudn_session *s, uint32_t relay, int fd, id_set *sent, id
   int ok = 1;
   sdk_object **list = sdk_object_meetings(s, &count);
   now->count = 0u;
-  for (uint32_t i = 0u; i < count && now->count < PUDN_SDK_MAX_OBJECTS; ++i) {
+  for (uint32_t i = 0u; i < count && now->count < OFFERS_MOST; ++i) {
     if (sdk_object_is_offered(list[i]) && sdk_object_meets_at(list[i], relay) && sdk_relay_meeting_id(list[i]->link.root_hex, now->ids[now->count]) == PUDN_SDK_OK) {
       now->count++;
     }

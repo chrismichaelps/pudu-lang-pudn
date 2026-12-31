@@ -73,7 +73,7 @@ static void put_text(pudn_buf *buf, const char *key, const char *value) {
   pudn_buf_json(buf, value);
 }
 
-static void put_object(pudn_buf *buf, sdk_object *o) {
+void sdk_object_put(pudn_buf *buf, sdk_object *o) {
   pudn_object_info i;
   pudn_buf link = { NULL, 0u, 0u, 0 };
   char *path = NULL;
@@ -82,7 +82,7 @@ static void put_object(pudn_buf *buf, sdk_object *o) {
   (void)sdk_object_link(o, &link);
   (void)pudn_session_path(o->session, i.id, &path);
   (void)pudn_session_stream_url(o->session, i.id, NULL, &url);
-  pudn_buf_printf(buf, "{\"id\":\"%s\",\"state\":\"%s\"", i.id, pudn_state_name(i.state));
+  pudn_buf_printf(buf, "{\"id\":\"%s\",\"number\":%u,\"state\":\"%s\"", i.id, o->work, pudn_state_name(i.state));
   put_text(buf, "name", i.name);
   put_text(buf, "objectId", i.object_id);
   put_text(buf, "link", link.data != NULL ? link.data : "");
@@ -118,7 +118,7 @@ int32_t pudn_session_objects_json(pudn_session *s, char **out) {
   pudn_buf_text(&buf, "{\"objects\":[");
   for (uint32_t i = 0u; i < count; ++i) {
     pudn_buf_text(&buf, i > 0u ? "," : "");
-    put_object(&buf, list[i]);
+    sdk_object_put(&buf, list[i]);
   }
   pudn_buf_text(&buf, "]}");
   sdk_object_snapshot_free(list, count);
@@ -131,7 +131,7 @@ int32_t pudn_session_object_json(pudn_session *s, const char *id, char **out) {
   if (o == NULL) {
     return PUDN_SDK_ERR_NOT_FOUND;
   }
-  put_object(&buf, o);
+  sdk_object_put(&buf, o);
   sdk_object_release(o);
   return take_buf(&buf, out);
 }

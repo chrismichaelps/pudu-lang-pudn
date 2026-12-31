@@ -213,6 +213,7 @@ static void release_session(pudn_session *s) {
   sdk_activity_free(s->activity);
   free(s->state_dir);
   free(s->download_dir);
+  sdk_changes_close(&s->changes);
   pthread_mutex_destroy(&s->pace_lock);
   sdk_mirror_close(&s->mirror);
   sdk_gate_destroy(&s->gate);
@@ -259,7 +260,8 @@ int32_t pudn_session_open(const pudn_session_options *options, pudn_session **ou
   s->download_dir = sdk_strdup(options->download_dir);
   pudn_session_set_limits(s, options->download_limit, options->upload_limit);
   s->activity = sdk_activity_open();
-  int32_t rc = s->state_dir != NULL && s->download_dir != NULL && s->activity != NULL ? open_folders(s) : PUDN_SDK_ERR_OOM;
+  int32_t made = sdk_changes_open(&s->changes);
+  int32_t rc = made != PUDN_SDK_OK ? made : s->state_dir != NULL && s->download_dir != NULL && s->activity != NULL ? open_folders(s) : PUDN_SDK_ERR_OOM;
   rc = rc == PUDN_SDK_OK ? copy_endpoint(options->advertise, s->advertise) : rc;
   rc = rc == PUDN_SDK_OK ? copy_relays(s, options->relay) : rc;
   rc = rc == PUDN_SDK_OK ? sdk_persist_secret(s, "token", s->token) : rc;
@@ -410,7 +412,7 @@ static int32_t enlist(pudn_session *s, sdk_object *o, char out_id[PUDN_SDK_ID_BY
   }
   if (fresh) {
     /* Before the transfer starts, so a crash cannot lose the request */
-    (void)sdk_persist_save(s);
+    (void)sdk_persist_add(kept);
     sdk_transfer_start(kept);
   } else if (!waits && has_failed(kept)) {
     wake_object(kept); /* Whoever asks again wants another try, not the old error */
@@ -557,7 +559,7 @@ int32_t pudn_session_pause(pudn_session *s, const char *id) {
   pthread_cond_broadcast(&o->changed);
   pthread_mutex_unlock(&o->lock);
   sdk_activity_note(o, ACTIVITY_STATE, (activity_facts) { 0 });
-  (void)sdk_persist_save(s);
+  (void)sdk_persist_add(o);
   sdk_object_release(o);
   return PUDN_SDK_OK;
 }
@@ -569,7 +571,7 @@ int32_t pudn_session_resume(pudn_session *s, const char *id) {
     return PUDN_SDK_ERR_NOT_FOUND;
   }
   wake_object(o);
-  (void)sdk_persist_save(s);
+  (void)sdk_persist_add(o);
   sdk_object_release(o);
   return PUDN_SDK_OK;
 }
@@ -602,6 +604,7 @@ int32_t pudn_session_remove(pudn_session *s, const char *id, int32_t delete_data
     sdk_object_release(o);
     return PUDN_SDK_ERR_NOT_FOUND;
   }
+  sdk_changes_remove(&s->changes, o->id);
   pthread_mutex_lock(&o->lock);
   o->removed = 1;
   pthread_cond_broadcast(&o->changed);

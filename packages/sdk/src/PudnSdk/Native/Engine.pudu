@@ -15,7 +15,7 @@ import PudnSdk.Problem {SdkError}
 
 /** Version of the engine interface these declarations were written for. */
 @since("0.1.0")
-export const ENGINE_ABI: Int = 9
+export const ENGINE_ABI: Int = 10
 
 /** Most bytes one read may ask for. */
 @since("0.1.0")
@@ -67,6 +67,7 @@ export foreign "pudn_sdk" {
   fn readObject symbol "pudn_session_read" (session: SessionHandle, id: Str, offset: UInt64, length: UInt64 bytes of target, target: &mut Array[UInt8]) -> Int32
   fn statusJson symbol "pudn_session_status_json" (session: SessionHandle, out text: owned TextHandle by freeText) -> Int32
   fn objectsJson symbol "pudn_session_objects_json" (session: SessionHandle, out text: owned TextHandle by freeText) -> Int32
+  fn changesJson symbol "pudn_session_changes_json" (session: SessionHandle, since: UInt64, epoch: Str, out text: owned TextHandle by freeText) -> Int32
   fn objectJson symbol "pudn_session_object_json" (session: SessionHandle, id: Str, out text: owned TextHandle by freeText) -> Int32
   fn filesJson symbol "pudn_session_files_json" (session: SessionHandle, id: Str, out text: owned TextHandle by freeText) -> Int32
   fn activityJson symbol "pudn_session_activity_json" (session: SessionHandle, since: UInt64, epoch: Str, out text: owned TextHandle by freeText) -> Int32

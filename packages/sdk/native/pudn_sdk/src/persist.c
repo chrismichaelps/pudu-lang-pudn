@@ -15,7 +15,8 @@
 #include "engine.h"
 
 #define SESSION_FILE "session.json"
-#define SESSION_MAX_BYTES (64u * 1024u * 1024u)
+#define ADDED_FILE "added.jsonl"     /* Objects as they are since the session file, one on each line */
+#define SESSION_MAX_BYTES (512u * 1024u * 1024u)
 #define PRIVATE_MODE 0600u
 
 /* Read a small secret, creating it on first use */
@@ -170,15 +171,48 @@ int32_t sdk_persist_save(pudn_session *s) {
   }
   pudn_buf_text(&buf, "]}");
   char *path = sdk_join(s->state_dir, SESSION_FILE);
+  char *added = sdk_join(s->state_dir, ADDED_FILE);
   int32_t rc = list == NULL || path == NULL || buf.failed ? PUDN_SDK_ERR_OOM : pudn_write_file_atomic(path, buf.data, buf.len, PRIVATE_MODE);
   if (rc != PUDN_SDK_OK) {
     atomic_store(&s->dirty, 1);
+  } else if (added != NULL) {
+    (void)unlink(added); /* All of it is in the list now */
   }
+  free(added);
   free(path);
   pudn_buf_free(&buf);
   sdk_object_snapshot_free(list, count);
   pthread_mutex_unlock(&s->save_lock);
   return rc;
+}
+
+static int write_line(const char *path, const char *text, size_t len) {
+  int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, (mode_t)PRIVATE_MODE);
+  int ok = fd >= 0 && write(fd, text, len) == (ssize_t)len && fsync(fd) == 0;
+  if (fd >= 0) {
+    close(fd);
+  }
+  return ok;
+}
+
+/*
+ * Remember one object that is new, or was paused or let go on, without writing
+ * the others again. The line stands until the next whole save.
+ */
+int32_t sdk_persist_add(sdk_object *o) {
+  pudn_session *s = o->session;
+  pudn_buf buf = { NULL, 0u, 0u, 0 };
+  char *path = sdk_join(s->state_dir, ADDED_FILE);
+  pthread_mutex_lock(&s->save_lock);
+  pudn_buf_text(&buf, "\n"); /* Ends a line that was cut short */
+  put_object(&buf, o);
+  pudn_buf_text(&buf, "\n");
+  int ok = path != NULL && !buf.failed && write_line(path, buf.data, buf.len);
+  atomic_store(&s->dirty, 1);
+  pthread_mutex_unlock(&s->save_lock);
+  free(path);
+  pudn_buf_free(&buf);
+  return ok ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
 }
 
 static char *read_all(const char *path, size_t *len) {
@@ -322,43 +356,86 @@ static sdk_object *restore_object(pudn_session *s, const pudn_json_doc *doc, con
   return o;
 }
 
-/* Runs before any session thread starts, so the list needs no lock */
-int32_t sdk_persist_load(pudn_session *s) {
-  size_t len = 0u;
-  char *path = sdk_join(s->state_dir, SESSION_FILE);
-  if (path == NULL) {
-    return PUDN_SDK_ERR_OOM;
+static sdk_object *listed(const pudn_session *s, const char *id) {
+  sdk_object *o = s->objects;
+  while (o != NULL && strcmp(o->id, id) != 0) {
+    o = o->next;
   }
+  return o;
+}
+
+static sdk_object **list_restored(pudn_session *s, sdk_object **tail, const pudn_json_doc *doc, const pudn_json_node *node) {
+  sdk_object *o = node->kind == PUDN_JSON_OBJECT && s->object_count < PUDN_SDK_MAX_OBJECTS ? restore_object(s, doc, node) : NULL;
+  if (o == NULL) {
+    return tail;
+  }
+  *tail = o;
+  s->object_count++;
+  sdk_activity_begin(o);
+  return &o->next;
+}
+
+static int32_t load_session(pudn_session *s, const char *path) {
+  size_t len = 0u;
   errno = 0;
   char *text = read_all(path, &len);
   if (text == NULL && errno == ENOENT) {
-    free(path);
     return PUDN_SDK_OK;
   }
   pudn_json_doc *doc = text != NULL ? pudn_json_parse(text, len) : NULL;
   const pudn_json_node *objects = doc != NULL ? pudn_json_get(doc, pudn_json_root(doc), "objects") : NULL;
+  int32_t rc = PUDN_SDK_OK;
   if (objects == NULL || objects->kind != PUDN_JSON_ARRAY) {
     /* Keep the unreadable file for the user instead of overwriting it */
     char *aside = sdk_join(s->state_dir, SESSION_FILE ".damaged");
-    int32_t rc = aside != NULL && rename(path, aside) == 0 ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
+    rc = aside != NULL && rename(path, aside) == 0 ? PUDN_SDK_OK : PUDN_SDK_ERR_IO;
     free(aside);
-    free(path);
-    free(text);
-    pudn_json_free(doc);
-    return rc;
-  }
-  sdk_object **tail = &s->objects;
-  for (const pudn_json_node *n = pudn_json_first(doc, objects); n != NULL && s->object_count < PUDN_SDK_MAX_OBJECTS; n = pudn_json_next(doc, n)) {
-    sdk_object *o = n->kind == PUDN_JSON_OBJECT ? restore_object(s, doc, n) : NULL;
-    if (o != NULL) {
-      *tail = o;
-      tail = &o->next;
-      s->object_count++;
-      sdk_activity_begin(o);
+  } else {
+    sdk_object **tail = &s->objects;
+    for (const pudn_json_node *n = pudn_json_first(doc, objects); n != NULL; n = pudn_json_next(doc, n)) {
+      tail = list_restored(s, tail, doc, n);
     }
   }
   pudn_json_free(doc);
   free(text);
+  return rc;
+}
+
+/* Of an object that is there already a line tells only whether it was paused. One that was cut short is left out */
+static void load_added(pudn_session *s, const char *path) {
+  size_t len = 0u;
+  char *text = read_all(path, &len);
+  sdk_object **tail = &s->objects;
+  while (*tail != NULL) {
+    tail = &(*tail)->next;
+  }
+  char *rest = text;
+  for (char *line = text != NULL ? strsep(&rest, "\n") : NULL; line != NULL; line = strsep(&rest, "\n")) {
+    pudn_json_doc *doc = line[0] != '\0' ? pudn_json_parse(line, strlen(line)) : NULL;
+    const pudn_json_node *node = doc != NULL ? pudn_json_root(doc) : NULL;
+    const char *id = node != NULL && node->kind == PUDN_JSON_OBJECT ? pudn_json_str(doc, node, "id") : NULL;
+    sdk_object *known = id != NULL ? listed(s, id) : NULL;
+    if (known != NULL) {
+      known->paused = pudn_json_bool(doc, node, "paused", 0);
+      known->state = known->paused ? PUDN_STATE_PAUSED : PUDN_STATE_QUEUED;
+    } else if (id != NULL) {
+      tail = list_restored(s, tail, doc, node);
+    }
+    atomic_store(&s->dirty, 1);
+    pudn_json_free(doc);
+  }
+  free(text);
+}
+
+/* Runs before any session thread starts, so the list needs no lock */
+int32_t sdk_persist_load(pudn_session *s) {
+  char *path = sdk_join(s->state_dir, SESSION_FILE);
+  char *added = sdk_join(s->state_dir, ADDED_FILE);
+  int32_t rc = path != NULL && added != NULL ? load_session(s, path) : PUDN_SDK_ERR_OOM;
+  if (rc == PUDN_SDK_OK) {
+    load_added(s, added);
+  }
   free(path);
-  return PUDN_SDK_OK;
+  free(added);
+  return rc;
 }
