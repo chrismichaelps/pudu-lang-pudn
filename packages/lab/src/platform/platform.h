@@ -61,6 +61,8 @@ typedef struct {
   const char *log;               /* Where its output goes as well, or NULL */
   process_limits limits;
   int isolated;
+  const uint16_t *ports;         /* When set, the only ports it may connect to */
+  uint32_t port_count;
 } process_plan;
 
 typedef enum { PROCESS_RUNNING, PROCESS_EXITED, PROCESS_KILLED, PROCESS_CRASHED, PROCESS_OVER_LIMIT } process_state;
@@ -117,9 +119,16 @@ int isolation_strict(char why[256]);
 /* Called in the child just before the program: 0 to go on */
 int isolation_child(const char *folder);
 /* The words before a command that put it behind walls; the count of them */
-uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4]);
+uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4], int isolated, const uint16_t *ports, uint32_t port_count);
 /* Conditions of the system's own network, only after isolation_enter. The text is for the report. */
 int isolation_network(uint64_t latency_us, uint64_t jitter_us, double loss, uint64_t bandwidth, char why[256]);
+
+/* A volume of its own for one participant. 0 when it is mounted at folder/out. */
+int volume_open(const char *folder, uint64_t bytes, char why[256]);
+void volume_close(const char *folder);
+/* Writes filler until the volume is full. 0 when a write failed for lack of space. */
+int volume_fill(const char *mount);
+void volume_empty(const char *mount);
 
 /* Instruments */
 

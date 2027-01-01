@@ -419,7 +419,102 @@ static void test_accounting(void) {
   EXPECT(result_metric_get(r, "sim_network_bytes_sent", &value) && value > 5000000.0 && value < 6000000.0);
   EXPECT(result_metric_get(r, "sim_transfer_completed", &value) && value == 5.0);
   EXPECT(result_metric_get(r, "sim_transfer_duration", &value) && value > 100.0);
+  EXPECT(result_metric_get(r, "sim_network_bytes_received", &value) && value >= 5000000.0);
   result_free(r);
+
+  /* Bytes that a partition stops are not counted as received, and the report says who did not finish */
+  static const char CUT[] = SCENARIO(",\"timeoutMs\":2000,\"faults\":[{\"action\":\"partition\",\"sides\":[[\"a\"],[\"b\"]],\"atMs\":0}]");
+  const json *limits;
+  int noted = 0;
+
+  (void)simulate(CUT, NULL, NULL, &r);
+  EXPECT(r != NULL && result_metric_get(r, "sim_network_bytes_received", &value) && value == 0.0);
+  limits = json_get(result_json(r), "limits");
+
+  for (const json *n = limits != NULL ? limits->first : NULL; n != NULL; n = n->next) {
+    noted |= strstr(n->text != NULL ? n->text : "", "did not finish") != NULL;
+  }
+
+  EXPECT(noted);
+  result_free(r);
+}
+
+/* The commit is found in a packed list of branches, and from a checkout that keeps its git folder elsewhere */
+static void test_revision(void) {
+  static const char HASH[] = "0123456789abcdef0123456789abcdef01234567";
+  char repo[LAB_PATH_BYTES];
+  char git[LAB_PATH_BYTES];
+  char refs[LAB_PATH_BYTES];
+  char inside[LAB_PATH_BYTES];
+  char work[LAB_PATH_BYTES];
+  char tree[LAB_PATH_BYTES];
+  char path[LAB_PATH_BYTES];
+  char text[160];
+  run_options options;
+  json *environment;
+
+  memset(&options, 0, sizeof(options));
+  lab_join(repo, g_folder, "repo");
+  lab_join(git, repo, ".git");
+  lab_join(refs, git, "refs");
+  lab_join(inside, repo, "inside");
+  EXPECT(lab_make_folder(refs) == 0 && lab_make_folder(inside) == 0);
+  lab_join(path, git, "HEAD");
+  EXPECT(lab_write_file(path, "ref: refs/heads/dev\n", strlen("ref: refs/heads/dev\n"), 0600u) == 0);
+  (void)lab_format(text, sizeof(text), "%s refs/heads/dev\n", HASH);
+  lab_join(path, git, "packed-refs");
+  EXPECT(lab_write_file(path, text, strlen(text), 0600u) == 0);
+  options.real.adapters = inside;
+  environment = environment_json(&options);
+  EXPECT(strcmp(json_str(environment, "revision", ""), HASH) == 0);
+  EXPECT(strcmp(json_str(environment, "tree", ""), "unknown") == 0);
+  json_free(environment);
+
+  lab_join(work, g_folder, "checkout");
+  lab_join(tree, git, "worktrees");
+  lab_join(tree, tree, "one");
+  EXPECT(lab_make_folder(work) == 0 && lab_make_folder(tree) == 0);
+  lab_join(path, work, ".git");
+  EXPECT(lab_write_file(path, "gitdir: ../repo/.git/worktrees/one\n", strlen("gitdir: ../repo/.git/worktrees/one\n"), 0600u) == 0);
+  lab_join(path, tree, "HEAD");
+  EXPECT(lab_write_file(path, "ref: refs/heads/dev\n", strlen("ref: refs/heads/dev\n"), 0600u) == 0);
+  lab_join(path, tree, "commondir");
+  EXPECT(lab_write_file(path, "../..\n", strlen("../..\n"), 0600u) == 0);
+  options.real.adapters = work;
+  environment = environment_json(&options);
+  EXPECT(strcmp(json_str(environment, "revision", ""), HASH) == 0);
+  EXPECT(strcmp(json_str(environment, "tree", ""), "unknown") == 0);
+  json_free(environment);
+
+  real_options real;
+  lab_adapter *peer;
+  lab_adapter *engine;
+  char why[256] = "";
+  char script[65];
+  char digest[65];
+  char path_script[LAB_PATH_BYTES];
+
+  memset(&real, 0, sizeof(real));
+  real.adapters = g_adapters;
+  peer = adapter_load(&real, "reference-peer", why);
+  engine = adapter_load(&real, "pudn", why);
+  EXPECT(peer != NULL && engine != NULL);
+
+  if (peer != NULL && engine != NULL) {
+    adapter_script(peer, script);
+    adapter_script(engine, digest);
+    lab_join(path_script, g_adapters, "../../conformance/peer.py");
+    EXPECT(strlen(script) == 64u && sha256_file(path_script, digest) == 0 && strcmp(script, digest) == 0);
+    adapter_script(engine, script);
+    EXPECT(strcmp(script, "none") == 0);
+  }
+
+  adapter_free(peer);
+  adapter_free(engine);
+  options.real.adapters = g_adapters;
+  environment = environment_json(&options);
+  EXPECT(strcmp(json_str(environment, "tree", ""), "unknown") != 0);
+  json_free(environment);
 }
 
 /* Reports */
@@ -497,6 +592,22 @@ static void test_digests(void) {
   sha256_hex(text.data, text.len, many);
   EXPECT(strcmp(hex, many) == 0);
   lab_text_free(&text);
+
+  uint8_t wide[64];
+  char long_hex[129];
+  uint8_t key[32];
+  uint8_t signature[64];
+  uint8_t changed[64];
+
+  sha512_of("abc", 3u, wide);
+  lab_hex(wide, sizeof(wide), long_hex);
+  EXPECT(strcmp(long_hex, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f") == 0);
+  EXPECT(lab_unhex("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", 32u, key) == 0);
+  EXPECT(lab_unhex("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b", 64u, signature) == 0);
+  EXPECT(ed25519_verify(signature, "", 0u, key) == 0);
+  memcpy(changed, signature, sizeof(changed));
+  changed[0] ^= 1u;
+  EXPECT(ed25519_verify(changed, "", 0u, key) != 0);
 }
 
 /* Programs */
@@ -607,7 +718,14 @@ static int child(const char *what) {
     pid_t pid = fork();
 
     if (pid == 0) {
+      int fd;
+
       (void)setsid();
+      fd = open(what[0] == 'q' ? "left-quick" : "left-slow", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+
+      if (fd >= 0) {
+        (void)close(fd);
+      }
     } else {
       printf("left %ld\n", (long)pid);
       fflush(stdout);
@@ -645,6 +763,28 @@ static int child(const char *what) {
     }
   }
 
+  if (strcmp(what, "ports") == 0) {
+    const char *allowed = getenv("ALLOWED");
+    const char *other = getenv("OTHER");
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    int first = socket(AF_INET, SOCK_STREAM, 0);
+    int second = socket(AF_INET, SOCK_STREAM, 0);
+
+    to.sin_port = htons((uint16_t)strtoul(allowed != NULL ? allowed : "0", NULL, 10));
+
+    int reached = first >= 0 && connect(first, (struct sockaddr *)&to, sizeof(to)) == 0;
+
+    to.sin_port = htons((uint16_t)strtoul(other != NULL ? other : "0", NULL, 10));
+
+    int missed = second >= 0 && connect(second, (struct sockaddr *)&to, sizeof(to)) == 0;
+
+    printf("allowed %s, other %s\n", reached ? "reached" : "refused", missed ? "reached" : "refused");
+    close(first);
+    close(second);
+
+    return 0;
+  }
+
   if (strcmp(what, "outside") == 0) {
     const char *path = getenv("OUTSIDE");
     FILE *fp = fopen(path != NULL ? path : "/nowhere", "w");
@@ -672,10 +812,10 @@ static int child(const char *what) {
 
 static process_limits usual_limits(void) { return (process_limits){ .memory = 1u << 30, .processor = 20u, .open_files = 64u, .file_bytes = 0u, .output = 4096u }; }
 
-static lab_process *start_child(const char *what, process_limits limits, int isolated, const char *const *env) {
+static lab_process *start_child_ports(const char *what, process_limits limits, int isolated, const char *const *env, const uint16_t *ports, uint32_t port_count) {
   static const char *const NOTHING[] = { "PATH=/usr/bin:/bin", NULL };
   const char *argv[] = { g_self, "--child", what, NULL };
-  process_plan plan = { what, argv, env != NULL ? env : NOTHING, g_folder, NULL, limits, isolated };
+  process_plan plan = { what, argv, env != NULL ? env : NOTHING, g_folder, NULL, limits, isolated, ports, port_count };
   char why[256] = "";
   lab_process *p = process_start(&plan, why);
 
@@ -684,6 +824,10 @@ static lab_process *start_child(const char *what, process_limits limits, int iso
   }
 
   return p;
+}
+
+static lab_process *start_child(const char *what, process_limits limits, int isolated, const char *const *env) {
+  return start_child_ports(what, limits, isolated, env, NULL, 0u);
 }
 
 static void test_programs(void) {
@@ -774,7 +918,10 @@ static void test_families(void) {
   (void)close(mine);
 
   uint32_t before = process_escaped_count();
+  char mark[LAB_PATH_BYTES];
 
+  lab_join(mark, g_folder, "left-slow");
+  (void)unlink(mark);
   p = start_child("deserter", usual_limits(), 0, NULL);
   (void)process_wait(p, 10u * LAB_SECOND);
   said = process_output(p, &len);
@@ -785,20 +932,25 @@ static void test_families(void) {
   process_free(p);
   lab_sleep_us(50u * LAB_MS);
   EXPECT(left > 1 && kill((pid_t)left, 0) != 0);
-  EXPECT(process_escaped_count() == before + 1u);
+  EXPECT(process_escaped_count() == before + 1u || (access(mark, F_OK) != 0 && process_escaped_count() == before));
 
   if (left > 1) {
     (void)kill((pid_t)left, SIGKILL);
   }
 
-  /* A child that leaves the group at once is ended or reported */
+  /* A child that leaves the group at once is ended, and reported if it left */
+  before = process_escaped_count();
+  lab_join(mark, g_folder, "left-quick");
+  (void)unlink(mark);
   p = start_child("quick deserter", usual_limits(), 0, NULL);
   (void)process_wait(p, 10u * LAB_SECOND);
   said = process_output(p, &len);
   left = strncmp(said, "left ", 5u) == 0 ? strtol(said + 5, NULL, 10) : 0;
   lab_free(said);
   process_free(p);
-  EXPECT(process_escaped_count() == before + 2u);
+  lab_sleep_us(50u * LAB_MS);
+  EXPECT(left > 1 && kill((pid_t)left, 0) != 0);
+  EXPECT(process_escaped_count() == before + 1u || (access(mark, F_OK) != 0 && process_escaped_count() == before));
 
   if (left > 1) {
     (void)kill((pid_t)left, SIGKILL);
@@ -816,7 +968,7 @@ static void test_folder_stays(void) {
 
   const char *argv[] = { "/bin/sh", "-c", "here=$PWD; rmdir \"$here\" && ln -s /private/tmp \"$here\"; echo tried", NULL };
   const char *env[] = { "PATH=/usr/bin:/bin", NULL };
-  process_plan plan = { "swapper", argv, env, folder, NULL, usual_limits(), 1 };
+  process_plan plan = { "swapper", argv, env, folder, NULL, usual_limits(), 1, NULL, 0u };
   lab_process *p = process_start(&plan, why);
 
   EXPECT(p != NULL);
@@ -836,6 +988,85 @@ static void test_folder_stays(void) {
 }
 
 /* What the walls promise on this system is what they do */
+static void test_ports(void) {
+  uint16_t allowed = 0u;
+  uint16_t other = 0u;
+  int first = net_listen(0u, &allowed);
+  int second = net_listen(0u, &other);
+  char allowed_text[16];
+  char other_text[16];
+
+  EXPECT(first >= 0 && second >= 0);
+  (void)lab_format(allowed_text, sizeof(allowed_text), "ALLOWED=%u", (unsigned)allowed);
+  (void)lab_format(other_text, sizeof(other_text), "OTHER=%u", (unsigned)other);
+
+  const char *env[] = { "PATH=/usr/bin:/bin", allowed_text, other_text, NULL };
+  uint16_t ports[] = { allowed };
+  lab_process *p = start_child_ports("ports", usual_limits(), 0, env, ports, 1u);
+
+  if (p == NULL) {
+    fprintf(stderr, "  ports: not kept here, so not tested\n");
+    net_close(first);
+    net_close(second);
+
+    return;
+  }
+
+  (void)process_wait(p, 10u * LAB_SECOND);
+
+  size_t len = 0u;
+  char *said = process_output(p, &len);
+
+  EXPECT(strstr(said, "allowed reached") != NULL);
+  EXPECT(strstr(said, "other refused") != NULL);
+  lab_free(said);
+  process_free(p);
+  net_close(first);
+  net_close(second);
+}
+
+static void test_volume(void) {
+  char folder[LAB_PATH_BYTES];
+  char mount[LAB_PATH_BYTES];
+  char first[LAB_PATH_BYTES];
+  char second[LAB_PATH_BYTES];
+  char why[256] = "";
+  char bytes[16] = "0123456789abcde";
+
+  lab_join(folder, g_folder, "volume");
+  EXPECT(lab_make_folder(folder) == 0);
+
+  if (volume_open(folder, 8u * 1024u * 1024u, why) != 0) {
+    fprintf(stderr, "  volume: not made here, so not tested\n");
+
+    return;
+  }
+
+  lab_join(mount, folder, "out");
+  lab_join(first, mount, "small");
+  lab_join(second, mount, "later");
+
+  int fd = open(first, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+
+  EXPECT(fd >= 0 && write(fd, bytes, sizeof(bytes)) == (ssize_t)sizeof(bytes));
+  net_close(fd);
+  EXPECT(volume_fill(mount) == 0);
+
+  fd = open(second, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  EXPECT(fd < 0 || write(fd, bytes, sizeof(bytes)) < 0);
+
+  if (fd >= 0) {
+    net_close(fd);
+  }
+
+  volume_empty(mount);
+  fd = open(second, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  EXPECT(fd >= 0 && write(fd, bytes, sizeof(bytes)) == (ssize_t)sizeof(bytes));
+  net_close(fd);
+  volume_close(folder);
+  EXPECT(lab_remove_tree(folder) == 0);
+}
+
 static void test_walls(void) {
   uint32_t count = 0u;
   const wall *walls = isolation_walls(&count);
@@ -988,6 +1219,9 @@ static void test_bundles(void) {
   EXPECT(json_get(out.report, "implementations") != NULL);
   EXPECT(strlen(json_str(json_get(out.report, "environment"), "program", "")) == 64u);
   EXPECT(json_get(json_get(out.report, "environment"), "revision") != NULL);
+  EXPECT(strcmp(json_str(json_get(out.report, "environment"), "tree", ""), "clean") == 0 ||
+         strcmp(json_str(json_get(out.report, "environment"), "tree", ""), "changed") == 0 ||
+         strcmp(json_str(json_get(out.report, "environment"), "tree", ""), "unknown") == 0);
   json_free(out.report);
   lab_join(bundle, out.folder, "bundle");
 
@@ -1028,8 +1262,8 @@ static void test_permission(void) {
 static const struct { const char *name; void (*run)(void); } TESTS[] = {
   { "events come in the order of their time", test_schedule }, { "equal seeds give equal chance", test_random }, { "lines do what arithmetic says", test_lines },
   { "documents are strict", test_documents }, { "settings without effect are listed", test_unused }, { "documents join", test_joining }, { "a history repeats", test_repeatable }, { "checks notice what is wrong", test_checks_notice },
-  { "bytes add up", test_accounting }, { "reports agree", test_reports }, { "digests are the published ones", test_digests }, { "programs keep to their limits", test_programs },
-  { "what a program starts counts as the program", test_families }, { "walls hold", test_walls }, { "instruments are tried", test_instruments }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets }, { "paths fit their room", test_paths },
+  { "bytes add up", test_accounting }, { "the commit is found", test_revision }, { "reports agree", test_reports }, { "digests are the published ones", test_digests }, { "programs keep to their limits", test_programs },
+  { "what a program starts counts as the program", test_families }, { "a program connects only to the ports it was given", test_ports }, { "a volume of its own fills and empties", test_volume }, { "walls hold", test_walls }, { "instruments are tried", test_instruments }, { "nothing is left behind", test_leftovers }, { "workspaces touch nothing else", test_workspace }, { "secrets stay out", test_secrets }, { "paths fit their room", test_paths },
   { "bundles repeat and cannot be changed", test_bundles }, { "the network asks first", test_permission }
 };
 

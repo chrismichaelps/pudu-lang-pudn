@@ -144,7 +144,7 @@ static void by_directory(world *w) { (void)w; /* They know only the directories,
 static const topology_builder BUILDERS[TOPOLOGY_COUNT] = {
   [TOPOLOGY_DIRECT] = to_producers, [TOPOLOGY_RELAY] = mesh, [TOPOLOGY_MULTI_RELAY] = mesh, [TOPOLOGY_STAR] = star, [TOPOLOGY_MESH] = mesh,
   [TOPOLOGY_PARTIAL_MESH] = partial_mesh, [TOPOLOGY_TREE] = tree, [TOPOLOGY_HIERARCHY] = hierarchy, [TOPOLOGY_REGIONS] = regions,
-  [TOPOLOGY_PARTITIONED] = mesh, [TOPOLOGY_DYNAMIC] = dynamic, [TOPOLOGY_DIRECTORY] = by_directory
+  [TOPOLOGY_PARTITIONED] = mesh, [TOPOLOGY_DYNAMIC] = dynamic, [TOPOLOGY_DIRECTORY] = by_directory, [TOPOLOGY_CIRCLE] = by_directory
 };
 
 topology_builder topology_make(topology_kind kind) { return BUILDERS[kind]; }

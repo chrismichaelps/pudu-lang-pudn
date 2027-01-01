@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "real-full-disk",
+  "title": "One real download meets a disk too small for the object",
+  "category": "storage",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 8000,
+  "object": { "size": 16777216, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "roomy", "implementation": "pudn", "roles": [ "consumer" ] },
+    {
+      "group": "cramped",
+      "implementation": "pudn",
+      "roles": [ "consumer" ],
+      "storage": { "capacity": 8388608 }
+    }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1, "max": 1 }
+  ]
+}

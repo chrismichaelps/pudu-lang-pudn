@@ -29,9 +29,12 @@ export class Circle extends Emitter {
   #inbox = null;
   #self = null;
   #over = new AbortController();
+  #visit = new AbortController();
   #members = new Map();
   #telling = null;
   #sends = new Set();
+  #page = undefined;
+  #keeping = false;
 
   constructor(runtime, { name = '', device = guessKind(), relays = [], takeUpTo = null }) {
     super();
@@ -81,14 +84,40 @@ export class Circle extends Emitter {
   /* Keeping it */
 
   async keep({ code = createCode({ staysOpen: true }), page }) {
+    this.#page = page;
+    this.#keeping = true;
+    await this.#settle();
+    await this.#host(code);
+    this.#set('here');
+    return this;
+  }
+
+  async #host(code) {
     const { name, relays } = this.#terms;
     const plain = readCode(code);
     this.code = showCode(plain);
-    this.link = formatInvite({ code: plain, name, relays: relays.filter((relay) => !relay.includes('/')), circle: true }, { page });
-    const [root] = await Promise.all([placeOf(plain), this.#settle()]);
-    await this.#place.wait(relays, root, this.#over.signal, (line) => this.#receive(line));
-    this.#set('here');
-    return this;
+    this.link = formatInvite({ code: plain, name, relays: relays.filter((relay) => !relay.includes('/')), circle: true }, { page: this.#page });
+    const root = await placeOf(plain);
+    this.#visit = new AbortController();
+    const stop = () => this.#visit.abort();
+    this.#over.signal.addEventListener('abort', stop, { once: true });
+    await this.#place.wait(relays, root, this.#visit.signal, (line) => this.#receive(line));
+  }
+
+  /** Remove one device. The circle gets a new link, and the members who stay are told it. */
+  async remove(device) {
+    const id = typeof device === 'string' ? device : device.id;
+    const found = [...this.#members].find(([, member]) => member?.id === id);
+    if (!this.#keeping || !found) throw new PudnError('this device is not here');
+    const code = createCode({ staysOpen: true });
+    this.#visit.abort();
+    for (const [line, member] of this.#members) {
+      if (member?.id === id) line.close();
+      else await line.say('again', { link: formatInvite({ code, name: this.#terms.name, relays: this.#terms.relays.filter((relay) => !relay.includes('/')), circle: true }, { page: this.#page }) }).catch(() => {});
+    }
+    this.#members.delete(found[0]);
+    await this.#host(code);
+    this.#changed();
   }
 
   async #receive(line) {
@@ -153,9 +182,17 @@ export class Circle extends Emitter {
     const ways = this.#place.waysTo({ peers: invite.peers, relays });
     this.code = showCode(invite.code);
     this.link = formatInvite({ ...invite, circle: true });
-    const [root] = await Promise.all([placeOf(invite.code), this.#settle()]);
-    void this.#place.visit(ways, root, this.#over.signal, (line) => this.#stay(line, { name, relays }));
+    await this.#settle();
+    void this.#follow(invite, ways);
     return this;
+  }
+
+  async #follow(invite, ways) {
+    const root = await placeOf(invite.code);
+    this.#visit = new AbortController();
+    const stop = () => this.#visit.abort();
+    this.#over.signal.addEventListener('abort', stop, { once: true });
+    void this.#place.visit(ways, root, this.#visit.signal, (line) => this.#stay(line, { name: this.#terms.name, relays: this.#terms.relays }));
   }
 
   async #stay(line, self) {
@@ -168,7 +205,15 @@ export class Circle extends Emitter {
       for (;;) {
         const said = await line.hear();
         if (said.say === 'circle') await this.#meet(said.devices, said.unreachable);
-        else if (said.say !== 'here') break;
+        else if (said.say === 'again') {
+          const invite = parseInvite(said.link);
+          const ways = this.#place.waysTo({ peers: invite.peers, relays: invite.relays.length ? invite.relays : this.#terms.relays });
+          this.code = showCode(invite.code);
+          this.link = formatInvite({ ...invite, circle: true });
+          this.#visit.abort();
+          void this.#follow(invite, ways);
+          break;
+        } else if (said.say !== 'here') break;
       }
     } catch (error) {
       if (error.kind === 'refused') this.#finish();
@@ -211,6 +256,7 @@ export class Circle extends Emitter {
   #finish() {
     if (this.#over.signal.aborted) return;
     this.#over.abort();
+    this.#visit.abort();
     this.#inbox?.close();
     this.state = 'closed';
     this.#show([]);

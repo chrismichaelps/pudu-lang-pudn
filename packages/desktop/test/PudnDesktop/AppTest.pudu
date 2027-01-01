@@ -65,14 +65,17 @@ fn placesFacts(places: &Places.Places) -> Facts {
 
   Places.dropPoster(places, OBJECT)
   let handed = Places.handOver(places, LINK)
+  let patienceKept = Places.savePreferences(places, &Wire.Preferences{..wanted, patience: 45}) == Ok(()) && Places.preferences(places).patience == 45 && refusedPreferences(places, &Wire.Preferences{..wanted, patience: 86401})
+  let _ = Places.savePreferences(places, &Places.defaults(places))
 
   [
     ("preferences start as installed", first == Places.defaults(places)),
     ("preferences are read back as saved", saved == Ok(()) && readBack == wanted),
     ("preferences of an older app are kept, and places are left out", upgraded.downloadDir == "/films" && upgraded.downloadLimit == 7 && upgraded.leaveOutPlace),
-    ("what an older app did not know is as installed", upgraded.downloadsAtOnce == first.downloadsAtOnce && upgraded.notifyDone && upgraded.watchFolder.isEmpty()),
+    ("what an older app did not know is as installed", upgraded.downloadsAtOnce == first.downloadsAtOnce && upgraded.patience == first.patience && upgraded.notifyDone && upgraded.watchFolder.isEmpty()),
     ("a relative folder and a negative limit are refused", refusedPreferences(places, &Wire.Preferences{..wanted, downloadDir: "here"}) && refusedPreferences(places, &Wire.Preferences{..wanted, uploadLimit: -1})),
     ("a time past the day and a relative folder to watch are refused", refusedPreferences(places, &Wire.Preferences{..wanted, slowFrom: 1440}) && refusedPreferences(places, &Wire.Preferences{..wanted, watchFolder: "here"})),
+    ("patience is read back as saved, and a wait past the day is refused", patienceKept),
     ("a picture is kept and shown", kept && shown.endsWith(picture)),
     ("only pictures are kept, and only inside the folder", !wrong && !escaping),
     ("a removed picture is gone", Places.poster(places, OBJECT).isEmpty()),

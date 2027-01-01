@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "circle-wrong-code",
+  "title": "A device with another code is refused by the circle",
+  "category": "security",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "keeper", "roles": [ "keeper" ] },
+    { "group": "members", "roles": [ "member" ], "count": 2 },
+    { "group": "stranger", "roles": [ "member" ], "behaviour": "intruder" }
+  ],
+  "topology": { "kind": "circle" },
+  "links": [
+    { "with": { "latencyMs": 20 } }
+  ],
+  "expect": [
+    { "metric": "sim_circle_members", "min": 2 },
+    { "metric": "sim_circle_refused", "min": 1 }
+  ]
+}

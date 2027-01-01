@@ -821,7 +821,18 @@ static int say_self(talk *t) {
   return say(t, &b);
 }
 
-/* Everybody but the one who is told */
+/* How many members nothing leads to from this session */
+static uint32_t unreachable_members(const talk *t, const sdk_circle *c) {
+  uint32_t missing = 0u;
+
+  for (uint32_t i = 0u; i < c->count; ++i) {
+    missing += !can_reach(t, &c->devices[i]);
+  }
+
+  return missing;
+}
+
+/* Everybody but the one who is told, and only those that can be reached */
 static int say_circle(talk *t, const char *to, uint32_t *version) {
   pudn_buf b = { NULL, 0u, 0u, 0 };
   sdk_device self;
@@ -829,21 +840,35 @@ static int say_circle(talk *t, const char *to, uint32_t *version) {
   pudn_buf_text(&b, "{\"say\":\"circle\",\"devices\":[");
   pthread_mutex_lock(&t->session->drops->lock);
 
-  const sdk_circle *c = t->drop->circle;
+  sdk_circle *c = t->drop->circle;
+  const sdk_device *them = circle_find(c, to);
+  int reach = them != NULL && can_reach(t, them);
+  uint32_t missing = unreachable_members(t, c);
+  uint32_t members = c->count;
   int ok = drop_self(t->drop, &self);
+  int first = 1;
 
   *version = c->version;
-  circle_put(&b, &self);
+  c->unreachable = missing;
 
-  for (uint32_t i = 0u; i < c->count; ++i) {
-    if (strcmp(c->devices[i].id, to) != 0) {
-      pudn_buf_text(&b, ",");
-      circle_put(&b, &c->devices[i]);
+  if (reach) {
+    circle_put(&b, &self);
+    first = 0;
+
+    for (uint32_t i = 0u; i < c->count; ++i) {
+      if (strcmp(c->devices[i].id, to) != 0 && can_reach(t, &c->devices[i])) {
+        if (!first) {
+          pudn_buf_text(&b, ",");
+        }
+
+        circle_put(&b, &c->devices[i]);
+        first = 0;
+      }
     }
   }
 
   pthread_mutex_unlock(&t->session->drops->lock);
-  pudn_buf_text(&b, "]}");
+  pudn_buf_printf(&b, "],\"unreachable\":%u}", reach ? missing : members);
 
   if (!ok) {
     pudn_buf_free(&b);
@@ -917,9 +942,34 @@ static int hear_circle(talk *t, const message *m) {
  * Stay in a circle until the line breaks. The one who keeps it tells who is
  * there after each change, and both ends say now and then that they are here.
  */
+static int say_again(talk *t, const char *link) {
+  pudn_buf b = { NULL, 0u, 0u, 0 };
+
+  pudn_buf_text(&b, "{\"say\":\"again\",\"link\":");
+  pudn_buf_json(&b, link);
+  pudn_buf_text(&b, "}");
+
+  return say(t, &b);
+}
+
+static int hear_again(talk *t, const message *m) {
+  const char *link = pudn_json_str(m->doc, m->root, "link");
+
+  if (link == NULL || link[0] == '\0' || strlen(link) >= CIRCLE_ADDRESS_BYTES) {
+    return 0;
+  }
+
+  pthread_mutex_lock(&t->session->drops->lock);
+  snprintf(t->drop->follow, sizeof(t->drop->follow), "%s", link);
+  pthread_mutex_unlock(&t->session->drops->lock);
+
+  return 1;
+}
+
 static talk_end dwell(talk *t) {
   char id[PUDN_SDK_ID_BYTES] = "";
   uint32_t version = 0u;
+  uint32_t turn = t->drop->turn;
   int told = 0;
   int ok = t->hosts || say_self(t);
   uint64_t said = sdk_now_ms();
@@ -932,6 +982,9 @@ static talk_end dwell(talk *t) {
     int came = listen_for(t, SDK_TICK_MS);
     uint64_t now = sdk_now_ms();
     message m;
+    char again[CIRCLE_ADDRESS_BYTES] = "";
+    int moved = 0;
+    int cut = 0;
 
     if (came < 0 || now - heard >= HEAR_MS) {
       break;
@@ -943,8 +996,13 @@ static talk_end dwell(talk *t) {
       if (ok) {
         heard = now;
         ok = t->hosts ? strcmp(m.says, "here") == 0 && hear_self(t, &m, id) :
-             strcmp(m.says, "circle") == 0 ? hear_circle(t, &m) : strcmp(m.says, "here") == 0;
+             strcmp(m.says, "circle") == 0 ? hear_circle(t, &m) :
+             strcmp(m.says, "again") == 0 ? hear_again(t, &m) : strcmp(m.says, "here") == 0;
         message_free(&m);
+
+        if (ok && !t->hosts && t->drop->follow[0] != '\0') {
+          break;
+        }
       }
     }
 
@@ -952,7 +1010,23 @@ static talk_end dwell(talk *t) {
 
     int changed = !told || version != t->drop->circle->version;
 
+    moved = t->hosts && t->drop->turn != turn;
+    cut = moved && (id[0] == '\0' || strcmp(id, t->drop->gone) == 0);
+
+    if (moved && !cut) {
+      snprintf(again, sizeof(again), "%s", t->drop->again);
+    }
+
     pthread_mutex_unlock(&t->session->drops->lock);
+
+    if (cut) {
+      break;
+    }
+
+    if (moved) {
+      (void)say_again(t, again);
+      break;
+    }
 
     if (ok && t->hosts && id[0] != '\0' && changed && now - listed >= ROSTER_MS) {
       ok = say_circle(t, id, &version);
@@ -1381,6 +1455,10 @@ talk_end sdk_talk_call(sdk_drop *d, pudn_secure_conn *conn, int relayed) {
   }
 
   talk_end end = converse(&t, greet_host(&t));
+
+  if (d->follow[0] != '\0') {
+    (void)drop_follow(d);
+  }
 
   leave(&t);
 

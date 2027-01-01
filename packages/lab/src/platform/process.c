@@ -455,7 +455,7 @@ static void *watch(void *arg) {
 lab_process *process_start(const process_plan *plan, char why[256]) {
   const char *argv[WORDS + 5u];
   char profile[4096];
-  uint32_t words = plan->isolated ? isolation_words(plan->folder, profile, sizeof(profile), argv) : 0u;
+  uint32_t words = isolation_words(plan->folder, profile, sizeof(profile), argv, plan->isolated, plan->ports, plan->port_count);
   int pipe_ends[2];
 
   for (uint32_t i = 0u;; ++i) {

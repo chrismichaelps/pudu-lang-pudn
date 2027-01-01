@@ -115,13 +115,12 @@ static void descriptors(const teller *t, const json *all) {
     memset(&o, 0, sizeof(o));
 
     int refused = m->text != NULL && object_read(&o, m->text, strlen(m->text), why) != 0;
-    int is_signature = !refused && o.is_signed;
 
     if (!refused) {
       object_free(&o);
     }
 
-    judge(t, "bad descriptor", m->key, refused ? 1 : is_signature ? -1 : 0, refused ? why : is_signature ? "the laboratory does not check signatures" : "it was accepted");
+    judge(t, "bad descriptor", m->key, refused, refused ? why : "it was accepted");
   }
 }
 
@@ -324,10 +323,11 @@ static void sendings(const teller *t, const json *all) {
   }
 }
 
-/* Whether the notice is signed is not judged here, only where things are in it */
+/* A notice is taken only when its layout, its rules, and its signature fit */
 static void channels(const teller *t, const json *all) {
   const json *group = json_get(all, "channels");
   const json *notices = json_get(group, "notices");
+  const json *bad_notices = json_get(group, "badNotices");
   const json *links = json_get(group, "links");
   const json *bad = json_get(group, "badLinks");
   char place[65];
@@ -345,6 +345,16 @@ static void channels(const teller *t, const json *all) {
     ok = ok && strcmp(KINDS[read.kind], json_str(want, "kind", "")) == 0 && (uint64_t)json_num(want, "number", 0.0) == read.number &&
          (root[0] == '\0' ? strspn(read.root, "0") == 64u : strcmp(read.root, root) == 0);
     judge(t, "notice", n->key, ok, "read as it should be");
+  }
+
+  for (const json *n = bad_notices != NULL ? bad_notices->first : NULL; n != NULL; n = n->next) {
+    const char *text = n->text != NULL ? n->text : "";
+    size_t len = strlen(text) / 2u;
+    uint8_t bytes[NOTICE_MOST + 1u];
+    wire_notice read;
+    int refused = len > sizeof(bytes) || lab_unhex(text, len, bytes) != 0 || notice_look(bytes, len, &read) != 0;
+
+    judge(t, "bad notice", n->key, refused, refused ? "must not be taken" : "it was accepted");
   }
 
   for (const json *l = links != NULL ? links->first : NULL; l != NULL; l = l->next) {

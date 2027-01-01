@@ -18,8 +18,11 @@ typedef struct {
   int fetches;                   /* Is expected to get it */
   int is_model;                  /* Of the laboratory */
   int denied;
+  int volume;                    /* The output is on a volume of its own */
+  int filled;                    /* Filler is on that volume */
   int ready;                     /* Its daemon has said so */
   uint16_t port;
+  uint16_t inside;               /* Where a translated program listens; 0 when it is not translated */
   uint32_t failures;
   uint32_t restarts;
   uint32_t crashes;
@@ -44,6 +47,7 @@ typedef struct {
   lab_peer *peer;
   lab_caller *caller;
   lab_meeting *meeting;
+  lab_gate *gate;
 } part;
 
 typedef struct {
@@ -82,10 +86,12 @@ typedef struct {
   peer_counts callers;
   meeting_counts meetings;
   line_counts lines;
+  int kept_to_ports;             /* Programs were kept to the ports they were given */
 } experiment;
 
 void part_start(experiment *x, uint32_t who);
 void part_stop(experiment *x, uint32_t who, int crash);
+uint16_t part_listen(const part *p);
 void part_look(experiment *x, uint32_t who);
 void experiment_event(experiment *x, const char *kind, uint32_t who, uint64_t value, uint8_t severity);
 void experiment_lines(experiment *x);

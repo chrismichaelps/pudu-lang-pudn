@@ -61,7 +61,7 @@ static int says(const char *const *argv, const char *folder, const char *sign, i
   (void)lab_format(room, sizeof(room), "TMPDIR=%s", folder);
 
   const char *const env[] = { "PATH=/usr/bin:/bin", "LC_ALL=C", room, NULL };
-  const process_plan plan = { "instrument", argv, env, folder, NULL, { .memory = 2048ull << 20, .processor = 30u, .open_files = 256u, .output = 256u << 10 }, 0 };
+  const process_plan plan = { "instrument", argv, env, folder, NULL, { .memory = 2048ull << 20, .processor = 30u, .open_files = 256u, .output = 256u << 10 }, 0, NULL, 0u };
   int status = process_run(&plan, PATIENCE, &said, why);
   int found = said != NULL && sign != NULL && strstr(said, sign) != NULL;
 

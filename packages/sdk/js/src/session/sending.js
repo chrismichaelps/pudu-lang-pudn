@@ -70,6 +70,9 @@ export class Sending extends Emitter {
   decline(guest) { return this.#ask('answer', { guest: guest.id, accept: false }); }
   close(drop) { return this.#ask('close', { drop: drop.id }); }
 
+  /** The keeper removes one device. The circle gets a new link, and the old link admits nobody. */
+  remove(drop, device) { return this.#ask('remove', { drop: drop.id, device: typeof device === 'string' ? device : device.id }); }
+
   /** Change the name of a contact, or whether it is trusted to send without asking. */
   change(contact, { name, trusted }) { return this.#ask('contact', { contact: contact.id, name, trusted }); }
   forget(contact) { return this.#ask('forget', { contact: contact.id }); }

@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "circle-full",
+  "title": "A circle refuses the device past 32",
+  "category": "functional",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "keeper", "roles": [ "keeper" ] },
+    { "group": "members", "roles": [ "member" ], "count": 32 }
+  ],
+  "topology": { "kind": "circle" },
+  "links": [
+    { "with": { "latencyMs": 5 } }
+  ],
+  "expect": [
+    { "metric": "sim_circle_members", "min": 31 },
+    { "metric": "sim_circle_refused", "min": 1 }
+  ]
+}

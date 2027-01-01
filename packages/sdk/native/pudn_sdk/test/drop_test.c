@@ -930,10 +930,33 @@ static void test_circle(void) {
   wait_devices(desk, 1u);
   hand = start("circle-hand", NULL);
   free(wait_device(lap, "Hand", 2u));
-  CHECK(ask(lap, NULL, "close", "{'drop':'%s'}", lap_circle) == PUDN_SDK_OK);
+  /* The keeper removes one device: the other stays, and the old link admits nobody */
+  char *hand_id = wait_device(desk, "Hand", 2u);
+  char *old_link = sdk_strdup(link);
+
+  CHECK(ask(lap, NULL, "remove", "{'drop':'%s','device':'%s'}", lap_circle, hand_id) == PUDN_SDK_ERR_ARG);
+  CHECK(ask(desk, &told, "remove", "{'drop':'%s','device':'%s'}", circle, hand_id) == PUDN_SDK_OK);
+
+  char *fresh = member(told, "link");
+
+  CHECK(fresh != NULL && strcmp(fresh, old_link) != 0);
+  free(told);
+  free(hand_id);
   wait_devices(desk, 1u);
+  free(wait_device(lap, "Desk", 1u));
+
+  uint32_t seen = 0u;
+
+  CHECK(device_named(desk, "Hand", &seen) == NULL);
+  CHECK(ask(hand, NULL, "call", "{'to':'%s','way':'meet'}", old_link) == PUDN_SDK_OK);
+  usleep(400000u);
+  CHECK(device_named(desk, "Hand", &seen) == NULL);
+  free(old_link);
+  free(fresh);
+
+  CHECK(ask(lap, NULL, "close", "{'drop':'%s'}", lap_circle) == PUDN_SDK_OK);
+  wait_devices(desk, 0u);
   wait_devices(lap, 0u);
-  free(wait_device(hand, "Desk", 1u));
 
   /* The end of the circle is the end for everybody */
   CHECK(ask(desk, NULL, "close", "{'drop':'%s'}", circle) == PUDN_SDK_OK);

@@ -220,7 +220,7 @@ static process_state run_target(const char *program, const char *const args[4], 
   const char *argv[] = { program, args[0], args[1], args[2], args[3], NULL };
   char room[LAB_PATH_BYTES + 16u];
   const char *const env[] = { "PATH=/usr/bin:/bin", "ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1", "UBSAN_OPTIONS=print_stacktrace=1", room, NULL };
-  const process_plan plan = { "fuzz target", argv, env, folder, NULL, { .memory = 2048ull << 20, .processor = 120u, .open_files = 256u, .file_bytes = 0u, .output = 256u << 10 }, fuzz_open_to_all() == NULL };
+  const process_plan plan = { "fuzz target", argv, env, folder, NULL, { .memory = 2048ull << 20, .processor = 120u, .open_files = 256u, .file_bytes = 0u, .output = 256u << 10 }, fuzz_open_to_all() == NULL, NULL, 0u };
   char why[256] = "";
   size_t len = 0u;
 

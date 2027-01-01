@@ -20,7 +20,7 @@ static void probe(const experiment *x, const part *p, uint32_t *tried, uint32_t 
   wire_session s;
   lab_text body = { NULL, 0u, 0u };
   uint64_t deadline = lab_now_us() + 5u * LAB_SECOND;
-  int fd = net_connect(p->port, deadline);
+  int fd = net_connect(part_listen(p), deadline);
 
   if (fd < 0) {
     ++*silent;
@@ -32,7 +32,7 @@ static void probe(const experiment *x, const part *p, uint32_t *tried, uint32_t 
   *given += session_call(&s, fd, x->object.root, CAPS_PLAIN, &WRONG, deadline) == 0;
   net_close(fd);
   sha256_hex("another object", 14u, other);
-  fd = net_connect(p->port, deadline);
+  fd = net_connect(part_listen(p), deadline);
 
   if (fd >= 0 && session_call(&s, fd, x->object.root, CAPS_PLAIN, NULL, deadline) == 0) {
     static const frame_kind ASKED[] = { KIND_GETB, KIND_DESC, KIND_MAP };
@@ -156,7 +156,7 @@ static void put_metrics(experiment *x) {
     result_metric(r, "sim_network_bytes_sent", (double)x->lines.bytes_sent, "bytes", HOW);
     result_metric(r, "sim_network_bytes_received", (double)x->lines.bytes_received, "bytes", HOW);
     result_metric(r, "sim_network_packets_dropped", (double)x->lines.packets_dropped, "packets", HOW);
-    result_metric(r, "sim_network_latency", x->lines.arrived > 0u ? (double)x->lines.delay_total / (double)x->lines.arrived / 1e3 : 0.0, "ms", HOW);
+    result_metric(r, "sim_network_latency", x->lines.measured_arrived > 0u ? (double)x->lines.measured_delay_total / (double)x->lines.measured_arrived / 1e3 : 0.0, "ms", HOW);
   }
 }
 
@@ -195,6 +195,25 @@ void experiment_judge(experiment *x, int cancelled) {
 
   judge_access(x);
 
+  uint32_t refused = 0u;
+  uint32_t translated = 0u;
+
+  for (uint32_t i = 0u; i < x->count; ++i) {
+    const part *p = &x->parts[i];
+
+    if (p->gate != NULL) {
+      int outside = net_connect(p->port, lab_now_us() + LAB_SECOND);
+      int inside = net_connect(p->inside, lab_now_us() + LAB_SECOND);
+      char byte = 0;
+      long heard = outside >= 0 ? net_read_some(outside, &byte, 1u, lab_now_us() + LAB_SECOND) : -1;
+
+      translated++;
+      refused += heard == 0 && inside >= 0;
+      net_close(outside);
+      net_close(inside);
+    }
+  }
+
   for (uint32_t i = 0u; i < x->count; ++i) {
     const part *p = &x->parts[i];
 
@@ -229,6 +248,13 @@ void experiment_judge(experiment *x, int cancelled) {
   uint32_t open = ports_open(x);
 
   put_metrics(x);
+
+  if (translated > 0u) {
+    result_metric(r, "sim_translation_refused", refused, "ports", HOW);
+    result_check(r, "translated", refused == translated ? CHECK_PASSED : CHECK_FAILED, HOW, "%u of %u outside ports closed without an answer while the inside port answered", refused,
+                 translated);
+  }
+
   result_metric(r, "sim_integrity_violations_total", wrong, "copies", HOW);
   result_metric(r, "sim_resource_limit_violations", over, "programs", HOW);
   result_expect(r, x->scenario, HOW);
@@ -291,7 +317,16 @@ void experiment_judge(experiment *x, int cancelled) {
 
   result_note(r, "Programs depend on how the system schedules them, so another run gives other times and another trace.");
 
-  if (x->lines.messages > 0u) {
+  if (x->lines.messages > 0u && !x->kept_to_ports) {
     result_note(r, "Peers that learn of each other from a third one connect directly, past the imitated lines.");
+  } else if (x->lines.messages > 0u) {
+    result_note(r, "Programs could connect only to the ports they were given, so a peer learned from a third one still met the imitated line.");
+  }
+
+  for (uint32_t i = 0u; i < x->count; ++i) {
+    if (x->parts[i].volume) {
+      result_note(r, "A participant wrote on a volume of its own, smaller than the disk of this computer.");
+      break;
+    }
   }
 }

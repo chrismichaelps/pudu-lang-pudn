@@ -955,7 +955,7 @@ int cmd_drops(const cli_args *a) {
     return rc;
   }
 
-  if (a->close && a->operand_count == 0) {
+  if ((a->close || a->remove != NULL) && a->operand_count == 0) {
     return fail("Name the one to close, by its id or its code.");
   }
 
@@ -970,6 +970,18 @@ int cmd_drops(const cli_args *a) {
 
     if (rc == 0 && a->close) {
       rc = close_drop(text_of(v.doc, d, "id"));
+    } else if (rc == 0 && a->remove != NULL) {
+      pudn_buf body = { NULL, 0u, 0u, 0 };
+      char *told = NULL;
+
+      pudn_buf_text(&body, "{\"drop\":");
+      pudn_buf_json(&body, text_of(v.doc, d, "id"));
+      pudn_buf_text(&body, ",\"device\":");
+      pudn_buf_json(&body, a->remove);
+      pudn_buf_text(&body, "}");
+      rc = body.failed ? fail("Out of memory.") : request("POST", "/drops/remove", body.data, &told);
+      free(body.data);
+      free(told);
     } else if (rc == 0) {
       printf("%s\n%s\n", text_of(v.doc, d, "code"), text_of(v.doc, d, "link"));
     }

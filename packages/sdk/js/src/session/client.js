@@ -78,6 +78,12 @@ export class PudnClient extends Emitter {
   /** Bytes per second for the whole session; 0 means no limit. */
   setLimits({ download = 0, upload = 0 } = {}) { return this.request('POST', '/limits', { download, upload }); }
 
+  /** How many downloads run at once, and how many seconds one may receive nothing while others wait. 0 means the usual. */
+  setQueue({ most = 0, patience = 0 } = {}) { return this.request('POST', '/manage/queue', { most, patience }); }
+
+  /** The goal of finished downloads that have none of their own. Ratio is a percent; 0 is no goal. */
+  setUsualGoal({ ratio = 0, seconds = 0 } = {}) { return this.request('POST', '/manage/goal', { ratio, seconds }); }
+
   /** Stop the session itself, not just this connection. */
   shutdown() { return this.request('POST', '/shutdown', {}); }
 

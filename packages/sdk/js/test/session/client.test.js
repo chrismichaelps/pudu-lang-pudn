@@ -80,6 +80,31 @@ test('share, stream before completion, select, and finish', async () => {
   assert.equal(await object.descriptor(), await shared.descriptor());
 });
 
+test('a download can be labelled, limited, and looked at', async () => {
+  const shared = await seeder.list();
+  const object = shared.find((one) => one.name === 'show' || one.info.fileCount === 2) ?? shared[0];
+  assert.ok(object);
+  await seeder.setQueue({ most: 2, patience: 30 });
+  await seeder.setUsualGoal({ ratio: 150, seconds: 0 });
+  await object.label('film');
+  assert.equal(object.info.label, 'film');
+  await object.limit({ upload: 200000 });
+  assert.equal(object.info.uploadLimit, 200000);
+  await object.goal({ ratio: 200, seconds: 0 });
+  assert.equal(object.info.ownGoal, true);
+  assert.equal(object.info.goalRatio, 200);
+  await object.usualGoal();
+  assert.equal(object.info.ownGoal, false);
+  const details = await object.details();
+  assert.equal(details.id, object.id);
+  assert.ok(details.folder.length > 0);
+  assert.equal(typeof details.map, 'string');
+  await object.label('');
+  await object.limit();
+  await seeder.setUsualGoal();
+  await seeder.setQueue();
+});
+
 test('a photo is shared without the place it was taken at', async () => {
   const photo = join(work, 'beach.jpg');
   const inside = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from('<a exif:GPSLatitude="18,27.5N" model="Camera">')]);

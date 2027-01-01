@@ -39,6 +39,37 @@ export interface ObjectInfo {
   cleanedFiles: number;
   /** Files that may name one, because they could not be checked. */
   uncheckedFiles: number;
+  label: string;
+  turn: number;
+  addedAt: number;
+  finishedAt: number;
+  checkedBytes: number;
+  downloadLimit: number;
+  uploadLimit: number;
+  ownGoal: boolean;
+  goalRatio: number;
+  goalSeconds: number;
+  goalMet: boolean;
+}
+
+export interface ObjectSource {
+  number: number;
+  kind: string;
+  address: string;
+  active: boolean;
+  banned: boolean;
+  failures: number;
+  givenBytes: number;
+  rate: number;
+}
+
+export interface ObjectDetails {
+  id: string;
+  folder: string;
+  sharedSeconds: number;
+  copies: number;
+  map: string;
+  sources: ObjectSource[];
 }
 
 export interface SessionStatus { name: string; version: string; pid: number; peerPort: number; gatewayPort: number; objects: number; network: NetworkStatus }
@@ -95,6 +126,18 @@ export class PudnObject extends Emitter<ObjectEvents> {
   /** Name a web address that keeps the same files, here and in the link. */
   addSource(address: string): Promise<void>;
   select(files?: Array<PudnFile | number>): Promise<void>;
+  /** Bytes per second for this object; 0 means no limit of its own. */
+  limit(limits?: { download?: number; upload?: number }): Promise<void>;
+  /** Share a finished download until this ratio, in percent, or this many seconds. 0 is no goal. */
+  goal(goal?: { ratio?: number; seconds?: number }): Promise<void>;
+  usualGoal(): Promise<void>;
+  rank(priority: 'skip' | 'low' | 'normal' | 'high', files?: Array<PudnFile | number>): Promise<void>;
+  turn(to: 'first' | 'earlier' | 'later' | 'last'): Promise<void>;
+  hurry(): Promise<void>;
+  check(): Promise<void>;
+  moveTo(folder: string): Promise<void>;
+  label(text: string): Promise<void>;
+  details(): Promise<ObjectDetails>;
   remove(options?: { deleteData?: boolean }): Promise<void>;
 }
 
@@ -198,6 +241,8 @@ export class Sending extends Emitter<{ change: [Board] }> {
   accept(guest: DropGuest, options?: { to?: string; remember?: boolean }): Promise<{ ok: true }>;
   decline(guest: DropGuest): Promise<{ ok: true }>;
   close(drop: Drop): Promise<{ ok: true }>;
+  /** The keeper removes one device. The answer carries the new circle link. */
+  remove(drop: Drop, device: CircleDevice | string): Promise<Drop>;
   change(contact: Contact, changes: { name?: string; trusted?: boolean }): Promise<{ ok: true }>;
   forget(contact: Contact): Promise<{ ok: true }>;
   introduce(name: string, options?: { device?: DeviceKind }): Promise<{ ok: true }>;
@@ -273,6 +318,10 @@ export class PudnClient extends Emitter<ClientEvents> {
   list(): Promise<PudnObject[]>;
   get(id: string): Promise<PudnObject>;
   setLimits(limits?: { download?: number; upload?: number }): Promise<{ ok: true }>;
+  /** How many downloads run at once, and how many seconds one may receive nothing while others wait. 0 means the usual. */
+  setQueue(queue?: { most?: number; patience?: number }): Promise<{ ok: true }>;
+  /** The goal of finished downloads that have none of their own. Ratio is a percent; 0 is no goal. */
+  setUsualGoal(goal?: { ratio?: number; seconds?: number }): Promise<{ ok: true }>;
   shutdown(): Promise<{ ok: true }>;
   watch(): this;
   close(): void;

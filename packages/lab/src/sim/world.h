@@ -45,6 +45,7 @@ typedef struct {
 typedef struct {
   uint64_t bytes_sent, bytes_received, packets_dropped, packets_resent, messages_lost, messages_reordered, messages_twice, messages_damaged;
   uint64_t delay_total, messages, arrived, queue_most; /* The delay is the sum over those that arrived */
+  uint64_t measured_delay_total, measured_arrived;     /* Real lines: the time from the read to the write */
 } line_counts;
 
 /* Reliable lines send lost packets again; a datagram that is lost stays lost */
@@ -71,13 +72,16 @@ typedef enum {
 #define FLAG_BACK 32u            /* From the one who was called to the one who called */
 #define FLAG_LEAKED 64u          /* Holds what the asker had no right to */
 #define FLAG_READ 128u           /* Has gone through the line of the receiver */
+#define FLAG_OTHER 256u          /* Content of another block */
+#define FLAG_SHORT 512u          /* Block cut short */
+#define FLAG_REPLAY 1024u        /* Send the previous block answer again */
 
 typedef struct {
   uint64_t at;
   uint64_t order;                /* Orders events of the same moment */
   uint8_t kind;
   uint8_t message;
-  uint8_t flags;
+  uint16_t flags;
   uint32_t a;
   uint32_t b;
   uint32_t turn;                 /* Life of the participant or connection it is meant for */
@@ -170,6 +174,8 @@ typedef struct {
   uint32_t window;
   uint32_t sent[2];              /* Messages each way, as both sides count them */
   uint32_t heard[2];
+  uint32_t last_block[2];        /* Count of the last block answer each way */
+  uint8_t answered[2];           /* A block answer has already gone each way */
   uint64_t progress_at;
   uint64_t *map;
   uint64_t *mine;                /* Blocks asked here */
@@ -251,7 +257,7 @@ void world_set_lines(world *w);
 /* Strategies, each made from its kind */
 
 typedef struct {
-  uint8_t flags;                 /* How the answer is spoiled */
+  uint16_t flags;                /* How the answer is spoiled */
   uint8_t silent;                /* No answer at all */
   uint8_t closes;
   uint64_t delay;
@@ -290,5 +296,6 @@ invariant_check invariant_make(invariant_kind kind);
 
 /* Runs a scenario of the logical mode and fills the result */
 void logical_run(const lab_scenario *scenario, const char *folder, uint64_t trace_lines, lab_result *result);
+void circle_run(const lab_scenario *scenario, lab_result *result);
 
 #endif

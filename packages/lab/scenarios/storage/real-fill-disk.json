@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "id": "real-fill-disk",
+  "title": "A real download waits while its disk is filled, then finishes",
+  "category": "storage",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 30000,
+  "object": { "size": 4000000, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "implementation": "pudn", "roles": [ "producer" ] },
+    { "group": "consumer", "implementation": "pudn", "roles": [ "consumer" ] }
+  ],
+  "links": [
+    {
+      "with": { "bandwidth": 1000000 }
+    }
+  ],
+  "faults": [
+    { "action": "fill-storage", "group": "consumer", "count": 1, "atMs": 400, "forMs": 2500 }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}

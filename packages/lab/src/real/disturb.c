@@ -92,6 +92,17 @@ static void damage_part(experiment *x, const lab_fault *f, uint32_t who) { each_
 
 static void shorten_part(experiment *x, const lab_fault *f, uint32_t who) { each_file(x, f, who, shorten_file); }
 
+static void fill_part(experiment *x, const lab_fault *f, uint32_t who) {
+  part *p = &x->parts[who];
+
+  (void)f;
+
+  if (!p->is_model && p->volume && volume_fill(p->output) == 0) {
+    p->filled = 1;
+    experiment_event(x, "storage.filled", who, 0u, 1u);
+  }
+}
+
 static void deny_part(experiment *x, const lab_fault *f, uint32_t who) {
   part *p = &x->parts[who];
 
@@ -110,11 +121,18 @@ static void allow_part(experiment *x, const lab_fault *f, uint32_t who) {
 
   if (f->action == FAULT_ALLOW_STORAGE) {
     strokes_free_one(&x->strokes, x->scenario, FAULT_DENY_STORAGE, who);
+    strokes_free_one(&x->strokes, x->scenario, FAULT_FILL_STORAGE, who);
   }
 
   if (p->denied && !still(x, FAULT_DENY_STORAGE, who) && chmod(p->output, 0700) == 0) {
     p->denied = 0;
     experiment_event(x, "storage.allowed", who, 0u, 0u);
+  }
+
+  if (p->filled && !still(x, FAULT_FILL_STORAGE, who)) {
+    volume_empty(p->output);
+    p->filled = 0;
+    experiment_event(x, "storage.emptied", who, 0u, 0u);
   }
 }
 
@@ -134,7 +152,8 @@ static void restart_part(experiment *x, const lab_fault *f, uint32_t who) {
 static const struct { part_action act; part_action release; } ACTIONS[FAULT_COUNT] = {
   [FAULT_STOP] = { stop_part, restart_part }, [FAULT_CRASH] = { stop_part, restart_part }, [FAULT_RESTART] = { restart_part, NULL },
   [FAULT_REMOVE] = { remove_part, NULL }, [FAULT_CORRUPT_STORAGE] = { damage_part, NULL }, [FAULT_TRUNCATE_STORAGE] = { shorten_part, NULL },
-  [FAULT_DENY_STORAGE] = { deny_part, allow_part }, [FAULT_ALLOW_STORAGE] = { allow_part, NULL }, [FAULT_DRAIN] = { stop_part, restart_part }
+  [FAULT_FILL_STORAGE] = { fill_part, allow_part }, [FAULT_DENY_STORAGE] = { deny_part, allow_part }, [FAULT_ALLOW_STORAGE] = { allow_part, NULL },
+  [FAULT_DRAIN] = { stop_part, restart_part }
 };
 
 static void for_each(experiment *x, const lab_fault *f, uint32_t number, part_action act) {
@@ -230,6 +249,23 @@ static uint32_t begin(experiment *x, uint32_t index) {
 
   if (f->action == FAULT_LINK || f->action == FAULT_PARTITION || f->action == FAULT_HEAL) {
     set_lines(x);
+  } else if (f->action == FAULT_FILL_STORAGE) {
+    uint32_t before = 0u;
+    uint32_t after = 0u;
+
+    for (uint32_t i = 0u; i < x->count; ++i) {
+      before += x->parts[i].filled;
+    }
+
+    for_each(x, f, number, fill_part);
+
+    for (uint32_t i = 0u; i < x->count; ++i) {
+      after += x->parts[i].filled;
+    }
+
+    if (after == before) {
+      result_check(x->result, "fault carried out", CHECK_UNSUPPORTED, EVIDENCE_PROCESS, "%s has no counterpart for real programs here", FAULT_NAMES[f->action]);
+    }
   } else if (ACTIONS[f->action].act != NULL) {
     for_each(x, f, number, ACTIONS[f->action].act);
   } else {

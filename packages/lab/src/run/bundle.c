@@ -6,8 +6,11 @@
  * another computer, and the comparison of what happened then and now.
  */
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "digest.h"
 #include "run.h"
@@ -88,17 +91,18 @@ static void find_repository(char git[LAB_PATH_BYTES], char common[LAB_PATH_BYTES
   }
 }
 
-/* The commit of the repository above a folder, read from its files */
-static void revision_of(const char *folder, char out[80]) {
+/* The repository above a folder, and the commit it names */
+static int repository_of(const char *folder, char root[LAB_PATH_BYTES], char revision[80]) {
   char at[LAB_PATH_BYTES];
   char git[LAB_PATH_BYTES];
   char common[LAB_PATH_BYTES];
   char head[256];
 
-  (void)lab_format(out, 80u, "unknown");
+  (void)lab_format(revision, 80u, "unknown");
+  root[0] = '\0';
 
   if (folder == NULL || lab_real_path(folder, at) != 0) {
-    return;
+    return -1;
   }
 
   for (char *slash = at + strlen(at); slash != NULL && slash != at; slash = strrchr(at, '/')) {
@@ -106,15 +110,73 @@ static void revision_of(const char *folder, char out[80]) {
     find_repository(git, common, at);
 
     if (trimmed_file(git, "HEAD", head, sizeof(head)) == 0) {
+      (void)lab_format(root, LAB_PATH_BYTES, "%s", at);
+
       if (strncmp(head, "ref: ", 5u) != 0) {
-        (void)lab_format(out, 80u, "%.70s", head);
-      } else if (trimmed_file(common, head + 5, out, 80u) != 0 && packed_reference(common, head + 5, out) != 0) {
-        (void)lab_format(out, 80u, "unknown");
+        (void)lab_format(revision, 80u, "%.70s", head);
+      } else if (trimmed_file(common, head + 5, revision, 80u) != 0 && packed_reference(common, head + 5, revision) != 0) {
+        (void)lab_format(revision, 80u, "unknown");
       }
 
-      return;
+      return 0;
     }
   }
+
+  return -1;
+}
+
+/* Whether that repository has changes git can see */
+static void tree_of(const char *root, char out[16]) {
+  int pipefd[2];
+  pid_t pid;
+  char buf[256];
+  ssize_t got;
+  int changed = 0;
+  int status = 0;
+
+  (void)lab_format(out, 16u, "unknown");
+
+  if (root == NULL || root[0] == '\0' || pipe(pipefd) != 0) {
+    return;
+  }
+
+  pid = fork();
+
+  if (pid == 0) {
+    int quiet = open("/dev/null", O_WRONLY);
+
+    (void)dup2(pipefd[1], STDOUT_FILENO);
+
+    if (quiet >= 0) {
+      (void)dup2(quiet, STDERR_FILENO);
+      (void)close(quiet);
+    }
+
+    (void)close(pipefd[0]);
+    (void)close(pipefd[1]);
+    execl("/usr/bin/git", "git", "-C", root, "status", "--porcelain", (char *)NULL);
+    _exit(127);
+  }
+
+  (void)close(pipefd[1]);
+
+  if (pid < 0) {
+    (void)close(pipefd[0]);
+
+    return;
+  }
+
+  while ((got = read(pipefd[0], buf, sizeof(buf))) > 0) {
+    changed = 1;
+  }
+
+  (void)close(pipefd[0]);
+
+  if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    return;
+  }
+
+  (void)lab_format(out, 16u, "%s", changed ? "changed" : "clean");
 }
 
 json *environment_json(const run_options *options) {
@@ -122,13 +184,16 @@ json *environment_json(const run_options *options) {
   char system[128];
   char machine[64];
   char revision[80];
+  char root[LAB_PATH_BYTES];
+  char tree[16];
   char self[LAB_PATH_BYTES];
   char digest[65];
   uint32_t processors = 0u;
   uint64_t memory = 0u;
 
   platform_describe(system, machine, &processors, &memory);
-  revision_of(options->real.adapters, revision);
+  (void)repository_of(options->real.adapters, root, revision);
+  tree_of(root, tree);
   json_set(out, "system", json_text(system));
   json_set(out, "machine", json_text(machine));
   json_set(out, "processors", json_whole(processors));
@@ -140,6 +205,7 @@ json *environment_json(const run_options *options) {
   json_set(out, "build", json_text("not optimized"));
 #endif
   json_set(out, "revision", json_text(revision));
+  json_set(out, "tree", json_text(tree));
   json_set(out, "laboratory", json_text(LAB_VERSION));
   json_set(out, "program", json_text(platform_program(self) == 0 && sha256_file(self, digest) == 0 ? digest : "unreadable"));
 
@@ -232,9 +298,12 @@ json *implementations_json(const lab_scenario *s, const run_options *options) {
 
     if (a != NULL) {
       json *one = json_add(programs, json_new(JSON_OBJECT));
+      char script[65];
 
       json_set(one, "name", json_text(name));
       json_set(one, "program", json_text(sha256_file(a->program, digest) == 0 ? digest : "unreadable"));
+      adapter_script(a, script);
+      json_set(one, "script", json_text(script));
       adapter_free(a);
     }
   }
@@ -378,6 +447,10 @@ static void compare_programs(const json *before, const json *now, lab_result *r)
     for (const json *b = new != NULL ? new->first : NULL; b != NULL; b = b->next) {
       if (strcmp(json_str(a, "name", ""), json_str(b, "name", "")) == 0 && strcmp(json_str(a, "program", ""), json_str(b, "program", "")) != 0) {
         result_note(r, "%s is another build than in the first run: %.12s then, %.12s now.", json_str(a, "name", ""), json_str(a, "program", ""), json_str(b, "program", ""));
+      }
+
+      if (strcmp(json_str(a, "name", ""), json_str(b, "name", "")) == 0 && strcmp(json_str(a, "script", "none"), json_str(b, "script", "none")) != 0) {
+        result_note(r, "%s ran another script than in the first run: %.12s then, %.12s now.", json_str(a, "name", ""), json_str(a, "script", "none"), json_str(b, "script", "none"));
       }
     }
   }

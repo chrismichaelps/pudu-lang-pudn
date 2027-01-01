@@ -28,6 +28,7 @@ const FIELDS = {
   'slow-down': ['slowDownload', MEGABYTE],
   'slow-up': ['slowUpload', MEGABYTE],
   many: ['downloadsAtOnce', 1],
+  patience: ['patience', 1],
   ratio: ['goalRatio', 100],
   hours: ['goalSeconds', HOUR],
 };

@@ -290,6 +290,8 @@ static uint64_t whole(const json *object, const char *key) {
   return m != NULL && json_is_whole(m, &value) ? value : UINT64_MAX;
 }
 
+static int signature_fits(const json *d, const json *files, const wire_object *o, char why[160]);
+
 static int check_descriptor(const json *d, wire_object *o, char why[160]) {
   const json *files = json_get(d, "files");
   const json *blocks = json_get(d, "blocks");
@@ -367,7 +369,53 @@ static int check_descriptor(const json *d, wire_object *o, char why[160]) {
   (void)lab_format(o->name, sizeof(o->name), "%s", json_str(d, "name", ""));
   o->is_signed = has_key;
 
-  return has_key == has_signature ? 0 : no(why, "it has a key without a signature, or the other way round");
+  if (has_key != has_signature) {
+    return no(why, "it has a key without a signature, or the other way round");
+  }
+
+  return has_key ? signature_fits(d, files, o, why) : 0;
+}
+
+static int is_hex_of(const char *text, size_t len) { return strlen(text) == 2u * len && strspn(text, "0123456789abcdef") == 2u * len; }
+
+static void put_field(lab_text *text, const char *value) {
+  lab_printf(text, "%zu:", strlen(value));
+  lab_puts(text, value);
+}
+
+static int signature_fits(const json *d, const json *files, const wire_object *o, char why[160]) {
+  const char *key_hex = json_str(d, "publisherKeyHex", "");
+  const char *signature_hex = json_str(d, "signatureHex", "");
+  uint8_t key[32];
+  uint8_t signature[64];
+  lab_text text = { NULL, 0u, 0u };
+
+  if (!is_hex_of(key_hex, 32u) || !is_hex_of(signature_hex, 64u) || lab_unhex(key_hex, 32u, key) != 0 || lab_unhex(signature_hex, 64u, signature) != 0) {
+    return no(why, "its key or signature is not hexadecimal");
+  }
+
+  lab_printf(&text, "PUDN-SIG-V1|portable-v1|name=");
+  put_field(&text, json_str(d, "name", ""));
+  lab_printf(&text, "|size=%llu|block=%u|root=%s|files=%u", (unsigned long long)o->size, o->block_size, o->root, files->count);
+
+  for (const json *f = files->first; f != NULL; f = f->next) {
+    lab_printf(&text, ";%llu,%llu,", (unsigned long long)whole(f, "offset"), (unsigned long long)whole(f, "length"));
+    put_field(&text, json_str(f, "path", ""));
+    lab_puts(&text, ",");
+    put_field(&text, json_str(f, "kind", ""));
+    lab_puts(&text, ",");
+    put_field(&text, json_str(f, "mimeType", ""));
+    lab_puts(&text, ",");
+    put_field(&text, json_str(f, "container", ""));
+  }
+
+  lab_printf(&text, "|pub=%s", key_hex);
+
+  int fits = ed25519_verify(signature, text.data, text.len, key) == 0;
+
+  lab_text_free(&text);
+
+  return fits ? 0 : no(why, "its signature does not fit");
 }
 
 int object_read(wire_object *o, const char *text, size_t len, char why[160]) {

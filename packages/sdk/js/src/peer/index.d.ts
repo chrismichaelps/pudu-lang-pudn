@@ -181,6 +181,8 @@ export class Circle extends Emitter<{ change: [Circle]; guest: [Guest]; end: ['c
   /** For adding another device. */
   readonly link: string;
   send(device: Device | string, what: { give?: Created[]; note?: string }): Promise<Meeting>;
+  /** The keeper removes one device. The circle gets a new link. */
+  remove(device: Device | string): Promise<void>;
   /** Leave, or end the circle for everybody when this device keeps it. */
   close(): void;
 }

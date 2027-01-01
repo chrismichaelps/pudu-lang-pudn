@@ -59,7 +59,7 @@ typedef struct {
   uint64_t size;
   uint32_t block_size;
   uint32_t count;
-  int is_signed;             /* The signature itself is not checked here */
+  int is_signed;             /* A signed descriptor is taken only when its signature fits */
   wire_block *blocks;
   lab_text descriptor;
   uint8_t *data;

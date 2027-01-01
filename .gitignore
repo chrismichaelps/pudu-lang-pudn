@@ -29,6 +29,7 @@ spec.pdf
 
 # Local agent workspace; never committed.
 .claude/
+.cursor/
 packages/desktop/dist/
 packages/devtools/dist/
 packages/lab/dist/

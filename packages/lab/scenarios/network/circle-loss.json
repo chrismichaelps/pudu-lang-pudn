@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "id": "circle-loss",
+  "title": "Members join a circle while messages are lost",
+  "category": "network",
+  "mode": "logical",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "keeper", "roles": [ "keeper" ] },
+    { "group": "members", "roles": [ "member" ], "count": 3 }
+  ],
+  "topology": { "kind": "circle" },
+  "links": [
+    { "with": { "latencyMs": 20, "loss": 0.2 } }
+  ],
+  "expect": [
+    { "metric": "sim_circle_members", "min": 3 },
+    { "metric": "sim_circle_refused", "max": 0 }
+  ]
+}

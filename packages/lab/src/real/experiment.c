@@ -77,7 +77,34 @@ static int prepare_parts(experiment *x, char why[256]) {
     (void)lab_format(leaf, sizeof(leaf), "node-%u.log", i);
     lab_join(p->log, x->options->folder, leaf);
 
-    if (!p->is_model && (lab_make_folder(p->folder) != 0 || lab_make_folder(p->output) != 0 || (p->serves && lab_copy_file(x->object_file, p->input) != 0))) {
+    if (!p->is_model && lab_make_folder(p->folder) != 0) {
+      (void)lab_format(why, 256u, "the folder of participant %u cannot be made", i);
+
+      return -1;
+    }
+
+    if (!p->is_model) {
+      uint64_t held = g->storage.capacity;
+      char volume_why[256] = "";
+
+      for (uint32_t f = 0u; held == 0u && f < s->fault_count; ++f) {
+        int named = s->faults[f].group[0] == '\0' || scenario_group(s, s->faults[f].group) == (int)p->group;
+
+        if (s->faults[f].action == FAULT_FILL_STORAGE && named) {
+          held = s->object_bytes * 2u + 1024u * 1024u;
+        }
+      }
+
+      if (held > 0u && volume_open(p->folder, held, volume_why) == 0) {
+        p->volume = 1;
+      } else if (lab_make_folder(p->output) != 0) {
+        (void)lab_format(why, 256u, "the folder of participant %u cannot be made", i);
+
+        return -1;
+      }
+    }
+
+    if (!p->is_model && p->serves && lab_copy_file(x->object_file, p->input) != 0) {
       (void)lab_format(why, 256u, "the folder of participant %u cannot be made", i);
 
       return -1;
@@ -151,7 +178,7 @@ static int adopt_link(experiment *x, const part *p, char why[256]) {
     wire_session session;
     wire_object theirs;
     uint64_t deadline = lab_now_us() + 10u * LAB_SECOND;
-    int fd = net_connect(p->port, deadline);
+    int fd = net_connect(part_listen(p), deadline);
     int rc = fd >= 0 && session_call(&session, fd, link.root, CAPS_PLAIN | CAP_PACKED, NULL, deadline) == 0 ? session_descriptor(&session, &link, &theirs, deadline, reason) : -1;
 
     net_close(fd);
@@ -256,7 +283,9 @@ static void watch(experiment *x) {
       part_look(x, i);
     }
 
-    if (platform_cancelled() || lab_now_us() - x->begun >= x->scenario->timeout || (!waiting(x) && !attacks)) {
+    int stays = x->scenario->category == CATEGORY_LONG;
+
+    if (platform_cancelled() || lab_now_us() - x->begun >= x->scenario->timeout || (!waiting(x) && !attacks && !stays)) {
       return;
     }
 
@@ -268,6 +297,14 @@ static void clear(experiment *x) {
   for (uint32_t i = 0u; i < x->count; ++i) {
     if (x->parts[i].denied) {
       (void)chmod(x->parts[i].output, 0700);
+    }
+
+    if (x->parts[i].filled) {
+      volume_empty(x->parts[i].output);
+    }
+
+    if (x->parts[i].volume) {
+      volume_close(x->parts[i].folder);
     }
 
     lab_free(x->parts[i].link);

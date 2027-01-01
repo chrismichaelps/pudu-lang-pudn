@@ -29,6 +29,19 @@ int sha256_file(const char *path, char out[65]);
 typedef struct { const void *data; size_t len; } digest_part;
 void hmac_sha256(const uint8_t key[32], const digest_part *parts, size_t count, uint8_t out[32]);
 
+typedef struct {
+  uint64_t state[8];
+  uint64_t bytes;
+  uint8_t block[128];
+} sha512;
+
+void sha512_begin(sha512 *s);
+void sha512_add(sha512 *s, const void *data, size_t len);
+void sha512_end(sha512 *s, uint8_t out[64]);
+void sha512_of(const void *data, size_t len, uint8_t out[64]);
+/* Returns 0 only when the signature fits */
+int ed25519_verify(const uint8_t signature[64], const void *message, size_t len, const uint8_t key[32]);
+
 void x25519(uint8_t out[32], const uint8_t scalar[32], const uint8_t point[32]);
 void x25519_public(uint8_t out[32], const uint8_t scalar[32]);
 

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "digest.h"
 #include "real.h"
 
 #define WORDS_MOST 48u
@@ -113,6 +114,71 @@ int adapter_stays(const lab_adapter *a, command_kind kind) {
 }
 
 const char *adapter_beyond(const lab_adapter *a, const char *attack) { return json_str(json_get(a->document, "beyond"), attack, NULL); }
+
+/* A word that names a file after {adapters} is filled, and that is not the program itself */
+static int named_file(const lab_adapter *a, const char *word, char out[LAB_PATH_BYTES]) {
+  lab_text filled = { NULL, 0u, 0u };
+
+  lab_puts(&filled, "");
+
+  for (const char *c = word; *c != '\0'; ++c) {
+    const char *end = *c == '{' ? strchr(c, '}') : NULL;
+    char name[32];
+
+    if (end != NULL && lab_format(name, sizeof(name), "%.*s", (int)(end - c - 1), c + 1) && strcmp(name, "adapters") == 0) {
+      lab_puts(&filled, a->folder);
+      c = end;
+    } else if (end != NULL) {
+      lab_text_free(&filled);
+
+      return 0;
+    } else {
+      lab_put(&filled, c, 1u);
+    }
+  }
+
+  int found = filled.data != NULL && strchr(filled.data, '/') != NULL && lab_exists(filled.data) &&
+              lab_real_path(filled.data, out) == 0 && strcmp(out, a->program) != 0;
+
+  lab_text_free(&filled);
+
+  return found;
+}
+
+static int script_in(const lab_adapter *a, const json *list, char path[LAB_PATH_BYTES]) {
+  for (const json *w = list != NULL ? list->first : NULL; w != NULL; w = w->next) {
+    if (w->text != NULL && named_file(a, w->text, path)) {
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+void adapter_script(const lab_adapter *a, char out[65]) {
+  char path[LAB_PATH_BYTES];
+
+  (void)lab_format(out, 65u, "none");
+
+  for (uint32_t i = 0u; i < COMMAND_COUNT; ++i) {
+    const json *command = json_get(a->document, COMMAND_NAMES[i]);
+    const json *options = json_get(command, "options");
+
+    if (script_in(a, json_get(command, "args"), path)) {
+      (void)sha256_file(path, out);
+
+      return;
+    }
+
+    for (const json *o = options != NULL ? options->first : NULL; o != NULL; o = o->next) {
+      if (script_in(a, o, path)) {
+        (void)sha256_file(path, out);
+
+        return;
+      }
+    }
+  }
+}
 
 static void value_of(const lab_adapter *a, const adapter_values *v, const char *name, lab_text *out) {
   const struct { const char *name; const char *text; uint64_t number; } VALUES[] = {
@@ -225,7 +291,7 @@ lab_process *adapter_start(const lab_adapter *a, command_kind kind, const adapte
 
   (void)lab_format(name, sizeof(name), "%s %s", a->name, COMMAND_NAMES[kind]);
 
-  process_plan plan = { name, (const char *const *)words, (const char *const *)env, v->folder, log, *limits, isolated };
+  process_plan plan = { name, (const char *const *)words, (const char *const *)env, v->folder, log, *limits, isolated, v->ports, v->port_count };
   lab_process *p = process_start(&plan, why);
 
   for (uint32_t i = 0u; i < WORDS_MOST; ++i) {

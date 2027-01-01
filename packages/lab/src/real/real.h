@@ -41,6 +41,8 @@ typedef struct {
   uint64_t upload;
   uint64_t download;
   int outside;                   /* May leave this computer */
+  const uint16_t *ports;         /* When set, the only ports the program may connect to */
+  uint32_t port_count;
 } adapter_values;
 
 typedef struct {
@@ -59,6 +61,8 @@ const char *adapter_ready(const lab_adapter *adapter, command_kind kind);
 int adapter_stays(const lab_adapter *adapter, command_kind kind);
 /* Why an attack cannot reach this program, or NULL */
 const char *adapter_beyond(const lab_adapter *adapter, const char *attack);
+/* The digest of a file the adapter names for the program to run, or none */
+void adapter_script(const lab_adapter *adapter, char out[65]);
 /* Starts one command; the caller frees the process */
 lab_process *adapter_start(const lab_adapter *adapter, command_kind kind, const adapter_values *values, const process_limits *limits, int isolated, const char *log, char why[256]);
 
@@ -71,6 +75,11 @@ void proxy_set(lab_proxy *proxy, const lab_link *ahead, const lab_link *back);
 void proxy_block(lab_proxy *proxy, uint32_t ways);
 void proxy_counts(lab_proxy *proxy, line_counts *add);
 void proxy_free(lab_proxy *proxy);
+
+/* The outside of an address translation: every connection that arrives is closed */
+typedef struct lab_gate lab_gate;
+lab_gate *gate_new(uint16_t port);
+void gate_free(lab_gate *gate);
 
 /* Participants of the laboratory that speak the protocol over real sockets */
 typedef struct {

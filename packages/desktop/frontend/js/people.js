@@ -138,6 +138,7 @@ function dropLine(drop) {
 function deviceLine(device) {
   const { root } = personLine(device.name || 'A device');
   if (gift) root.append(linkButton('Send', () => meet('device', device.id, gift)));
+  if (device.hosts) root.append(linkButton('Remove', () => attempt(() => answer('remove', device.circle, { text: device.id }))));
   return root;
 }
 
@@ -170,7 +171,7 @@ function paint() {
   byId('people-known-as').hidden = !board.name;
   fill(byId('people-drops'), others, idOf, shapeOfDrop, dropLine);
   fill(byId('people-circles'), circles, idOf, shapeOfDrop, dropLine);
-  fill(byId('people-devices'), circles.flatMap((drop) => drop.devices ?? []), idOf, withGift, deviceLine);
+  fill(byId('people-devices'), circles.flatMap((drop) => (drop.devices ?? []).map((device) => ({ ...device, circle: drop.id, hosts: drop.hosts }))), idOf, withGift, deviceLine);
   fill(byId('people-contacts'), board.contacts, idOf, withGift, contactLine);
   byId('circle-form').hidden = circles.length > 0;
   byId('people-known').hidden = board.contacts.length === 0;

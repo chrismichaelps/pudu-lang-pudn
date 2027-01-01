@@ -229,6 +229,12 @@ void logical_run(const lab_scenario *s, const char *folder, uint64_t trace_lines
     }
   }
 
+  if (s->topology.kind == TOPOLOGY_CIRCLE) {
+    circle_run(s, r);
+
+    return;
+  }
+
   uint64_t begun = lab_now_us();
   lab_trace *trace = trace_new(folder != NULL ? path : NULL, trace_lines, s->id);
   world *w = world_new(s, trace);

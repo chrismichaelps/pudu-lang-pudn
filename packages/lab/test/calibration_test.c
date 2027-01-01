@@ -118,12 +118,29 @@ static void model_delay(void) {
   row("latency 80 ms: mean", 80.0, o.delay, 0.0, "ms");
   row("latency 80 ms: spread", 0.0, o.delay_square, 1e-3, "ms");
 
+  /* Lost messages are left out of the mean; they are not counted as delay */
+  link = (lab_link){ .latency = 80u * LAB_MS, .loss = 0.2, .mtu = 1500u };
+  o = send_flow(&link, 20000u, 500u, 1000u, 0, FLOWS_ONE, 4u);
+  row("latency 80 ms with loss: mean of those that arrived", 80.0, o.delay, 0.0, "ms");
+  row("latency 80 ms with loss: share that arrived", 0.8, (double)(o.sent - o.lost) / o.sent, four_sigma(0.2, o.sent), "share");
+
   link.jitter = 30u * LAB_MS;
   o = send_flow(&link, 100000u, 100u, 1000u, 0, FLOWS_ONE, 2u);
   row("jitter 30 ms over 80 ms: mean", 95.0, o.delay, 0.15, "ms");
   row("jitter 30 ms over 80 ms: standard deviation", 30.0 / sqrt(12.0), o.delay_square, 0.1, "ms");
   row("jitter 30 ms over 80 ms: least", 80.0, o.least, 0.05, "ms");
   row("jitter 30 ms over 80 ms: most", 110.0, o.most, 0.05, "ms");
+}
+
+/* Datagrams on one line wait for each other; a line of its own does not */
+static void model_datagrams(void) {
+  lab_link link = { .bandwidth = 1000000u, .mtu = 1500u };
+  outcome shared = send_flow(&link, 100u, 10000u, 0u, 0, FLOWS_ONE, 6u);
+  outcome apart = send_flow(&link, 100u, 10000u, 0u, 0, FLOWS_NEW, 6u);
+  double each = (10000.0 + 7.0 * 40.0) / 1000000.0;
+
+  row("datagrams on one line: time until the last", 100.0 * each, (double)(shared.last - LAB_SECOND) / 1e6, 0.001, "s");
+  row("datagrams each on a line of its own: time until the last", each, (double)(apart.last - LAB_SECOND) / 1e6, 0.001, "s");
 }
 
 static void model_rate(void) {
@@ -485,6 +502,27 @@ static void sockets_delay(void) {
   row("sockets: loss 0.1 one way: median", 5.0, lossy.times.median - lossy.late, 2.0, "ms");
   row("sockets: loss 0.1 one way: longest is longer than one repeat", 1.0, lossy.times.most > 14.0, 0.0, "yes or no");
   proxy_free(p);
+
+  p = proxy_new(s.port, &none, &none, 1u);
+  (void)echoes(proxy_port(p), 40u, 0u);
+
+  line_counts bare_counts;
+
+  memset(&bare_counts, 0, sizeof(bare_counts));
+  proxy_counts(p, &bare_counts);
+  row("sockets: measured delay without conditions", 0.0, bare_counts.measured_arrived > 0u ? (double)bare_counts.measured_delay_total / (double)bare_counts.measured_arrived / 1e3 : NAN, 5.0, "ms");
+  proxy_free(p);
+
+  link = (lab_link){ .latency = 15u * LAB_MS, .mtu = 1500u };
+  p = proxy_new(s.port, &link, &link, 1u);
+  (void)echoes(proxy_port(p), 40u, 15u);
+
+  line_counts held;
+
+  memset(&held, 0, sizeof(held));
+  proxy_counts(p, &held);
+  row("sockets: measured delay of a 15 ms line", 15.0, held.measured_arrived > 0u ? (double)held.measured_delay_total / (double)held.measured_arrived / 1e3 : NAN, 5.0, "ms");
+  proxy_free(p);
   serve_end(&s);
 }
 
@@ -505,6 +543,106 @@ static void sockets_rate(void) {
   memset(&counts, 0, sizeof(counts));
   proxy_counts(p, &counts);
   row("sockets: bytes that the proxy says it carried", 4000000.0, (double)counts.bytes_received, 0.0, "bytes");
+  proxy_free(p);
+  serve_end(&s);
+}
+
+typedef struct {
+  uint16_t port;
+  uint64_t bytes;
+  double seconds;
+} reading;
+
+static void *read_share(void *arg) {
+  reading *r = (reading *)arg;
+
+  r->seconds = seconds_to_read(r->port, r->bytes);
+
+  return NULL;
+}
+
+typedef struct {
+  int fd;
+  uint64_t give;
+} giving;
+
+static void *give_bytes(void *arg) {
+  giving *g = (giving *)arg;
+  static uint8_t data[16384];
+
+  for (uint64_t left = g->give; left > 0u;) {
+    size_t some = left < sizeof(data) ? (size_t)left : sizeof(data);
+
+    if (net_write(g->fd, data, some, lab_now_us() + 30u * LAB_SECOND) != 0) {
+      break;
+    }
+
+    left -= some;
+  }
+
+  net_close(g->fd);
+  lab_free(g);
+
+  return NULL;
+}
+
+static void *serve_many(void *arg) {
+  server *s = (server *)arg;
+
+  while (!atomic_load(&s->stop)) {
+    int fd = net_accept(s->listener, lab_now_us() + 50u * LAB_MS);
+    giving *g;
+    pthread_t thread;
+
+    if (fd < 0) {
+      continue;
+    }
+
+    g = (giving *)lab_alloc(1u, sizeof(*g));
+    g->fd = fd;
+    g->give = s->give;
+
+    if (pthread_create(&thread, NULL, give_bytes, g) == 0) {
+      (void)pthread_detach(thread);
+    } else {
+      net_close(fd);
+      lab_free(g);
+    }
+  }
+
+  return NULL;
+}
+
+static void sockets_shared(void) {
+  server s;
+  lab_link none = { .mtu = 1500u };
+  lab_link link = { .bandwidth = 2000000u, .mtu = 1500u };
+  reading one = { 0u, 2000000u, 0.0 };
+  reading two = { 0u, 2000000u, 0.0 };
+  pthread_t a;
+  pthread_t b;
+  uint64_t begun;
+  lab_proxy *p;
+
+  memset(&s, 0, sizeof(s));
+  s.give = 2000000u;
+  s.listener = net_listen(0u, &s.port);
+
+  if (s.listener < 0 || pthread_create(&s.thread, NULL, serve_many, &s) != 0) {
+    lab_die("calibration: no server");
+  }
+
+  p = proxy_new(s.port, &none, &link, 1u);
+  one.port = proxy_port(p);
+  two.port = proxy_port(p);
+  begun = lab_now_us();
+  (void)pthread_create(&a, NULL, read_share, &one);
+  (void)pthread_create(&b, NULL, read_share, &two);
+  (void)pthread_join(a, NULL);
+  (void)pthread_join(b, NULL);
+
+  /* Both together carry 4 MB, and the heads of the packets are carried too */
+  row("sockets: two connections share 2 MB/s", 2.0 * 1540.0 / 1500.0, (double)(lab_now_us() - begun) / 1e6, 0.25, "s");
   proxy_free(p);
   serve_end(&s);
 }
@@ -591,8 +729,8 @@ static void sockets_partition(void) {
 }
 
 static const struct { const char *name; void (*run)(void); } PARTS[] = {
-  { "delay", model_delay }, { "rate", model_rate }, { "loss", model_loss }, { "bursts", model_bursts }, { "order", model_order }, { "times", world_times },
-  { "partitions", world_partitions }, { "shares", world_shares }, { "sockets-delay", sockets_delay }, { "sockets-rate", sockets_rate }, { "sockets-partition", sockets_partition }
+  { "delay", model_delay }, { "datagrams", model_datagrams }, { "rate", model_rate }, { "loss", model_loss }, { "bursts", model_bursts }, { "order", model_order }, { "times", world_times },
+  { "partitions", world_partitions }, { "shares", world_shares }, { "sockets-delay", sockets_delay }, { "sockets-rate", sockets_rate }, { "sockets-shared", sockets_shared }, { "sockets-partition", sockets_partition }
 };
 
 int main(int argc, char **argv) {

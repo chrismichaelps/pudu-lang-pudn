@@ -40,6 +40,7 @@ typedef struct {
   const char *seconds;
   const char *most;
   const char *patience;
+  const char *remove;
   const char *status_port;
   int json;
   int sign;

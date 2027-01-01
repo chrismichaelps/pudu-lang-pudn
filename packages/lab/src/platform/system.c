@@ -4,10 +4,13 @@
  *
  * The parts that differ between systems: usage of a program and walls around it.
  */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/utsname.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "usage.h"
@@ -176,20 +179,41 @@ int isolation_child(const char *folder) {
   return 0; /* The words before the command do it */
 }
 
-uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4]) {
+uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4], int isolated, const uint16_t *ports, uint32_t port_count) {
   char real[LAB_PATH_BYTES];
   struct stat st;
+
+  if (!isolated && port_count == 0u) {
+    return 0u;
+  }
 
   /* A program that ran before may have put a link in the place of its folder */
   if (lstat(folder, &st) != 0 || !S_ISDIR(st.st_mode) || access(SANDBOX, X_OK) != 0 || lab_real_path(folder, real) != 0 || strpbrk(real, "\"\\") != NULL) {
     lab_die("programs cannot be isolated here, and the scenario asks for it");
   }
 
-  (void)lab_format(profile, cap,
-                   "(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local ip \"localhost:*\"))(allow network-outbound (remote ip \"localhost:*\"))"
-                   "(deny file-write*)(allow file-write* (subpath \"%s\"))(allow file-write* (literal \"/dev/null\"))(allow file-write* (literal \"/dev/dtracehelper\"))"
-                   "(deny file-write-unlink (literal \"%s\"))",
-                   real, real);
+  if (isolated) {
+    (void)lab_format(profile, cap,
+                     "(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local ip \"localhost:*\"))"
+                     "(deny file-write*)(allow file-write* (subpath \"%s\"))(allow file-write* (literal \"/dev/null\"))(allow file-write* (literal \"/dev/dtracehelper\"))"
+                     "(deny file-write-unlink (literal \"%s\"))",
+                     real, real);
+  } else {
+    (void)lab_format(profile, cap, "(version 1)(allow default)(deny network-outbound)");
+  }
+
+  if (port_count == 0u) {
+    size_t used = strlen(profile);
+
+    (void)lab_format(profile + used, cap - used, "(allow network-outbound (remote ip \"localhost:*\"))");
+  }
+
+  for (uint32_t i = 0u; i < port_count; ++i) {
+    size_t used = strlen(profile);
+
+    (void)lab_format(profile + used, cap - used, "(allow network-outbound (remote ip \"localhost:%u\"))", (unsigned)ports[i]);
+  }
+
   words[0] = SANDBOX;
   words[1] = "-p";
   words[2] = profile;
@@ -673,11 +697,14 @@ int isolation_child(const char *folder) {
 #endif
 }
 
-uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4]) {
+uint32_t isolation_words(const char *folder, char *profile, size_t cap, const char *words[4], int isolated, const uint16_t *ports, uint32_t port_count) {
   (void)folder;
   (void)profile;
   (void)cap;
   (void)words;
+  (void)isolated;
+  (void)ports;
+  (void)port_count;
 
   return 0u;
 }
@@ -703,7 +730,7 @@ int isolation_network(uint64_t latency, uint64_t jitter, double loss, uint64_t b
   (void)lab_format(rate, sizeof(rate), "%llubit", (unsigned long long)(bandwidth * 8u));
 
   const char *argv[] = { tool, "qdisc", "replace", "dev", "lo", "root", "netem", "limit", "100000", "delay", delay, spread, "loss", lost, bandwidth > 0u ? "rate" : NULL, rate, NULL };
-  process_plan plan = { "traffic control", argv, NO_ENV, NULL, NULL, { 0u, 10u, 0u, 0u, 4096u }, 0 };
+  process_plan plan = { "traffic control", argv, NO_ENV, NULL, NULL, { 0u, 10u, 0u, 0u, 4096u }, 0, NULL, 0u };
   char *said = NULL;
   int status = process_run(&plan, 10u * LAB_SECOND, &said, why);
 
@@ -762,4 +789,125 @@ int platform_self(char out[LAB_PATH_BYTES]) {
   *slash = '\0';
 
   return 0;
+}
+
+static int run_tool(const char *const argv[]) {
+  pid_t pid = fork();
+  int status = 0;
+
+  if (pid == 0) {
+    int none = open("/dev/null", O_WRONLY);
+
+    if (none >= 0) {
+      (void)dup2(none, 1);
+      (void)dup2(none, 2);
+    }
+
+    execv(argv[0], (char *const *)argv);
+    _exit(127);
+  }
+
+  if (pid < 0 || waitpid(pid, &status, 0) < 0) {
+    return -1;
+  }
+
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 0 : -1;
+}
+
+#ifdef __APPLE__
+int volume_open(const char *folder, uint64_t bytes, char why[256]) {
+  char image[LAB_PATH_BYTES];
+  char mount[LAB_PATH_BYTES];
+  char size[32];
+  uint64_t mib = 1024u * 1024u;
+  uint64_t held = bytes < 8u * mib ? 8u * mib : ((bytes + mib - 1u) / mib) * mib;
+
+  lab_join(image, folder, "disk.dmg");
+  lab_join(mount, folder, "out");
+  (void)lab_format(size, sizeof(size), "%llum", (unsigned long long)(held / mib));
+
+  if (lab_make_folder(mount) != 0) {
+    (void)lab_format(why, 256u, "the mount of a volume cannot be made");
+
+    return -1;
+  }
+
+  const char *create[] = { "/usr/bin/hdiutil", "create", "-size", size, "-fs", "APFS", "-volname", "pssl", "-ov", image, NULL };
+  const char *attach[] = { "/usr/bin/hdiutil", "attach", "-nobrowse", "-mountpoint", mount, image, NULL };
+
+  if (access("/usr/bin/hdiutil", X_OK) != 0 || run_tool(create) != 0 || run_tool(attach) != 0) {
+    (void)lab_format(why, 256u, "a volume of its own cannot be made here");
+    volume_close(folder);
+
+    return -1;
+  }
+
+  return 0;
+}
+
+void volume_close(const char *folder) {
+  char mount[LAB_PATH_BYTES];
+  const char *detach[] = { "/usr/bin/hdiutil", "detach", mount, NULL };
+
+  lab_join(mount, folder, "out");
+  (void)run_tool(detach);
+}
+#else
+int volume_open(const char *folder, uint64_t bytes, char why[256]) {
+  (void)folder;
+  (void)bytes;
+  (void)lab_format(why, 256u, "a volume of its own cannot be made here");
+
+  return -1;
+}
+
+void volume_close(const char *folder) { (void)folder; }
+#endif
+
+int volume_fill(const char *mount) {
+  char path[LAB_PATH_BYTES];
+  uint8_t block[65536];
+  int fd;
+
+  lab_join(path, mount, ".pssl-filler");
+  fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+
+  if (fd < 0) {
+    return errno == ENOSPC ? 0 : -1;
+  }
+
+  memset(block, 0xa5, sizeof(block));
+
+  for (size_t chunk = sizeof(block); chunk > 0u; chunk /= 2u) {
+    for (;;) {
+      ssize_t wrote = write(fd, block, chunk);
+
+      if (wrote < 0) {
+        if (errno != ENOSPC) {
+          (void)close(fd);
+
+          return -1;
+        }
+
+        break;
+      }
+
+      if (wrote == 0) {
+        (void)close(fd);
+
+        return -1;
+      }
+    }
+  }
+
+  (void)close(fd);
+
+  return 0;
+}
+
+void volume_empty(const char *mount) {
+  char path[LAB_PATH_BYTES];
+
+  lab_join(path, mount, ".pssl-filler");
+  (void)unlink(path);
 }

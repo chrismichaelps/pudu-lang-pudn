@@ -40,6 +40,7 @@ const ANSWERS: Array[(Str, fn(&Desk.Desk, &Wire.Answer) -> Sending.Action)] = [
   ("accept", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Reply(given.id, Sending.Accept(Some(Desk.preferencesOf(desk).downloadDir), given.on))),
   ("decline", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Reply(given.id, Sending.Decline)),
   ("close", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Close(given.id)),
+  ("remove", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Remove(given.id, given.text)),
   ("rename", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Rename(given.id, given.text)),
   ("trust", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Trust(given.id, given.on)),
   ("forget", |desk: &Desk.Desk, given: &Wire.Answer| Sending.Forget(given.id)),

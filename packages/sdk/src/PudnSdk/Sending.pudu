@@ -225,7 +225,7 @@ export type Answer =
  *
  * `Gather` opens a circle of devices that see each other and `Join` names the code or link of one.
  * `Hand` names a device of a circle, `Visit` a code or a link, `SendTo` contacts and for how many seconds to keep trying,
- * `Reply` a guest, `Close` a drop, and `Rename`, `Trust` and `Forget` a contact.
+ * `Reply` a guest, `Close` a drop, `Remove` a device of a circle, and `Rename`, `Trust` and `Forget` a contact.
  */
 
 @since("0.2.0")
@@ -239,6 +239,7 @@ export type Action =
   | SendTo(Array[Str], Gift, Int)
   | Reply(Str, Answer)
   | Close(Str)
+  | Remove(Str, Str)
   | Rename(Str, Str)
   | Trust(Str, Bool)
   | Forget(Str)
@@ -260,6 +261,7 @@ export fn requestFor(action: &Action) -> (Str, Str) {
     case SendTo(contacts, gift, seconds) => ("send", [("contacts", texts(&contacts)), ("lifetime", Json.Number(seconds))].concat(giftOf(&gift)))
     case Reply(guest, answer) => ("answer", [("guest", Json.Text(guest))].concat(answerOf(&answer)))
     case Close(drop) => ("close", [("drop", Json.Text(drop))])
+    case Remove(drop, device) => ("remove", [("drop", Json.Text(drop)), ("device", Json.Text(device))])
     case Rename(contact, name) => ("contact", [("contact", Json.Text(contact)), ("name", Json.Text(name))])
     case Trust(contact, trusted) => ("contact", [("contact", Json.Text(contact)), ("trusted", Json.Boolean(trusted))])
     case Forget(contact) => ("forget", [("contact", Json.Text(contact))])

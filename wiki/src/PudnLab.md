@@ -47,7 +47,7 @@ The security victim `channel` has eight attacks in `src/security/channel.c`. The
 
 ## Validation of 2026-12-30
 
-The laboratory is at version 1.1.0. Its validation is recorded in `packages/lab/AUDIT.md`, which states the method, the nineteen defects that were corrected, most of them with regression conditions and five checked only by running or reading the code, and the limits that remain. The network model was compared with real sockets through the proxies under 56 conditions at the review, and under 57 conditions after the later changes, of which none fails after the corrections, and the three calibrated lines agree with real programs within the range 0.5 to 2.0. Process families are now accounted for and their descriptors are not inherited, and the attacks of `pssl security pudn` all failed. The review itself ran on macOS only. The Linux evidence came afterwards from continuous integration on 31 December 2026, and tier 4 and the hour-long run with real programs have not been carried out.
+The laboratory is at version 1.1.0. Its validation is recorded in `packages/lab/AUDIT.md`, which states the method, the nineteen defects that were corrected, each with a regression condition, and the limits that remain. The calibration held 56 conditions at the review and holds 64 conditions after the later changes, of which none fails; the plain self test runs 1224 checks with 0 failed; after the volume change, the address sanitizer build also ran 1224 checks with 0 failed; after the volume change, the undefined sanitizer build also ran 1224 checks with 0 failed. The later tests are latency with loss, datagrams on one shared line and on lines of their own, the accounting of received bytes and of a partition that did not finish, and the commit found in packed references and a separate checkout. A child that left the program's process group counts as escaped only when it wrote that it had left; a child ended while still in the group is not counted as escaped. The three calibrated lines agree with real programs within the range 0.5 to 2.0. Process families are now accounted for and their descriptors are not inherited, and the attacks of `pssl security pudn` all failed. The review itself ran on macOS only. The Linux evidence came afterwards from continuous integration on 31 December 2026. Tier 4 of continuous integration has not been carried out. The hour-long run `real-hour` passed. This is one computer, not a physical network.
 
 ## Swarm scenarios of 2026-12-30
 
@@ -67,8 +67,167 @@ The fuzz targets named `invitation` exist in the engine and in the laboratory's 
 
 The conformance suite holds four tests of sending, named in `src/run/conformance.c`: `invitation` (nobody gives without the code), `commitment` (a number that was not promised ends the conversation), `agreement` (only what was agreed to is taken), and `membership` (no device takes the place of another).
 
+## Shared bandwidth of a proxy
+
+A laboratory proxy shares one bandwidth clock in each direction among all of its connections. Loss, bursts, and the order of bytes stay with each connection. The code does this now. Two connections that each carry 2 MB through a proxy of 2 MB/s finish together in about the time of 4 MB at that rate, not the time of 2 MB. The calibration condition `sockets: two connections share 2 MB/s` measured two connections that each carry 2 MB finishing together in 2.0556 s, against 2.0533 s defined, slack 0.25 s. The plain laboratory run passed 1201 self-test checks and holds 62 calibration conditions, none failing. The remaining laboratory work is recorded in [[handoffs/2026-12-31-shared-proxy-bandwidth]] and [[handoffs/2026-12-31-real-relays]].
+
+## Real relays
+
+The process scenarios `real-relays` (`packages/lab/scenarios/network/real-relays.json`) and `real-relay-failover` (`packages/lab/scenarios/recovery/real-relay-failover.json`) are in the laboratory. `pssl scenario check` accepted both. The scenario `real-relays` starts two real PUDN relays, a hidden producer, and a hidden consumer. Both programs are given both relay addresses. The transfer must complete and the bytes must verify. `pssl run real-relays` passed in 1.88 s, in process mode, with real process evidence. The scenario `real-relay-failover` starts two real relays and stops one of them during the transfer. The transfer must still complete. `pssl run real-relay-failover` passed in 4.89 s. The run started 4 programs. At about 1.88 s a fault stopped one relay. The transfer completed at about 3.52 s with 8388608 bytes. The other relay stayed until the end. The laboratory already starts every relay participant and passes every relay address. These scenarios use that path. These runs were on one computer, and they are not evidence of a physical network. The remaining work is recorded in [[handoffs/2026-12-31-real-relays]].
+
+## Model behaviours
+
+The code does this now. Each name has its own effect.
+
+- `corrupt` still sends a damaged block. A peer that verifies refuses it. The simulated scenario `hostile-corrupt` passed, with 5 events `integrity.refused`.
+- `substitute` answers with the content of another block under the asked number. The model marks a substitute answer as the content of another block; it does not carry real bytes. A peer that verifies refuses it. A peer that does not verify can keep it, and the finished copy can differ from the object. The simulated scenario `hostile-substitute` passed. The model marks the answer as the content of another block and keeps the asked number. The run recorded 5 events `integrity.other`.
+- `truncate` answers with a block cut short. A peer that checks the length refuses it. A peer that does not verify can keep it. The new simulated scenario `hostile-truncate` passed. The answer is half the block. The run recorded 5 events `integrity.short`.
+- `malformed` still sends a frame that breaks the rules. The simulated scenario `hostile-malformed` passed, with 5 events `protocol.not_opened`.
+- `replay` sends a sealed frame a second time, with the count already used. The receiver ends the line as out of order. The first answer of a replay source is the block itself. The simulated scenario `hostile-replay` passed. The first block answer is kept, and a later answer repeats the earlier count. The run recorded 5 events `protocol.out_of_order`.
+- `false-offer` still claims every block and answers empty. The simulated scenario `hostile-false-offer` passed. It still claims every block and answers empty.
+- `sybil` still gives many names one address. It no longer answers empty on purpose, and it no longer claims blocks it does not have. The simulated scenario `sybil-crowd` passed. `sim_transfer_completed` was 10. Sybil no longer answers empty on purpose and no longer claims blocks it does not have. Many names still share one address.
+
+The simulated scenario `corrupt-relay` passed. The plain laboratory run passed 1201 checks with 0 failed, and 62 calibration conditions with 0 not as defined. The self test identity case still uses substitute with a peer that does not verify, and that case passed. These are simulated runs, not real programs and not a physical network. These are model behaviours. They are not a measurement of real programs. The remaining work is recorded in [[handoffs/2026-12-31-model-behaviours]].
+
+## Address translation
+
+The code does this now. A hidden real program listens on an inside port. A translator listens on the outside port and closes every connection that arrives there. The program can still open a connection to a relay. Other programs are not given the inside port. The laboratory connects to the inside port for its own checks, to read a descriptor and to ask for what must not be given.
+
+The outside connection is accepted and then closed. The check reads that close. A connect alone succeeds.
+
+This is address translation on one computer. It is not a home router and not a physical network.
+
+The process scenario `real-translated` passed in 1.57 s. The transfer completed. `sim_translation_refused` was 2. The check `translated` passed: each outside port closed without an answer while the inside port answered. `real-relay` passed in 1.47 s and `real-relay-returns` passed in 12.63 s with the same translation on the hidden producer. The plain laboratory run passed 1201 checks with 0 failed, and 62 calibration conditions with 0 not as defined.
+
+The remaining work is recorded in [[handoffs/2026-12-31-address-translation]].
+
+## Simulated circles
+
+The code does this now. A logical scenario may use the topology circle, one keeper, and members. It needs no producer. Joins and lists cross a line with the delay and loss of the scenario. A lost message is sent again after 1 s. A member that joins with the circle is added, and every member learns the list. A member that uses another code is refused. A circle holds at most 32 devices, the keeper included. The metrics are `sim_circle_members` and `sim_circle_refused`.
+
+`pssl scenario check` accepted the four scenarios. The simulated scenario `circle-meet` passed: 3 members learned the list and 0 joins were refused. The simulated scenario `circle-wrong-code` passed: 2 members learned the list and 1 join was refused. The simulated scenario `circle-loss` passed with loss 0.2: 3 members learned the list and 0 joins were refused. The run did not record how many messages were lost. The simulated scenario `circle-full` passed: 31 members learned the list and 1 join was refused.
+
+The plain laboratory run passed 1201 checks with 0 failed, and 62 calibration conditions with 0 not as defined.
+
+This is a model. No socket was opened and no PUDN program ran. The remaining work is recorded in [[handoffs/2026-12-31-simulated-circles]].
+
+## An hour of real programs
+
+The code does this now. A process scenario in the category long-running keeps its programs until the timeout, even after the fetches have finished. A process run of another category ends when every fetch has finished.
+
+The scenario `real-hour` exists. `pssl scenario check` accepted it as process tier 4. It starts one real producer and one real consumer, with a timeout of one hour. The transfer must complete, and the programs must stay within their limits for the hour.
+
+`pssl run real-hour` started at 2027-01-01T01:30:24Z and ended at 2027-01-01T02:30:25Z. The command ran for 3601043 ms and exited 0. Verdict: passed. Fidelity: process. Category: long-running. Seed: 1. Fingerprint: `ba7f09bc85522865718966fc1199bab8b0d05ae67eb499809acdd71bd6a248bf`. Trace: `e56f5b21e4461585d700357fa356a03b2712a1220a62b7f86c2700f18a0e270c`.
+
+Checks that passed, all real process: authorized (4 requests without a right, 0 served, 0 programs did not answer); expect `sim_transfer_completed` (measured 1, wanted at least 1); verified-only (0 spoiled answers, 0 finished copies hold one); identity (1 copy compared byte for byte, 0 differ); recovers (1 of 1 participants have the object); within-limits (0 programs ended for using more than allowed); stays-alive (0 programs crashed); leaves-nothing (0 programs still ran after the end, 0 ports still answered, 0 programs had left their group).
+
+Metrics: 2 participants, 2 programs, 0 restarts, 0 failures, 1 transfer completed, 2097152 verified bytes, transfer duration 254.386 ms, process CPU 2.98407 seconds, memory 2916352 bytes, 7 file descriptors, 0 integrity failures, 0 resource limit violations.
+
+The report says all programs ran on one computer. Lines between them were imitated by the laboratory, so this is no measurement of a physical network. This is one computer, not a physical network.
+
+The remaining work is recorded in [[handoffs/2026-12-31-hour-of-real-programs]].
+
+## Report honesty
+
+The code does this now. Laboratory reports now name the tree as clean, changed, or unknown. The laboratory finds the repository above the adapters folder, the same way it finds the commit. It asks git for the status of that repository. Clean means git printed nothing. Changed means git printed a difference, including untracked files that git does not ignore. Unknown means git could not be asked, or the folder is not a repository. A made-up repository that git cannot read is reported as unknown.
+
+The digest of the program stays the digest of that program. When the adapter names a file the program runs, the report records that file as script. If there is no such file, script is none. A change in the script alone then changes the report. A replay notes when the script is another one than in the first run.
+
+The plain laboratory run passed 1208 self-test checks with 0 failed, and 62 calibration conditions with 0 not as defined.
+
+The remaining work is recorded in [[handoffs/2026-12-31-report-honesty]].
+
+## Laboratory signatures
+
+The code does this now. The laboratory checks Ed25519 itself. It does not link PUDN code. SHA-512 and Ed25519 verification are in `packages/lab/src/crypto/`.
+
+A signed descriptor is accepted only when its publisher signature fits the signed text in `packages/conformance/SPECIFICATION.md`: `PUDN-SIG-V1`, `portable-v1`, name, size, block, root, files, publisher key. Text fields are length-prefixed.
+
+The published signed descriptor `a folder, signed` is accepted. `a signature over another name` and `a signature over another type` are refused. A key without a signature is still refused.
+
+The laboratory takes a channel notice only when its layout, its rules, and its signature fit. The signed bytes are `PUDN-NOTICE-V1|` followed by the notice body. A signature whose S is not below the order of the group is refused.
+
+The layout is the one in `packages/conformance/SPECIFICATION.md`: kind, key, number, issued, expires, root, meta, bytes, files, object name of at most 255 bytes, channel name of at most 64 bytes, signature of 64 bytes. Numbers go up to 2^53-1. Text is UTF-8 without a zero byte. The key is not all zeros.
+
+Kind 1 names and describes an object, must expire after it was issued, and may last at most 366 days. Kind 2 names an object that was taken back and nothing else. Kind 3 ends the channel and names no object. A withdrawn or ended notice has no expiry, no meta, no size, no files, and no object name.
+
+The published vectors were checked: 110 fit, 0 wrong, 0 open. The 14 published bad notices that were open before are refused now: a kind nobody knows; number 0; a number that is too large; current for ever; current for too long; over before it began; current without an object; current without a name; current without files; withdrawn with an end; ended with an object; text that is no text; a zero inside of text; a channel name that is too long.
+
+The self test holds the SHA-512 digest of `abc` and the RFC 8032 empty-message signature, and refuses that signature after one bit is changed.
+
+The plain laboratory run passed 1213 checks with 0 failed, and 62 calibration conditions with 0 not as defined. The address sanitizer build ran 1213 checks with 0 failed. The undefined sanitizer build ran 1213 checks with 0 failed.
+
+`real-hour` passed. That run belongs to [[handoffs/2026-12-31-hour-of-real-programs]]. This is one computer, not a physical network. GitHub Laboratory on dev stays red until a push.
+
+The remaining work is recorded in [[handoffs/2026-12-31-laboratory-signatures]].
+
+## Measured delay of a real line
+
+The code does this now. A proxy remembers when it read each piece of a stream. When that piece has been written on, the proxy adds the time from the read to the write. The report of real programs prints `sim_network_latency` as the mean of those measured times. The model keeps the planned delay, because a simulated line has no clock of its own.
+
+On a line of 150 ms, `pssl run real-latency-150` passed and printed `sim_network_latency` 150.613 ms. Before this change the same scenario printed 150 ms, which was the planned delay.
+
+The calibration condition `sockets: measured delay without conditions` measured 0.0173 ms, against 0 ms defined, slack 5 ms. The condition `sockets: measured delay of a 15 ms line` measured 16.032 ms, against 15 ms defined, slack 5 ms. The plain laboratory run passed 1213 checks with 0 failed, and 64 calibration conditions with 0 not as defined. The address sanitizer build ran 1213 checks with 0 failed. The undefined sanitizer build ran 1213 checks with 0 failed. Local tier 1 passed.
+
+The measured delay covers only the bytes that went through the proxy. On macOS, when a run places proxies, programs may connect only to the ports they were given. Linux without a network of its own cannot apply that restriction. That restriction belongs to [[handoffs/2026-12-31-proxy-bypass]].
+
+The remaining work is recorded in [[handoffs/2026-12-31-measured-delay]].
+
+## Peers stay on the imitated lines
+
+The code does this now. A program tells another its own listen port. When a third program passes that port on, the next connection could go to the real port and miss the proxy.
+
+When a run places proxies between programs, each program on macOS is started so that it may connect only to the ports the laboratory named for it: the proxy ports of the peers, relays, and directories it was given, and the gateway of its own daemon once that port is known. A connection to another program's real port then fails, and the program keeps the address from the link.
+
+The self test `a program connects only to the ports it was given` reached the allowed port and was refused the other. The plain laboratory run passed 1217 checks with 0 failed, and 64 calibration conditions with 0 not as defined.
+
+A delayed run of one producer and two consumers on this computer passed. Both consumers finished. `sim_network_latency` was 150.623 ms. The connections watched during the run went to the proxy ports. No connection went to a real listen port of another program. The report says programs could connect only to the ports they were given.
+
+Linux without a network of its own cannot apply that restriction here. The bypass stays open there until a network namespace is available. This is one computer, not a physical network.
+
+The remaining work is recorded in [[handoffs/2026-12-31-proxy-bypass]].
+
+## A full disk for real programs
+
+The code does this now. A logical participant may have `storage.capacity`. The model then refuses a further block when the next block would pass that capacity. The fault `fill-storage` marks the disk of a model as full.
+
+A real program writes files of its own. Filling the disk of the computer would harm the computer. The laboratory does not fill the host disk.
+
+When a real participant has `storage.capacity`, or a `fill-storage` fault names its group, the laboratory gives that participant a volume of its own, smaller than the host disk. The output folder of the participant is on that volume.
+
+On macOS the volume is a disk image. On a system that cannot make such a volume without filling the host disk, the fault stays reported as having no counterpart.
+
+The size of the volume:
+- When `storage.capacity` is set, the volume holds that many bytes, rounded up to a size the system accepts, and at least 8 MiB.
+- When only `fill-storage` names the group, the volume holds twice the object and 1 MiB more, so a retry can write the object again after a partial copy was left and the filler is removed.
+
+When `fill-storage` begins, the laboratory writes filler onto the volume until a write fails because the volume is full. When the fault ends, or `allow-storage` is given, the filler is removed. `allow-storage` also ends `fill-storage`.
+
+The self test `a volume of its own fills and empties` wrote a small file, filled the volume, was refused a further write, removed the filler, and wrote again. The plain laboratory run passed 1224 checks with 0 failed, and 64 calibration conditions with 0 not as defined. The address sanitizer build ran 1224 checks with 0 failed. The undefined sanitizer build ran 1224 checks with 0 failed. Local tier 1 passed.
+
+`pssl run real-full-disk` passed. One producer and two consumers ran. The cramped consumer had a capacity of 8 MiB and the object was 16 MiB. `sim_transfer_completed` was 1. The finished copy was the object. The report says a participant wrote on a volume of its own.
+
+`pssl run real-fill-disk` filled the consumer volume during the transfer and then removed the filler. After the volume held twice the object and 1 MiB more, eight runs passed. Earlier runs with a smaller volume sometimes failed, because a retry met the partial copy that the full disk had left. This is one computer, not a physical network.
+
+Linux cannot make such a volume here. The fault stays reported as having no counterpart there.
+
+Rejected: filling the host disk; a file-size limit of the process, which limits one file and not the disk; pretending the disk is full by refusing writes in the laboratory, because the program would not meet a full disk.
+
+The remaining work is recorded in [[handoffs/2026-12-31-full-disk]].
+
 ## Referenced by
 
 - [[src/_MOC]]
 - [[grammar/c]]
 - [[subsystems/Circles]]
+- [[handoffs/2026-12-31-shared-proxy-bandwidth]]
+- [[handoffs/2026-12-31-real-relays]]
+- [[handoffs/2026-12-31-model-behaviours]]
+- [[handoffs/2026-12-31-address-translation]]
+- [[handoffs/2026-12-31-simulated-circles]]
+- [[handoffs/2026-12-31-hour-of-real-programs]]
+- [[handoffs/2026-12-31-report-honesty]]
+- [[handoffs/2026-12-31-laboratory-signatures]]
+- [[handoffs/2026-12-31-measured-delay]]
+- [[handoffs/2026-12-31-proxy-bypass]]
+- [[handoffs/2026-12-31-full-disk]]

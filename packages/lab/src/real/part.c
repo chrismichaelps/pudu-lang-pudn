@@ -4,6 +4,7 @@
  *
  * The life of one participant that is a program or a peer of the laboratory.
  */
+#include <stdlib.h>
 #include <string.h>
 
 #include "experiment.h"
@@ -40,6 +41,67 @@ static char *addresses(const experiment *x, uint32_t group, int (*wanted)(const 
   }
 
   return out.data;
+}
+
+/* Whether any line stands between programs */
+static int lines_between(const experiment *x) {
+  for (uint32_t i = 0u; i < x->scenario->group_count * x->count; ++i) {
+    if (x->proxies[i] != NULL) {
+      return 1;
+    }
+  }
+
+  return 0;
+}
+
+/* The gateway port a daemon named, or 0 */
+static uint16_t gateway_of(const part *p) {
+  size_t len = 0u;
+  char *text = p->daemon != NULL ? process_output(p->daemon, &len) : NULL;
+  const char *at = text != NULL ? strstr(text, "gateway on http://127.0.0.1:") : NULL;
+  uint16_t port = at != NULL ? (uint16_t)strtoul(at + 28, NULL, 10) : 0u;
+
+  lab_free(text);
+
+  return port;
+}
+
+static void add_port(uint16_t *ports, uint32_t *count, uint16_t port) {
+  for (uint32_t i = 0u; i < *count; ++i) {
+    if (ports[i] == port) {
+      return;
+    }
+  }
+
+  if (port != 0u) {
+    ports[(*count)++] = port;
+  }
+}
+
+/* The ports this command may connect to, when lines stand between the programs */
+static uint32_t ports_for(experiment *x, uint32_t who, command_kind kind, uint16_t *ports) {
+  const part *p = &x->parts[who];
+  uint32_t count = 0u;
+
+  if (!lines_between(x)) {
+    return 0u;
+  }
+
+  if (kind == COMMAND_DAEMON || kind == COMMAND_RELAY || kind == COMMAND_DIRECTORY) {
+    for (uint32_t i = 0u; i < x->count; ++i) {
+      if (i != who && (x->parts[i].serves || is_relay(x, i) || is_directory(x, i))) {
+        add_port(ports, &count, is_directory(x, i) ? x->parts[i].port : reach(x, p->group, i));
+      }
+    }
+  } else {
+    add_port(ports, &count, gateway_of(p));
+  }
+
+  if (count > 0u) {
+    x->kept_to_ports = 1;
+  }
+
+  return count;
 }
 
 /* The link as this participant gets it: with the ways it has to the others */
@@ -82,10 +144,11 @@ static lab_process *run_command(experiment *x, uint32_t who, command_kind kind, 
   const lab_group *g = group_at(x, who);
   char *relays = is_relay(x, who) ? NULL : addresses(x, p->group, is_relay);
   char *directories = addresses(x, p->group, is_directory);
+  uint16_t ports[64];
   adapter_values v = {
     .folder = p->folder, .output = p->output, .input = p->input, .name = x->object.name, .descriptor = x->descriptor, .link = link, .relay = relays,
-    .directory = directories, .port = p->port, .block = x->scenario->block_bytes, .outside = x->scenario->mode == MODE_NETWORK,
-    .upload = kind == COMMAND_RELAY ? g->relay.bandwidth : g->upload, .download = g->download
+    .directory = directories, .port = part_listen(p), .block = x->scenario->block_bytes, .outside = x->scenario->mode == MODE_NETWORK,
+    .upload = kind == COMMAND_RELAY ? g->relay.bandwidth : g->upload, .download = g->download, .ports = ports, .port_count = ports_for(x, who, kind, ports)
   };
   lab_process *started = adapter_start(p->adapter, kind, &v, &x->limits, x->scenario->strict_isolation, p->log, why);
 
@@ -180,12 +243,19 @@ static void begin_job(experiment *x, uint32_t who) {
   p->state = PART_WORKING;
 }
 
+uint16_t part_listen(const part *p) { return p->inside != 0u ? p->inside : p->port; }
+
 void part_start(experiment *x, uint32_t who) {
   part *p = &x->parts[who];
   char why[256] = "";
 
   if (p->state != PART_WAITING && p->state != PART_DOWN) {
     return;
+  }
+
+  if (!p->is_model && group_at(x, who)->hidden && !is_relay(x, who) && !is_directory(x, who) && p->gate == NULL) {
+    p->inside = net_free_port();
+    p->gate = gate_new(p->port);
   }
 
   int again = p->state == PART_DOWN;
@@ -301,6 +371,8 @@ void part_stop(experiment *x, uint32_t who, int crash) {
   }
 
   stop_model(x, p);
+  gate_free(p->gate);
+  p->gate = NULL;
   p->state = PART_DOWN;
 }
 

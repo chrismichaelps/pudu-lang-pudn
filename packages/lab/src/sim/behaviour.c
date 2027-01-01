@@ -33,11 +33,32 @@ static void forge(world *w, uint32_t who, uint32_t block, answer_plan *plan) {
   plan->flags = FLAG_FORGED;
 }
 
+static void swap(world *w, uint32_t who, uint32_t block, answer_plan *plan) {
+  (void)w;
+  (void)who;
+  (void)block;
+  plan->flags = FLAG_OTHER;
+}
+
+static void cut(world *w, uint32_t who, uint32_t block, answer_plan *plan) {
+  (void)w;
+  (void)who;
+  (void)block;
+  plan->flags = FLAG_SHORT;
+}
+
 static void malform(world *w, uint32_t who, uint32_t block, answer_plan *plan) {
   (void)w;
   (void)who;
   (void)block;
   plan->flags = FLAG_MALFORMED;
+}
+
+static void again(world *w, uint32_t who, uint32_t block, answer_plan *plan) {
+  (void)w;
+  (void)who;
+  (void)block;
+  plan->flags = FLAG_REPLAY;
 }
 
 static void keep_silent(world *w, uint32_t who, uint32_t block, answer_plan *plan) {
@@ -67,14 +88,14 @@ static const behaviour BEHAVIOURS[BEHAVIOUR_COUNT] = {
   [BEHAVIOUR_SLOW] = { "answers late", 0u, 0u, 0u, 0u, slow },
   [BEHAVIOUR_UNRELIABLE] = { "is silent or hangs up now and then", 0u, 0u, 0u, 0u, unreliable },
   [BEHAVIOUR_CORRUPT] = { "sends damaged blocks", 1u, 1u, 0u, 0u, forge },
-  [BEHAVIOUR_SUBSTITUTE] = { "sends another block than the one asked", 1u, 1u, 0u, 0u, forge },
-  [BEHAVIOUR_TRUNCATE] = { "sends blocks cut short", 1u, 1u, 0u, 0u, forge },
+  [BEHAVIOUR_SUBSTITUTE] = { "sends another block than the one asked", 1u, 1u, 0u, 0u, swap },
+  [BEHAVIOUR_TRUNCATE] = { "sends blocks cut short", 1u, 1u, 0u, 0u, cut },
   [BEHAVIOUR_MALFORMED] = { "sends frames that break the rules", 1u, 1u, 0u, 0u, malform },
-  [BEHAVIOUR_REPLAY] = { "sends sealed frames a second time", 1u, 1u, 0u, 0u, malform },
+  [BEHAVIOUR_REPLAY] = { "sends sealed frames a second time", 1u, 1u, 0u, 0u, again },
   [BEHAVIOUR_SILENT] = { "takes requests and never answers", 1u, 1u, 0u, 0u, keep_silent },
   [BEHAVIOUR_SELECTIVE] = { "denies half of what it offered", 0u, 0u, 0u, 0u, choose },
   [BEHAVIOUR_FALSE_OFFER] = { "offers blocks it does not have", 1u, 1u, 0u, 0u, deny },
-  [BEHAVIOUR_SYBIL] = { "is one of many names of one attacker", 1u, 1u, 0u, 0u, deny },
+  [BEHAVIOUR_SYBIL] = { "is one of many names of one attacker", 1u, 0u, 0u, 0u, NULL },
   [BEHAVIOUR_COMPROMISED] = { "holds the link and asks for other objects", 1u, 0u, 0u, 0u, NULL },
   [BEHAVIOUR_INTRUDER] = { "calls without proof of the link", 1u, 0u, 0u, 1u, NULL },
   [BEHAVIOUR_FLOOD] = { "opens connections and says nothing", 1u, 0u, 0u, 1u, NULL }

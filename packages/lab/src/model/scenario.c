@@ -19,11 +19,11 @@
 const char *const MODE_NAMES[] = { "logical", "process", "mixed", "network", NULL };
 const char *const CATEGORY_NAMES[] = { "functional", "protocol", "network", "security", "fuzzing", "stress", "performance", "recovery", "storage",
                                        "interoperability", "long-running", "regression", NULL };
-const char *const ROLE_NAMES[] = { "consumer", "producer", "peer", "relay", "replica", "gateway", "directory", "cache", NULL };
+const char *const ROLE_NAMES[] = { "consumer", "producer", "peer", "relay", "replica", "gateway", "directory", "cache", "keeper", "member", NULL };
 const char *const BEHAVIOUR_NAMES[] = { "honest", "slow", "unreliable", "corrupt", "substitute", "truncate", "malformed", "replay", "silent", "selective",
                                         "false-offer", "sybil", "compromised", "intruder", "flood", NULL };
 const char *const TOPOLOGY_NAMES[] = { "direct", "relay", "multi-relay", "star", "mesh", "partial-mesh", "tree", "hierarchy", "regions", "partitioned",
-                                       "dynamic", "directory", NULL };
+                                       "dynamic", "directory", "circle", NULL };
 const char *const FAULT_NAMES[] = { "stop", "crash", "restart", "remove", "partition", "heal", "link", "corrupt-storage", "truncate-storage", "fill-storage",
                                     "deny-storage", "allow-storage", "expire-certificate", "drain", NULL };
 const char *const INVARIANT_NAMES[] = { "verified-only", "identity", "authorized", "recovers", "honest-restart", "within-limits", "valid-transitions",
@@ -523,7 +523,19 @@ static int check_whole(checker *c, const lab_scenario *s) {
     return wrong(c, "participants", "is empty");
   }
 
-  if (s->mode != MODE_NETWORK && !HAS_ROLE(roles, ROLE_PRODUCER)) {
+  if (s->topology.kind == TOPOLOGY_CIRCLE) {
+    uint32_t keepers = 0u;
+    uint32_t members = 0u;
+
+    for (uint32_t i = 0u; i < s->group_count; ++i) {
+      keepers += HAS_ROLE(s->groups[i].roles, ROLE_KEEPER) ? s->groups[i].count : 0u;
+      members += HAS_ROLE(s->groups[i].roles, ROLE_MEMBER) ? s->groups[i].count : 0u;
+    }
+
+    if (s->mode != MODE_LOGICAL || keepers != 1u || members == 0u) {
+      return wrong(c, "participants", "a circle needs the logical mode, one keeper, and at least one member");
+    }
+  } else if (s->mode != MODE_NETWORK && !HAS_ROLE(roles, ROLE_PRODUCER)) {
     return wrong(c, "participants", "has no producer");
   }
 
@@ -764,7 +776,10 @@ static const struct { const char *in; const char *name; uint32_t where; } SETTIN
   { "relay", "queueBytes", IN_MODEL }, { "relay", "requestBytes", IN_MODEL }, { "relay", "connectionsPerHost", IN_MODEL },
   { "relay", "connections", IN_MODEL | IN_PEERS }, { "relay", "sessions", IN_MODEL | IN_PEERS }, { "relay", "lifetimeMs", IN_MODEL | IN_PEERS },
   { "relay", "certificateMs", IN_MODEL | IN_PEERS }, { "relay", "idleMs", IN_PEERS },
-  { NULL, "storage", IN_MODEL }, { NULL, "region", IN_MODEL }, { NULL, "holds", IN_MODEL }, { NULL, "misbehaves", IN_MODEL | IN_PEERS },
+  { "storage", "readFailure", IN_MODEL }, { "storage", "writeFailure", IN_MODEL }, { "storage", "partialWrite", IN_MODEL }, { "storage", "damage", IN_MODEL },
+  { "storage", "readMs", IN_MODEL }, { "storage", "writeMs", IN_MODEL }, { "storage", "persistMs", IN_MODEL }, { "storage", "capacity", IN_MODEL | IN_PROGRAMS },
+  { "storage", "cacheBlocks", IN_MODEL }, { "storage", "cacheLifeMs", IN_MODEL }, { "storage", "denied", IN_MODEL },
+  { NULL, "region", IN_MODEL }, { NULL, "holds", IN_MODEL }, { NULL, "misbehaves", IN_MODEL | IN_PEERS },
   { NULL, "defects", IN_MODEL | IN_PEERS }, { NULL, "download", IN_MODEL | IN_PROGRAMS }
 };
 

@@ -35,7 +35,19 @@ export type Item = {
   downloadRate: Int,
   uploadRate: Int,
   cleanedFiles: Int,
-  uncheckedFiles: Int
+  uncheckedFiles: Int,
+  label: Str,
+  turn: Int,
+  uploadedBytes: Int,
+  addedAt: Int,
+  finishedAt: Int,
+  checkedBytes: Int,
+  downloadLimit: Int,
+  uploadLimit: Int,
+  ownGoal: Bool,
+  goalRatio: Int,
+  goalSeconds: Int,
+  goalMet: Bool
 } derives Encode, Decode, Describe
 
 /** @PudnDesktop.Wire.FileItem — one file inside an item */
@@ -66,7 +78,8 @@ export type Library = { items: Array[Item], problem: Str } derives Encode, Decod
  *
  * `leaveOutPlace` shares photos and films without the place they were taken at. `signShares` lets others see
  * that things come from the same person. `chooseFirst` holds a new download until its files are chosen.
- * `downloadsAtOnce` 0 lets the engine say. A finished download is shared until `goalRatio` percent of it or
+ * `downloadsAtOnce` 0 lets the engine say. `patience` is how many seconds a download may receive nothing
+ * while others wait, and 0 lets the engine say. A finished download is shared until `goalRatio` percent of it or
  * `goalSeconds` are reached, 0 for neither. The slow speeds count while a person wants them, and also from
  * minute `slowFrom` of the day until `slowUntil` when `slowByTime` is on. New `.pudn` files in `watchFolder`
  * are added by themselves; an empty one means none.
@@ -84,6 +97,7 @@ export type Preferences = {
   chooseFirst: Bool,
   notifyDone: Bool,
   downloadsAtOnce: Int,
+  patience: Int,
   goalRatio: Int,
   goalSeconds: Int,
   slowDownload: Int,
@@ -249,7 +263,19 @@ export fn itemOf(info: &ObjectInfo) -> Item {
     downloadRate: info.downloadRate,
     uploadRate: info.uploadRate,
     cleanedFiles: info.cleanedFiles,
-    uncheckedFiles: info.uncheckedFiles
+    uncheckedFiles: info.uncheckedFiles,
+    label: info.label,
+    turn: info.turn,
+    uploadedBytes: info.uploadedBytes,
+    addedAt: info.addedAt,
+    finishedAt: info.finishedAt,
+    checkedBytes: info.checkedBytes,
+    downloadLimit: info.downloadLimit,
+    uploadLimit: info.uploadLimit,
+    ownGoal: info.ownGoal,
+    goalRatio: info.goalRatio,
+    goalSeconds: info.goalSeconds,
+    goalMet: info.goalMet
   }
 }
 

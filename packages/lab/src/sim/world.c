@@ -94,12 +94,21 @@ static uint32_t other_side(const connection *c, uint32_t who) { return c->a == w
 static void close_line(world *w, uint32_t index, int strike);
 
 /* One message along a connection, over the relay when there is one */
-static void say(world *w, uint32_t index, int back, message_kind message, uint8_t flags, uint32_t block, uint32_t bytes) {
+static void say(world *w, uint32_t index, int back, message_kind message, uint16_t flags, uint32_t block, uint32_t bytes) {
   connection *c = &w->connections[index];
   uint32_t from = back ? c->b : c->a;
   uint32_t to = c->relay != NOBODY ? c->relay : back ? c->a : c->b;
-  sim_event e = { .kind = c->relay != NOBODY ? EVENT_HOP : EVENT_MESSAGE, .message = (uint8_t)message, .flags = (uint8_t)(flags | (back ? FLAG_BACK : 0u)),
-                  .a = index, .turn = c->turn, .block = block, .bytes = bytes, .count = c->sent[back]++ };
+  uint32_t count = c->sent[back]++;
+
+  if ((flags & FLAG_REPLAY) != 0u && c->answered[back]) {
+    count = c->last_block[back];
+    c->sent[back]--;
+  }
+
+  flags = (uint16_t)(flags & (uint16_t)~FLAG_REPLAY);
+
+  sim_event e = { .kind = c->relay != NOBODY ? EVENT_HOP : EVENT_MESSAGE, .message = (uint8_t)message, .flags = (uint16_t)(flags | (back ? FLAG_BACK : 0u)),
+                  .a = index, .turn = c->turn, .block = block, .bytes = bytes, .count = count };
   transit t = send_over(w, from, to, &c->lines[back], w->now, bytes, &w->nodes[from].up_free, group_of(w, from)->upload, 1);
 
   if (t.lost) {
@@ -578,7 +587,7 @@ static void answer_get(world *w, uint32_t index, uint32_t block) {
   uint32_t who = c->b;
   sim_node *n = &w->nodes[who];
   const lab_storage *disk = &group_of(w, who)->storage;
-  answer_plan plan = { 0u, 0u, 0u, 0u };
+  answer_plan plan = { 0 };
 
   if (bit_get(n->have, block) && lab_random_chance(&w->disk_random, disk->rot) && !bit_get(n->wrong, block)) {
     bit_set(n->wrong, block);
@@ -624,6 +633,10 @@ static void answer_get(world *w, uint32_t index, uint32_t block) {
 
   uint32_t bytes = (plan.flags & FLAG_EMPTY) != 0u ? FRAME_BYTES : (uint32_t)w->scenario->block_bytes + FRAME_BYTES;
 
+  if ((plan.flags & FLAG_SHORT) != 0u && bytes > FRAME_BYTES + 1u) {
+    bytes = FRAME_BYTES + (bytes - FRAME_BYTES) / 2u;
+  }
+
   if (bytes > FRAME_BYTES) {
     int origin = HAS_ROLE(group_of(w, who)->roles, ROLE_PRODUCER);
 
@@ -633,6 +646,11 @@ static void answer_get(world *w, uint32_t index, uint32_t block) {
   }
 
   say(w, index, 1, MESSAGE_BLOCK, plan.flags, block, bytes);
+
+  if ((plan.flags & FLAG_EMPTY) == 0u) {
+    w->connections[index].answered[1] = 1u;
+    w->connections[index].last_block[1] = w->connections[index].sent[1] - 1u;
+  }
 }
 
 /* A message that the state of the connection does not allow ends it */
@@ -678,9 +696,16 @@ static void hear_block(world *w, uint32_t index, const sim_event *e) {
 
   w->counts.block_bytes += w->scenario->block_bytes;
 
-  if ((e->flags & FLAG_FORGED) != 0u && !has_defect(w, who, DEFECT_NO_VERIFY)) {
+  uint16_t wrong = (uint16_t)(e->flags & (FLAG_FORGED | FLAG_OTHER | FLAG_SHORT));
+  uint32_t full = (uint32_t)w->scenario->block_bytes + FRAME_BYTES;
+
+  if (e->bytes != full) {
+    wrong |= FLAG_SHORT;
+  }
+
+  if (wrong != 0u && !has_defect(w, who, DEFECT_NO_VERIFY)) {
     w->counts.forged_refused++;
-    world_note(w, "integrity.refused", who, from, e->block, 1u);
+    world_note(w, (wrong & FLAG_SHORT) != 0u ? "integrity.short" : (wrong & FLAG_OTHER) != 0u ? "integrity.other" : "integrity.refused", who, from, e->block, 1u);
     bit_clear(a->asked, e->block);
     a->known[c->known_at].banned = 1u;
     tell_end(w, index, 0);
@@ -690,7 +715,7 @@ static void hear_block(world *w, uint32_t index, const sim_event *e) {
     return;
   }
 
-  if ((e->flags & FLAG_FORGED) != 0u) {
+  if (wrong != 0u) {
     w->counts.forged_accepted++;
     world_note(w, "integrity.violated", who, from, e->block, 2u);
   } else {
@@ -701,7 +726,7 @@ static void hear_block(world *w, uint32_t index, const sim_event *e) {
 
   uint32_t turn = c->turn;
 
-  store_block(w, who, e->block, (e->flags & FLAG_FORGED) != 0u);
+  store_block(w, who, e->block, wrong != 0u);
 
   if (w->connections[index].turn == turn) {
     ask(w, index, 0);
@@ -1015,7 +1040,7 @@ static void hop(world *w, const sim_event *e) {
   }
 
   sim_event next = *e;
-  answer_plan plan = { 0u, 0u, 0u, 0u };
+  answer_plan plan = { 0 };
   const behaviour *acts = behaviour_make(g->behaviour);
 
   if (acts->answer != NULL && lab_random_chance(&w->behaviour_random, g->misbehaves)) {
@@ -1031,7 +1056,7 @@ static void hop(world *w, const sim_event *e) {
   }
 
   /* A relay cannot forge what is sealed. All it can do to a message is to spoil it. */
-  next.flags |= (plan.flags & (FLAG_FORGED | FLAG_MALFORMED | FLAG_EMPTY)) != 0u ? FLAG_DAMAGED : 0u;
+  next.flags |= (plan.flags & (FLAG_FORGED | FLAG_MALFORMED | FLAG_EMPTY | FLAG_OTHER | FLAG_SHORT | FLAG_REPLAY)) != 0u ? FLAG_DAMAGED : 0u;
 
   transit t = send_over(w, c->relay, to, &c->lines[2 + back], w->now + plan.delay, e->bytes, &relay->relay_free, rate, 1);
 
@@ -1041,7 +1066,7 @@ static void hop(world *w, const sim_event *e) {
 
   next.kind = EVENT_MESSAGE;
   next.at = t.arrives;
-  next.flags &= (uint8_t)~FLAG_READ;
+  next.flags &= (uint16_t)~FLAG_READ;
   next.message = t.broken ? (uint8_t)MESSAGE_CLOSE : next.message;
   next.flags |= t.damaged ? FLAG_DAMAGED : 0u;
   queue_push(&w->queue, next);

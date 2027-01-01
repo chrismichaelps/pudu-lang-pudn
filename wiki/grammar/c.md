@@ -49,3 +49,5 @@ Never accumulate unrelated C kernels into a single monolithic file. Partition by
 - [[seams/NativeAccel]]
 - [[src/PudnLab]]
 - [[decisions/ADR-0002-c11-native-accelerator]]
+- [[handoffs/2026-12-31-javascript-ranking]]
+- [[handoffs/2026-12-31-native-unreachable]]

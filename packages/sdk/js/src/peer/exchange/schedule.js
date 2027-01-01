@@ -76,4 +76,12 @@ export class Schedule {
   }
 
   get isIdle() { return this.#urgent.size === 0 && !(this.#everything && this.#held.size < this.#count); }
+
+  /** True when this source alone holds a block that is still missing. */
+  alone(has) {
+    for (let index = 0; index < this.#count; index++) {
+      if (has(index) && !this.#held.has(index) && this.#choice.holders(index) === 1) return true;
+    }
+    return false;
+  }
 }

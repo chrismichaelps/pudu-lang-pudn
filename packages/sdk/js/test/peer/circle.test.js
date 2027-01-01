@@ -84,9 +84,17 @@ test('pages see each other and send directly', async (t) => {
   assert.deepEqual(Buffer.from(await guest.objects[0].files[0].arrayBuffer()), photo);
   assert.equal(home.guests.length, 0);
 
-  tablet.close();
+  const gone = deviceOf(home, 'Tablet').id;
+  const old = home.link;
+  await home.remove(gone);
   await Promise.all([sees(home, 'Phone'), sees(phone, 'Home')]);
+  assert.notEqual(home.link, old);
   await assert.rejects(phone.send(tablet.id, { note: 'x' }), /not here/);
+  const late = await page.joinCircle(old, { name: 'Late', device: 'phone', relays: [relay] });
+  t.after(() => late.close());
+  await pause(400);
+  assert.equal(names(home), 'Phone');
+  tablet.close();
   home.close();
   await sees(phone, '');
 });
@@ -112,8 +120,10 @@ test('a page in the circle of a session, both ways', async (t) => {
   await session.sending.accept(asked);
   await eventually('delivered', () => back.guests[0].state === 'delivered');
   assert.deepEqual(readFileSync(join(work, 'downloads', 'from the phone.raw')), photo);
-  await session.sending.close(kept);
+  const again = await session.sending.remove(kept, seen);
   await sees(phone, '');
+  assert.notEqual(again.link, kept.link);
+  await session.sending.close(again);
 });
 
 test('a session in the circle of a page', async (t) => {

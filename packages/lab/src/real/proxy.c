@@ -18,6 +18,7 @@
 typedef struct chunk {
   struct chunk *next;
   uint64_t due;
+  uint64_t taken;
   size_t len;
   size_t at;
   uint8_t data[];
@@ -46,6 +47,7 @@ struct lab_proxy {
   atomic_int stopping;
   atomic_int open;
   lab_link links[2];             /* Ahead and back */
+  uint64_t free_at[2];           /* When the next byte of that direction may leave, shared by every connection */
   lab_random random;
   line_counts counts;
 };
@@ -57,7 +59,8 @@ typedef struct {
 
 uint16_t proxy_port(const lab_proxy *p) { return p->port; }
 
-static int take(lab_proxy *p, way *w, const lab_link *link) {
+static int take(lab_proxy *p, way *w, uint32_t dir) {
+  const lab_link *link = &p->links[dir];
   uint8_t data[CHUNK];
   long n = net_read_some(w->in, data, sizeof(data), 0u);
 
@@ -67,9 +70,17 @@ static int take(lab_proxy *p, way *w, const lab_link *link) {
     return 0;
   }
 
+  uint64_t taken = lab_now_us();
+
   (void)pthread_mutex_lock(&p->lock);
 
+  /* The rate belongs to the proxy. Loss and order stay with this connection. */
+  w->line.free_at = p->free_at[dir];
+
   transit t = line_send(link, &w->line, lab_now_us(), (uint64_t)n, &w->sender_free, 0u, 1, &p->random, &p->counts);
+
+  p->free_at[dir] = w->line.free_at;
+
   int truncated = lab_random_chance(&p->random, link->truncate);
   uint32_t spot = lab_random_below(&p->random, (uint32_t)n);
 
@@ -92,6 +103,7 @@ static int take(lab_proxy *p, way *w, const lab_link *link) {
     chunk *c = (chunk *)lab_alloc(1u, sizeof(*c) + len);
 
     c->due = t.arrives;
+    c->taken = taken;
     c->len = len;
     memcpy(c->data, data, len);
 
@@ -109,7 +121,7 @@ static int take(lab_proxy *p, way *w, const lab_link *link) {
   return 0;
 }
 
-static int give(way *w, uint64_t now) {
+static int give(lab_proxy *p, way *w, uint64_t now) {
   while (w->first != NULL && w->first->due <= now) {
     chunk *c = w->first;
     long n = c->len > c->at ? net_write_some(w->out, c->data + c->at, c->len - c->at) : 0;
@@ -123,6 +135,13 @@ static int give(way *w, uint64_t now) {
     if (c->at < c->len) {
       return 0;
     }
+
+    uint64_t held = lab_now_us() - c->taken;
+
+    (void)pthread_mutex_lock(&p->lock);
+    p->counts.measured_delay_total += held;
+    p->counts.measured_arrived++;
+    (void)pthread_mutex_unlock(&p->lock);
 
     w->first = c->next;
     w->last = w->first != NULL ? w->last : NULL;
@@ -187,7 +206,7 @@ static void *carry(void *arg) {
 
     for (uint32_t i = 0u; i < 2u && !over; ++i) {
       if ((blocked >> i & 1u) == 0u) {
-        over = ((f[i].revents & (POLLIN | POLLHUP | POLLERR)) != 0 && (f[i].events & POLLIN) != 0 && take(p, &ways[i], &p->links[i]) != 0) || give(&ways[i], now) != 0;
+        over = ((f[i].revents & (POLLIN | POLLHUP | POLLERR)) != 0 && (f[i].events & POLLIN) != 0 && take(p, &ways[i], i) != 0) || give(p, &ways[i], now) != 0;
       }
     }
 
@@ -285,7 +304,50 @@ void proxy_counts(lab_proxy *p, line_counts *add) {
   add->arrived += p->counts.arrived;
   add->queue_most = p->counts.queue_most > add->queue_most ? p->counts.queue_most : add->queue_most;
   add->delay_total += p->counts.delay_total;
+  add->measured_delay_total += p->counts.measured_delay_total;
+  add->measured_arrived += p->counts.measured_arrived;
   (void)pthread_mutex_unlock(&p->lock);
+}
+
+struct lab_gate {
+  int listener;
+  pthread_t thread;
+  atomic_int stopping;
+};
+
+static void *gate_listen(void *arg) {
+  lab_gate *g = (lab_gate *)arg;
+
+  while (!atomic_load(&g->stopping)) {
+    int fd = net_accept(g->listener, lab_now_us() + 100u * LAB_MS);
+
+    if (fd >= 0) {
+      net_close(fd);
+    }
+  }
+
+  return NULL;
+}
+
+lab_gate *gate_new(uint16_t port) {
+  lab_gate *g = (lab_gate *)lab_alloc(1u, sizeof(*g));
+
+  g->listener = net_listen(port, NULL);
+
+  if (g->listener < 0 || platform_thread(&g->thread, gate_listen, g) != 0) {
+    lab_die("an address translation cannot listen");
+  }
+
+  return g;
+}
+
+void gate_free(lab_gate *g) {
+  if (g != NULL) {
+    atomic_store(&g->stopping, 1);
+    (void)pthread_join(g->thread, NULL);
+    net_close(g->listener);
+    lab_free(g);
+  }
 }
 
 void proxy_free(lab_proxy *p) {

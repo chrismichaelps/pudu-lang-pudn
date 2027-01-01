@@ -69,6 +69,10 @@ const stream = await file.stream({ start: 4096 });
 
 `object.progress` runs from 0 to 1. `object.pause()`, `object.resume()`, `object.addPeer('host:port')`, and `object.remove({ deleteData })` change the object. `object.refresh()` reloads its report. Events: `update`, `metadata`, `progress`, `done`, `error`, `removed` on an object; `add`, `remove`, `disconnect` on the client.
 
+A download can also be managed: `object.limit`, `object.goal`, `object.usualGoal`, `object.rank`, `object.turn`, `object.hurry`, `object.check`, `object.moveTo`, `object.label`, and `object.details`. `client.setQueue` and `client.setUsualGoal` set the line of downloads and the goal used when an object has none of its own.
+
+Events: `update`, `metadata`, `progress`, `done`, `error`, `removed` on an object; `add`, `remove`, `disconnect` on the client.
+
 ## Format helpers
 
 ```js

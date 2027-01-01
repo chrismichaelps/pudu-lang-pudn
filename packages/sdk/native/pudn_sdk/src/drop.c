@@ -705,6 +705,142 @@ static int32_t enlist_and_tell(sdk_drop *d, const char *root, const pudn_parsed_
   return rc;
 }
 
+/* Put the drop at another place. The caller holds the lock of the drops. */
+static int32_t move_place(sdk_drop *d, sdk_object *next) {
+  sdk_object *was = d->place;
+
+  if (next == NULL) {
+    return PUDN_SDK_ERR_OOM;
+  }
+
+  d->place = next;
+  sdk_place_close(was);
+  sdk_object_release(was);
+
+  return PUDN_SDK_OK;
+}
+
+/* A member takes the link the keeper sent and calls at the new place */
+int drop_follow(sdk_drop *d) {
+  sdk_invite invite;
+  char root[65];
+  char link[CIRCLE_ADDRESS_BYTES];
+  sdk_object *next;
+  int32_t rc;
+
+  pthread_mutex_lock(&d->session->drops->lock);
+  snprintf(link, sizeof(link), "%s", d->follow);
+  d->follow[0] = '\0';
+  pthread_mutex_unlock(&d->session->drops->lock);
+
+  if (link[0] == '\0' || d->hosts || d->circle == NULL || sdk_invite_read(link, &invite) != PUDN_SDK_OK ||
+      sdk_invite_root(invite.code, root) != PUDN_SDK_OK) {
+    return PUDN_SDK_ERR_ARG;
+  }
+
+  next = sdk_place_open(d->session, root, PLACE_THEIRS);
+
+  if (next == NULL) {
+    return PUDN_SDK_ERR_OOM;
+  }
+
+  sdk_finder_meet(d->session, &invite.hints, 1);
+  sdk_object_add_told(next, &invite.hints);
+  pthread_mutex_lock(&d->session->drops->lock);
+  rc = drop_is_live(d) ? move_place(d, next) : PUDN_SDK_ERR_ARG;
+  memcpy(d->code, invite.code, sizeof(d->code));
+  d->session->drops->dirty = 1;
+  pthread_mutex_unlock(&d->session->drops->lock);
+
+  if (rc != PUDN_SDK_OK) {
+    sdk_place_close(next);
+    sdk_object_release(next);
+  }
+
+  return rc;
+}
+
+/*
+ * The keeper removes one device. The circle code changes, so the old link
+ * admits nobody, and the members who stay are told the new link.
+ */
+static int32_t ask_remove(const asked *a, char **out) {
+  const char *id = text_in(a, "drop");
+  const char *device = text_in(a, "device");
+  char code[SDK_CODE_BYTES];
+  char root[65];
+  char link[CIRCLE_ADDRESS_BYTES];
+  pudn_parsed_uri hints;
+  pudn_buf made = { NULL, 0u, 0u, 0 };
+  sdk_drop *d = NULL;
+  sdk_object *next = NULL;
+  int32_t rc = PUDN_SDK_ERR_ARG;
+
+  if (id == NULL || id[0] == '\0' || device == NULL || device[0] == '\0') {
+    return PUDN_SDK_ERR_ARG;
+  }
+
+  rc = sdk_invite_make(1, code);
+  rc = rc == PUDN_SDK_OK ? sdk_invite_root(code, root) : rc;
+
+  if (rc != PUDN_SDK_OK) {
+    return rc;
+  }
+
+  next = sdk_place_open(a->session, root, PLACE_OURS);
+
+  if (next == NULL) {
+    return PUDN_SDK_ERR_OOM;
+  }
+
+  pthread_mutex_lock(&a->session->drops->lock);
+
+  for (sdk_drop *one = a->session->drops->list; one != NULL; one = one->next) {
+    if (strcmp(one->id, id) == 0) {
+      d = one;
+    }
+  }
+
+  if (d == NULL || !d->hosts || d->circle == NULL || !drop_is_live(d) || circle_find(d->circle, device) == NULL) {
+    pthread_mutex_unlock(&a->session->drops->lock);
+    sdk_place_close(next);
+    sdk_object_release(next);
+
+    return d == NULL ? PUDN_SDK_ERR_NOT_FOUND : PUDN_SDK_ERR_ARG;
+  }
+
+  memset(&hints, 0, sizeof(hints));
+  sdk_object_ways(d->place, &hints);
+  memcpy(hints.name, a->session->drops->name, DROP_NAME_BYTES);
+  rc = sdk_invite_link(code, &hints, &made);
+
+  if (rc == PUDN_SDK_OK && made.data != NULL) {
+    pudn_buf_text(&made, strchr(made.data, '?') != NULL ? "&circle=1" : "?circle=1");
+  }
+
+  if (rc != PUDN_SDK_OK || made.data == NULL || made.len >= sizeof(link)) {
+    pthread_mutex_unlock(&a->session->drops->lock);
+    free(made.data);
+    sdk_place_close(next);
+    sdk_object_release(next);
+
+    return rc != PUDN_SDK_OK ? rc : PUDN_SDK_ERR_ARG;
+  }
+
+  snprintf(link, sizeof(link), "%s", made.data);
+  free(made.data);
+  rc = move_place(d, next);
+  memcpy(d->code, code, sizeof(d->code));
+  snprintf(d->again, sizeof(d->again), "%s", link);
+  snprintf(d->gone, sizeof(d->gone), "%s", device);
+  d->turn++;
+  circle_remove(d->circle, device);
+  a->session->drops->dirty = 1;
+  pthread_mutex_unlock(&a->session->drops->lock);
+
+  return tell_drop(d, out);
+}
+
 /* Take one off the list; its talks notice that it is closed */
 static int32_t close_drop(pudn_session *s, int (*picks)(const sdk_drop *d, const char *id), const char *id) {
   sdk_drops *all = s->drops;
@@ -1074,7 +1210,7 @@ typedef struct {
 
 static const drop_action ACTIONS[] = {
   { "open", ask_open }, { "call", ask_call }, { "send", ask_send }, { "answer", ask_answer }, { "close", ask_close },
-  { "contact", ask_contact }, { "forget", ask_forget }, { "name", ask_name }
+  { "remove", ask_remove }, { "contact", ask_contact }, { "forget", ask_forget }, { "name", ask_name }
 };
 
 /*

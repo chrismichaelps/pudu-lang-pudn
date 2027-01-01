@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "id": "real-translated",
+  "title": "A producer and a consumer behind an address translation",
+  "category": "network",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 60000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "implementation": "pudn", "hidden": true },
+    { "group": "relay", "roles": [ "relay" ], "implementation": "pudn" },
+    { "group": "consumer", "roles": [ "consumer" ], "implementation": "pudn", "hidden": true }
+  ],
+  "topology": { "kind": "relay" },
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 },
+    { "metric": "sim_translation_refused", "min": 2 }
+  ]
+}

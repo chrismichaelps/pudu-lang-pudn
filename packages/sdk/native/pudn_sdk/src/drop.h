@@ -86,6 +86,10 @@ typedef struct sdk_drop {
   char device[PUDN_SDK_ID_BYTES];   /* The device of a circle this calls */
   int talking;                      /* A caller speaks with one guest only */
   char error[96];
+  uint32_t turn;                    /* Rises when the keeper changes the circle code */
+  char gone[PUDN_SDK_ID_BYTES];     /* The device the keeper is removing */
+  char again[CIRCLE_ADDRESS_BYTES]; /* The new link, told to the members who stay */
+  char follow[CIRCLE_ADDRESS_BYTES]; /* The new link a member was told */
 } sdk_drop;
 
 typedef struct sdk_contact {
@@ -133,6 +137,8 @@ sdk_contact *drop_contact(sdk_drops *all, const char *id);
 sdk_guest *drop_guest(sdk_drop *d);
 void drop_end(sdk_drop *d, drop_state state, const char *error);
 int drop_remember(sdk_drop *d, sdk_guest *g, const char pair[65], const pudn_parsed_uri *theirs, const pudn_parsed_uri *lent, uint32_t lent_told);
+/* A member leaves the old circle link for the one the keeper just gave */
+int drop_follow(sdk_drop *d);
 
 /* talk.c */
 talk_end sdk_talk_call(sdk_drop *d, pudn_secure_conn *conn, int relayed);

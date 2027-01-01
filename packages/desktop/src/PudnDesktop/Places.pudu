@@ -88,6 +88,7 @@ export fn defaults(places: &Places) -> Preferences {
     chooseFirst: false,
     notifyDone: true,
     downloadsAtOnce: DOWNLOADS_AT_ONCE,
+    patience: 0,
     goalRatio: 0,
     goalSeconds: 0,
     slowDownload: SLOW_RATE,
@@ -128,7 +129,7 @@ export fn savePreferences(places: &Places, wanted: &Preferences) -> Result[(), S
 
   if List.any(&[wanted.downloadLimit, wanted.uploadLimit, wanted.slowDownload, wanted.slowUpload], |rate: Int| rate < 0) { return Err("A speed limit cannot be negative.") }
 
-  if wanted.downloadsAtOnce < 0 || wanted.goalRatio < 0 || wanted.goalSeconds < 0 { return Err("Downloads and goals cannot be negative.") }
+  if wanted.downloadsAtOnce < 0 || wanted.patience < 0 || wanted.patience > 86400 || wanted.goalRatio < 0 || wanted.goalSeconds < 0 { return Err("Downloads, waiting, and goals cannot be negative.") }
 
   if List.any(&[wanted.slowFrom, wanted.slowUntil], |minute: Int| minute < 0 || minute >= DAY_MINUTES) { return Err("Choose times of the day for the slower speeds.") }
 

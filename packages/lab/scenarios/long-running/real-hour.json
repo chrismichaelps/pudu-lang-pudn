@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "real-hour",
+  "title": "Real programs stay for an hour",
+  "category": "long-running",
+  "mode": "process",
+  "seed": 1,
+  "timeoutMs": 3600000,
+  "object": { "size": 2097152, "blockSize": 65536 },
+  "participants": [
+    { "group": "producer", "roles": [ "producer" ], "implementation": "pudn" },
+    { "group": "consumer", "roles": [ "consumer" ], "implementation": "pudn" }
+  ],
+  "invariants": [ "verified-only", "identity", "authorized", "recovers", "within-limits", "leaves-nothing", "stays-alive" ],
+  "expect": [
+    { "metric": "sim_transfer_completed", "min": 1 }
+  ]
+}
